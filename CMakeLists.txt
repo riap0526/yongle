@@ -104,6 +104,7 @@ set(CORE_SOURCES
     src/core/diag/environment.cpp
     src/core/diag/stall.cpp
     src/core/diag/autorun.cpp
+    src/core/diag/trace.cpp
     src/core/diag/present_mode.cpp
     src/core/diag/present_mode_tracker.cpp
     src/core/diag/screen_programs.cpp
@@ -388,9 +389,16 @@ target_link_options(test_stall PRIVATE -static)
 
 # Offline test of core/diag/autorun (the unattended smoke test's script and steps, on a fake game and clock).
 add_executable(test_autorun proxy/ddraw/test_autorun.cpp src/core/diag/autorun.cpp src/core/diag/guard.cpp
-    src/core/log.cpp src/core/platform/affinity.cpp)
+    src/core/log.cpp src/core/platform/affinity.cpp src/core/diag/trace.cpp src/core/platform/exe_identity.cpp
+    src/core/game.cpp)
 target_include_directories(test_autorun PRIVATE src)
 target_link_options(test_autorun PRIVATE -static)
+
+# Offline test of core/diag/trace (the tick trace: the hash, the file, the records, pokes and snapshots, a fault).
+add_executable(test_trace proxy/ddraw/test_trace.cpp src/core/diag/trace.cpp src/core/diag/guard.cpp
+    src/core/log.cpp src/core/platform/affinity.cpp src/core/platform/exe_identity.cpp src/core/game.cpp)
+target_include_directories(test_trace PRIVATE src)
+target_link_options(test_trace PRIVATE -static)
 
 # Offline test of core/diag/present_mode (the bookkeeping, the report; the not-Direct3D-11 path), the screen
 # programs list and the window background test color.

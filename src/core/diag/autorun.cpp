@@ -2,6 +2,7 @@
 #include "core/diag/autorun.h"
 
 #include "core/diag/guard.h"
+#include "core/diag/trace.h"
 #include "core/display/virtual_display.h"
 #include "core/log.h"
 #include "core/output/sdl_output.h"
@@ -129,6 +130,60 @@ bool Number(const std::string &s, long *out)
         return false;
     }
     *out = v;
+    return true;
+}
+
+// "trace <ticks> [k <n>] [seed <n>] [pages <n>] [delay <ms>] [snapshot <tick>... | end]" (core/diag/trace.h).
+bool ParseTrace(const std::vector<std::string> &w, core::diag::trace::Config *c)
+{
+    long n = 0;
+    if (!Number(w[1], &n) || n <= 0) {
+        return false;
+    }
+    c->ticks = n;
+    std::size_t i = 2;
+    while (i < w.size()) {
+        const std::string &key = w[i++];
+        if (key == "snapshot") {
+            bool any = false;
+            while (i < w.size()) {
+                if (w[i] == "end") {
+                    c->snapshotEnd = true;
+                }
+                else if (Number(w[i], &n) && n < c->ticks) {
+                    c->snapshots.push_back(n);
+                }
+                else {
+                    break;
+                }
+                any = true;
+                ++i;
+            }
+            if (!any) {
+                return false;
+            }
+            continue;
+        }
+        if (i >= w.size() || !Number(w[i++], &n)) {
+            return false;
+        }
+        if (key == "k" && n >= 1 && n <= 20) {
+            c->perFrame = n;
+        }
+        else if (key == "seed") {
+            c->seed = static_cast<unsigned long>(n);
+        }
+        else if (key == "pages" && n >= 1) {
+            c->pagesEvery = n;
+        }
+        else if (key == "delay" && n <= 1000) {
+            c->delayMs = n;
+        }
+        else {
+            return false;
+        }
+    }
+    c->on = true;
     return true;
 }
 
@@ -268,8 +323,105 @@ bool RunStep(const Step &s)
     case Op::Click:
     case Op::RClick:
         return RunClick(s, now);
+    case Op::WaitTrace: {
+        const char *state = core::diag::trace::State();
+        if (std::strcmp(state, "done") == 0) {
+            return true;
+        }
+        if (std::strcmp(state, "waiting") != 0 && std::strcmp(state, "recording") != 0) {
+            char buf[120];
+            std::snprintf(buf, sizeof(buf), "wait trace: the trace is %s", state);
+            Finish("error", buf);
+            Quit("error");
+        }
+        return false;
+    }
     }
     return true;
+}
+
+// While a tick trace records: a screen other than the city (a city message stops the ticks) gets a right click once it
+// has stayed kTraceOffCityFrames frames, held kClickFrames frames. Counted in frames only (never in ms), so that two
+// runs click at the same frame; each step is an event in the trace.
+constexpr long kTraceOffCityFrames = 30;
+long g_offCity = 0;
+int g_traceClick = 0; // 0 none, 1 right button pressed, 2 left button pressed (trace click), 3 left released
+int g_rightThisTime = 0; // right clicks since the screen left the city
+long g_traceClickFrames = 0;
+long g_traceClicks = 0;
+bool g_wasInCity = false;
+
+void TraceMessages()
+{
+    namespace tr = core::diag::trace;
+    if (!g_game.screen) {
+        return;
+    }
+    const bool city = g_game.screen() == g_game.cityScreen;
+    if (!tr::Recording() || std::strcmp(tr::State(), "recording") != 0) {
+        g_wasInCity = city; // from the first tick recorded on (not while the game loads)
+        g_offCity = 0;
+        return;
+    }
+    if (city != g_wasInCity) {
+        tr::Note(city ? tr::Event::BackInCity : tr::Event::LeftCity);
+    }
+    g_wasInCity = city;
+    if (g_traceClick != 0) { // a click under way: released kClickFrames frames after it was pressed
+        if (++g_traceClickFrames >= kClickFrames) {
+            g_traceClickFrames = 0;
+            if (g_traceClick == 3) { // the left button released kClickFrames frames ago, where it was pressed (the
+                                     // game sees a click by comparing frames): the mouse back where it is held
+                if (g_hooks.sendMouse) {
+                    g_hooks.sendMouse(WM_MOUSEMOVE, 0, g_mouseX, g_mouseY);
+                }
+                g_traceClick = 0;
+            }
+            else if (g_traceClick == 2) {
+                if (g_hooks.sendMouse) {
+                    g_hooks.sendMouse(WM_LBUTTONUP, 0, g_script.traceClickX, g_script.traceClickY);
+                }
+                g_traceClick = 3;
+            }
+            else {
+                if (g_hooks.sendMouse) {
+                    g_hooks.sendMouse(WM_RBUTTONUP, 0, g_mouseX, g_mouseY);
+                }
+                g_traceClick = 0;
+            }
+            g_offCity = 0;
+        }
+        return;
+    }
+    if (city) {
+        g_offCity = 0;
+        g_rightThisTime = 0;
+        return;
+    }
+    if (++g_offCity < kTraceOffCityFrames) {
+        return;
+    }
+    ++g_traceClicks;
+    const bool left = g_script.traceClick && g_rightThisTime >= 2; // two right clicks did not close it
+    if (g_traceClicks <= 20 || g_traceClicks % 100 == 0) {
+        char what[120];
+        std::snprintf(what, sizeof(what), "trace: %s click%s (screen 0x%02x for %ld frames)", left ? "left" : "right",
+                      left ? " at the script's point" : "", g_game.screen(), g_offCity);
+        LogGameState(what);
+    }
+    tr::Note(left ? tr::Event::LeftClick : tr::Event::RightClick);
+    if (g_hooks.sendMouse) {
+        if (left) {
+            g_hooks.sendMouse(WM_MOUSEMOVE, 0, g_script.traceClickX, g_script.traceClickY);
+            g_hooks.sendMouse(WM_LBUTTONDOWN, MK_LBUTTON, g_script.traceClickX, g_script.traceClickY);
+        }
+        else {
+            g_hooks.sendMouse(WM_RBUTTONDOWN, MK_RBUTTON, g_mouseX, g_mouseY);
+        }
+    }
+    g_rightThisTime = left ? 0 : g_rightThisTime + 1;
+    g_traceClick = left ? 2 : 1;
+    g_traceClickFrames = 0;
 }
 
 void FrameGuarded(void *)
@@ -307,6 +459,7 @@ void FrameGuarded(void *)
         Quit("timeout");
         return;
     }
+    TraceMessages();
     while (g_step < g_script.steps.size()) {
         const Step &s = g_script.steps[g_step];
         if (!RunStep(s)) {
@@ -340,6 +493,9 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
     };
     out->steps.clear();
     out->timeoutSeconds = 120;
+    out->trace = core::diag::trace::Config{};
+    out->traceClick = false;
+    out->traceClickX = out->traceClickY = 0;
     int lineNo = 0;
     const char *p = text;
     while (*p) {
@@ -415,6 +571,32 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
             out->timeoutSeconds = n;
             continue;
         }
+        else if (w[0] == "wait" && w.size() == 2 && w[1] == "trace") {
+            s.op = Op::WaitTrace;
+        }
+        else if (w[0] == "trace" && w.size() == 4 && w[1] == "click" && !out->traceClick &&
+                 Number(w[2], &out->traceClickX) && Number(w[3], &out->traceClickY)) {
+            out->traceClick = true;
+            continue;
+        }
+        else if (w[0] == "trace" && w.size() == 5 && w[1] == "poke") {
+            core::diag::trace::Poke k{};
+            long tick = 0, address = 0, value = 0;
+            ok = Number(w[2], &tick) && Number(w[3], &address) && Number(w[4], &value) && value >= 1 && value <= 255;
+            if (ok) {
+                k.tick = tick;
+                k.address = static_cast<unsigned long>(address);
+                k.value = static_cast<unsigned>(value);
+                out->trace.pokes.push_back(k);
+                continue;
+            }
+        }
+        else if (w[0] == "trace" && w.size() >= 2 && !out->trace.on) {
+            ok = ParseTrace(w, &out->trace);
+            if (ok) {
+                continue;
+            }
+        }
         else {
             ok = false;
         }
@@ -428,6 +610,10 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
     }
     if (out->steps.empty()) {
         *error = "no steps";
+        return false;
+    }
+    if ((!out->trace.pokes.empty() || out->traceClick) && !out->trace.on) {
+        *error = "trace poke or trace click without a trace line";
         return false;
     }
     return true;
@@ -452,6 +638,11 @@ bool StartWith(const Game &game, const char *scriptText, const Hooks &hooks)
     g_mouseHeld = false;
     g_mouseX = g_mouseY = 0;
     g_clickPhase = 0;
+    g_offCity = 0;
+    g_traceClick = 0;
+    g_traceClicks = 0;
+    g_rightThisTime = 0;
+    g_wasInCity = false;
     if (!Parse(scriptText, game.mainMenuScreen, game.cityScreen, &g_script, &error, game.actions)) {
         g_on = false;
         g_state = "error";
@@ -461,8 +652,9 @@ bool StartWith(const Game &game, const char *scriptText, const Hooks &hooks)
     g_on = true;
     g_state = "running";
     g_startMs = g_hooks.nowMs();
-    core_log("AUTORUN: start: %u steps, timeout %ld s", static_cast<unsigned>(g_script.steps.size()),
-             g_script.timeoutSeconds);
+    core_log("AUTORUN: start: %u steps, timeout %ld s%s", static_cast<unsigned>(g_script.steps.size()),
+             g_script.timeoutSeconds, g_script.trace.on ? "; a tick trace" : "");
+    core::diag::trace::Configure(g_script.trace); // before the game layer's attach goes on (trace mode from frame 1)
     return true;
 }
 

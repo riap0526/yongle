@@ -24,6 +24,7 @@ bool Threaded()
 {
     return true;
 }
+void SetNoticeFromFirstFrame(const char *, unsigned) {} // core/platform/exe_identity (linked for core/diag/trace)
 } // namespace core::output
 
 // core/display's side (the real hooks of Start; the runs below use fakes through StartWith).
@@ -197,6 +198,42 @@ int main()
               "an unknown line is refused, with its number");
         Check(!ar::Parse("wait ticks -3\n", 0, 1, &s, &e), "a negative count is refused");
         Check(!ar::Parse("; nothing\n", 0, 1, &s, &e), "a script without steps is refused");
+    }
+
+    // --- the tick trace's lines (core/diag/trace.h)
+    {
+        ar::Script s;
+        std::string e;
+        bool ok = ar::Parse("timeout 600\ntrace 10000 k 2 seed 7 pages 50 delay 5 snapshot 1000 4000 end\n"
+                            "trace poke 1000 0xfa05c0 1\ntrace poke 4000 0xf137e4 0x80\nwait city\nwait trace\nquit\n",
+                            0x00, 0x01, &s, &e);
+        const auto &t = s.trace;
+        Check(ok && s.steps.size() == 3 && s.steps[1].op == ar::Op::WaitTrace, "trace lines are settings; wait trace a step");
+        Check(ok && t.on && t.ticks == 10000 && t.perFrame == 2 && t.seed == 7 && t.pagesEvery == 50 && t.delayMs == 5,
+              "trace: ticks, k, seed, pages, delay");
+        Check(ok && t.snapshots.size() == 2 && t.snapshots[0] == 1000 && t.snapshots[1] == 4000 && t.snapshotEnd,
+              "trace: snapshot 1000 4000 end");
+        Check(ok && t.pokes.size() == 2 && t.pokes[0].tick == 1000 && t.pokes[0].address == 0xfa05c0 &&
+                  t.pokes[0].value == 1 && t.pokes[1].value == 0x80,
+              "trace poke: tick, address, xor");
+        ok = ar::Parse("trace 100\nquit\n", 0, 1, &s, &e);
+        Check(ok && s.trace.on && s.trace.perFrame == 1 && s.trace.seed == 1 && s.trace.pagesEvery == 100 &&
+                  s.trace.delayMs == 0 && s.trace.snapshots.empty() && !s.trace.snapshotEnd,
+              "trace <ticks> alone: the defaults (k 1, seed 1, pages 100, no delay, no snapshot)");
+        Check(ar::Parse("quit\n", 0, 1, &s, &e) && !s.trace.on, "no trace line: no trace");
+        Check(!ar::Parse("trace 100\ntrace 200\nquit\n", 0, 1, &s, &e), "two trace lines are refused");
+        Check(!ar::Parse("trace poke 10 0x600000 1\nquit\n", 0, 1, &s, &e), "trace poke without a trace line is refused");
+        Check(ar::Parse("trace 100\ntrace click 397 1415\nquit\n", 0, 1, &s, &e) && s.traceClick &&
+                  s.traceClickX == 397 && s.traceClickY == 1415,
+              "trace click <x> <y>");
+        Check(!ar::Parse("trace click 1 2\nquit\n", 0, 1, &s, &e), "trace click without a trace line is refused");
+        Check(!ar::Parse("trace 100\ntrace poke 10 0x600000 256\nquit\n", 0, 1, &s, &e), "a poke's xor above 255 is refused");
+        Check(!ar::Parse("trace 100\ntrace poke 10 0x600000 0\nquit\n", 0, 1, &s, &e), "a poke's xor of 0 is refused");
+        Check(!ar::Parse("trace 100 snapshot 100\nquit\n", 0, 1, &s, &e), "a snapshot past the last tick is refused");
+        Check(!ar::Parse("trace 100 k 0\nquit\n", 0, 1, &s, &e), "k 0 is refused");
+        Check(!ar::Parse("trace 100 speed 3\nquit\n", 0, 1, &s, &e), "an unknown trace option is refused");
+        Check(!ar::Parse("trace 0\nquit\n", 0, 1, &s, &e), "trace 0 is refused");
+        Check(!ar::Parse("trace 100 snapshot\nquit\n", 0, 1, &s, &e), "snapshot without a tick is refused");
     }
 
     // --- a run: main menu held, shot, quit
@@ -398,6 +435,98 @@ int main()
         Frames(2);
         Check(g_quits == 1 && std::string(ar::State()) == "error" && g_mouse.empty(),
               "a click with no display mode: error, nothing sent");
+    }
+
+    // --- wait trace when the game layer never started the trace (no file, refused): an error, the game ended
+    {
+        Reset();
+        ar::StartWith(kGame, "trace 100\nwait trace\nquit\n", kHooks);
+        Check(std::string(core::diag::trace::State()) == "waiting" && core::diag::trace::Requested(),
+              "a trace line: the trace asked for, waiting for the game layer");
+        Frames(3);
+        Check(std::string(ar::State()) == "running" && g_quits == 0, "wait trace: waits while the trace is waiting");
+        core::diag::trace::Refuse("test: the game layer cannot");
+        Frames(2);
+        Check(g_quits == 1 && std::string(ar::State()) == "error", "the trace refused: wait trace is an error, game ended");
+        Reset();
+        ar::StartWith(kGame, "wait trace\nquit\n", kHooks);
+        Frames(2);
+        Check(g_quits == 1 && std::string(ar::State()) == "error" && !core::diag::trace::Requested(),
+              "wait trace without a trace line: an error");
+    }
+
+    // --- while a trace records: a screen other than the city for 30 frames gets a right click (frames only)
+    {
+        Reset();
+        static unsigned char data[8192];
+        auto blocks = [](core::diag::trace::Block *, int) { return 0; };
+        auto frame = []() -> unsigned { return static_cast<unsigned>(g_now / 16); };
+        auto speed = []() { return 90; };
+        ar::StartWith(kGameWithActions, "trace 5\ntrace click 100 200\nwait trace\nquit\n", kMouseHooks);
+        const core::diag::trace::Game tg{"test", "test", blocks, reinterpret_cast<unsigned long>(data), sizeof(data),
+                                         &Ticks, &Screen, frame, speed, L"", {}};
+        Check(core::diag::trace::AttachForTest(core::diag::trace::Settings(), tg, L"test_autorun_trace.trace"),
+              "trace attached");
+        g_screen = 0x05;
+        Frames(40);
+        Check(g_mouse.empty(), "before the first tick: no click (the game may still be loading)");
+        g_screen = 0x01;
+        Frames(2);
+        core::diag::trace::Entry(1, 2);
+        core::diag::trace::Exit(1, 2);
+        Frames(5);
+        g_screen = 0x05; // a city message
+        Frames(29);
+        Check(g_mouse.empty(), "a message for 29 frames: no click yet");
+        Frames(1);
+        Check(g_mouse.size() == 1 && g_mouse[0].message == WM_RBUTTONDOWN && g_mouse[0].x == 512 && g_mouse[0].y == 384,
+              "the 30th frame: the right button down where the mouse is held");
+        Frames(3);
+        Check(g_mouse.size() == 2 && g_mouse[1].message == WM_RBUTTONUP && g_mouse[1].at - g_mouse[0].at < 100,
+              "3 frames later it is released (frames only, less than 100 ms)");
+        Frames(30);
+        Check(g_mouse.size() == 3 && g_mouse[2].message == WM_RBUTTONDOWN, "still not the city: clicked again");
+        Frames(3);
+        Frames(30);
+        Check(g_mouse.size() == 6 && g_mouse[4].message == WM_MOUSEMOVE && g_mouse[5].message == WM_LBUTTONDOWN &&
+                  g_mouse[5].x == 100 && g_mouse[5].y == 200,
+              "two right clicks did not close it: a left click at the script's point (trace click 100 200)");
+        Frames(3);
+        Check(g_mouse.size() == 7 && g_mouse[6].message == WM_LBUTTONUP && g_mouse[6].x == 100,
+              "released 3 frames later where it was pressed");
+        Frames(3);
+        Check(g_mouse.size() == 8 && g_mouse[7].message == WM_MOUSEMOVE && g_mouse[7].x == 512 && g_mouse[7].y == 384,
+              "3 frames after that the mouse is moved back where it is held");
+        g_screen = 0x01;
+        Frames(40);
+        Check(g_mouse.size() == 8 && std::string(ar::State()) == "running", "back in the city: no more clicks");
+        for (int i = 0; i < 4; ++i) {
+            core::diag::trace::Entry(1, 2);
+            core::diag::trace::Exit(1, 2);
+        }
+        Frames(2);
+        Check(std::string(core::diag::trace::State()) == "done" && std::string(ar::State()) == "done" && g_quits == 1,
+              "the trace done: wait trace done, quit");
+        const std::string f = [] {
+            std::string s;
+            FILE *fp = _wfopen(L"test_autorun_trace.trace", L"rb");
+            char buf[4096];
+            size_t n;
+            while (fp && (n = std::fread(buf, 1, sizeof(buf), fp)) > 0) {
+                s.append(buf, n);
+            }
+            if (fp) {
+                std::fclose(fp);
+            }
+            return s;
+        }();
+        int events = 0;
+        for (size_t at = f.find("TEVT"); at != std::string::npos; at = f.find("TEVT", at + 4)) {
+            ++events;
+        }
+        Check(events == 5, "5 events in the trace: left the city, right, right, left click, back in the city");
+        DeleteFileW(L"test_autorun_trace.trace");
+        core::diag::trace::ResetForTest();
     }
 
     // --- a bad script, and no environment variable

@@ -28,6 +28,16 @@
 //   quit                 ask the game to end through its own exit
 //   timeout <seconds>    the whole script's limit (default 120; anywhere in the script), counted from the game's first
 //                        frame (an intro movie before it does not count): past it the game is ended
+//   trace <ticks> ...    the tick trace (core/diag/trace.h: the line's options, "trace poke"); like timeout, a setting of
+//                        the whole script, in effect from before the first frame (at most one such line)
+//   wait trace           until the trace has recorded its last tick (an error when it is off or failed). While the
+//                        trace records, a screen other than the city that stays 30 frames (a city message, which
+//                        stops the ticks) gets a right click where the mouse is, counted in frames only so that two
+//                        runs click at the same frame; leaving the city, the click and the city again are events in
+//                        the trace
+//   trace click <x> <y>  while the trace records: a message that two right clicks did not close (one with buttons)
+//                        gets a left click at that point of the display mode (its button), the mouse moved back after
+//                        it; also an event in the trace
 // While the script runs the game sees no real mouse: its cursor stays where the script last put it (the middle of the
 // screen at first) and the real mouse messages do not reach it (core/display HoldMouse), so a player's mouse cannot
 // disturb a run, nor the cursor at a screen edge scroll the city and stop its ticks.
@@ -36,6 +46,8 @@
 
 #include <string>
 #include <vector>
+
+#include "core/diag/trace.h"
 
 namespace core::diag::autorun {
 
@@ -56,7 +68,7 @@ struct Game {
     void (*dialogOffset)(int *x, int *y) = nullptr;
 };
 
-enum class Op { WaitScreen, WaitFrames, WaitMs, WaitTicks, Shot, Report, Quit, Action, Click, RClick };
+enum class Op { WaitScreen, WaitFrames, WaitMs, WaitTicks, Shot, Report, Quit, Action, Click, RClick, WaitTrace };
 
 struct Step {
     Op op;
@@ -70,6 +82,9 @@ struct Step {
 struct Script {
     std::vector<Step> steps;
     long timeoutSeconds = 120;
+    core::diag::trace::Config trace; // trace.on: the script has a "trace" line
+    bool traceClick = false;         // "trace click <x> <y>": where a message that two right clicks did not close is
+    long traceClickX = 0, traceClickY = 0; // clicked (mode pixels)
 };
 
 // Reads the script text; the main menu and city names become the game's screen numbers; "game <action>" must name
