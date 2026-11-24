@@ -35,6 +35,10 @@
 //                        stops the ticks) gets a right click where the mouse is, counted in frames only so that two
 //                        runs click at the same frame; leaving the city, the click and the city again are events in
 //                        the trace
+//   reimpl scan <switch> <spec>...
+//                        a parameter scan of a replaced pure function (core/reimpl.h: one spec per argument, e.g.
+//                        0..227); it runs in parts on the following frames. An error when it cannot be started.
+//   wait scan            until that scan is done (an error when it was invalid or none was started)
 //   trace click <x> <y>  while the trace records: a message that two right clicks did not close (one with buttons)
 //                        gets a left click at that point of the display mode (its button), the mouse moved back after
 //                        it; also an event in the trace
@@ -68,13 +72,14 @@ struct Game {
     void (*dialogOffset)(int *x, int *y) = nullptr;
 };
 
-enum class Op { WaitScreen, WaitFrames, WaitMs, WaitTicks, Shot, Report, Quit, Action, Click, RClick, WaitTrace };
+enum class Op { WaitScreen, WaitFrames, WaitMs, WaitTicks, Shot, Report, Quit, Action, Click, RClick, WaitTrace, ReimplScan,
+                WaitScan };
 
 struct Step {
     Op op;
     long value; // the screen number, or how many frames or ticks; 0 otherwise
     std::string text; // the line as written, for the log
-    std::string name = {}; // Action: its name
+    std::string name = {}; // Action: its name; ReimplScan: the words after "reimpl scan"
     long x = 0, y = 0;     // Click: the point
     bool dialog = false;   // Click: x, y are in the dialog area
 };
@@ -132,6 +137,16 @@ struct Hooks {
     bool (*modeSize)(long *w, long *h) = nullptr;
 };
 bool StartWith(const Game &game, const char *scriptText, const Hooks &hooks);
+// The replaced functions' parameter scan (core/reimpl gives these at its attach; without them "reimpl scan" is an
+// error): start it from the words after "reimpl scan", run it for a few ms on a frame, its state ("off", "running",
+// "done", "invalid").
+struct ScanHooks {
+    bool (*start)(const std::vector<std::string> &words, std::string *why);
+    void (*step)(unsigned long budgetMs);
+    const char *(*state)();
+};
+void SetScanHooks(const ScanHooks &hooks);
+
 // The state after the script: "running", "done", "timeout" or "error".
 const char *State();
 

@@ -32,6 +32,9 @@ bool g_active = false; // trace mode (the game layer's rules)
 bool g_recording = false;
 bool g_inTick = false; // Entry ran, Exit not yet
 bool g_headerWritten = false;
+std::string g_reimpl, g_reimplCountSha; // core/reimpl: the switches on, the count-only list
+long g_reimplAudit = 0;
+void (*g_doneHook)() = nullptr;
 long g_tick = 0;
 HANDLE g_file = INVALID_HANDLE_VALUE;
 std::wstring g_path;
@@ -278,6 +281,8 @@ void WriteHeader()
     h += ",\"save\":" + Json(g_savePath) + ",\"save_sha256\":" + Json(g_saveSha);
     h += ",\"script_sha256\":" + Json(g_scriptSha) + ",\"inf\":[" + g_infList + "]";
     h += ",\"settings_sha256\":" + Json(g_settingsSha);
+    h += ",\"reimpl\":" + Json(g_reimpl) + ",\"reimpl_count\":" + Json(g_reimplCountSha);
+    h += ",\"reimpl_audit\":" + std::to_string(g_reimplAudit);
     h += ",\"ticks\":" + std::to_string(g_config.ticks) + ",\"k\":" + std::to_string(g_config.perFrame);
     h += ",\"seed\":" + std::to_string(g_config.seed) + ",\"pages_every\":" + std::to_string(g_config.pagesEvery);
     h += ",\"delay_ms\":" + std::to_string(g_config.delayMs) + ",\"snapshots\":[";
@@ -498,6 +503,9 @@ void ExitBody(void *p)
         WriteEnd("done");
         g_state = "done";
         core_log("trace: done: %ld ticks recorded", g_tick);
+        if (g_doneHook) {
+            g_doneHook();
+        }
     }
 }
 
@@ -614,8 +622,14 @@ bool Attach(const Game &g)
     if (!g_config.on) {
         return false;
     }
-    wchar_t path[MAX_PATH];
-    const DWORD n = GetEnvironmentVariableW(L"IMPRESSIONS_TRACE", path, MAX_PATH);
+    // The test runner pads the path with trailing spaces to one fixed length: the game's C runtime copies every
+    // environment string into its own heap at start-up, so two runs with paths of other lengths would not have the
+    // same addresses in the game's own allocations.
+    wchar_t path[1024];
+    DWORD n = GetEnvironmentVariableW(L"IMPRESSIONS_TRACE", path, 1024);
+    while (n > 0 && n < 1024 && path[n - 1] == L' ') {
+        path[--n] = 0;
+    }
     if (n == 0 || n >= MAX_PATH) {
         Failed("the script asks for a trace but IMPRESSIONS_TRACE names no file");
         return false;
@@ -647,6 +661,10 @@ void ResetForTest()
 {
     Configure(Config{});
     g_feature.off = false;
+    g_reimpl.clear();
+    g_reimplCountSha.clear();
+    g_reimplAudit = 0;
+    g_doneHook = nullptr;
 }
 
 void Refuse(const char *why)
@@ -746,6 +764,13 @@ void Stop(const char *why)
         }
         return;
     }
+    if (!g_headerWritten) {
+        // Nothing recorded yet (e.g. refused at start-up, before the game has read its save): the header is not
+        // written now, when the game's tables may not be ready; the file has no end record, so it is refused.
+        core_log("trace: stopped before the first tick: %s", why);
+        Failed(why);
+        return;
+    }
     g_recording = false;
     struct Ctx {
         const char *why;
@@ -759,6 +784,35 @@ void Stop(const char *why)
 const char *State()
 {
     return g_state;
+}
+
+void SetReimplFields(const std::string &reimpl, const std::string &countSha, long audit)
+{
+    g_reimpl = reimpl;
+    g_reimplCountSha = countSha;
+    g_reimplAudit = audit;
+}
+
+void SetDoneHook(void (*fn)())
+{
+    g_doneHook = fn;
+}
+
+std::string FileSha256(const wchar_t *path)
+{
+    return FileSha(path);
+}
+
+std::string ModuleSha256(void *module)
+{
+    return ModuleSha(static_cast<HMODULE>(module));
+}
+
+void SaveOnCommandLine(std::string *path, std::string *sha)
+{
+    SaveFromCommandLine();
+    *path = g_savePath;
+    *sha = g_saveSha;
 }
 
 } // namespace core::diag::trace

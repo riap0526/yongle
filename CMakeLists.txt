@@ -105,6 +105,7 @@ set(CORE_SOURCES
     src/core/diag/stall.cpp
     src/core/diag/autorun.cpp
     src/core/diag/trace.cpp
+    src/core/reimpl/reimpl.cpp
     src/core/diag/present_mode.cpp
     src/core/diag/present_mode_tracker.cpp
     src/core/diag/screen_programs.cpp
@@ -399,6 +400,15 @@ add_executable(test_trace proxy/ddraw/test_trace.cpp src/core/diag/trace.cpp src
     src/core/log.cpp src/core/platform/affinity.cpp src/core/platform/exe_identity.cpp src/core/game.cpp)
 target_include_directories(test_trace PRIVATE src)
 target_link_options(test_trace PRIVATE -static)
+
+# Offline test of core/reimpl (replaced functions: the environment, the entries, the comparison of pure and stateful
+# functions, the audit, count-only, the scan, the report; fake game functions in this test).
+add_executable(test_reimpl proxy/ddraw/test_reimpl.cpp src/core/reimpl/reimpl.cpp src/core/hook/hook.cpp
+    src/core/diag/guard.cpp src/core/diag/trace.cpp src/core/log.cpp
+    src/core/platform/affinity.cpp src/core/platform/exe_identity.cpp src/core/game.cpp src/core/ui/notice_text.cpp)
+target_include_directories(test_reimpl PRIVATE src)
+target_link_options(test_reimpl PRIVATE -static)
+target_link_libraries(test_reimpl PRIVATE minhook)
 
 # Offline test of core/diag/present_mode (the bookkeeping, the report; the not-Direct3D-11 path), the screen
 # programs list and the window background test color.

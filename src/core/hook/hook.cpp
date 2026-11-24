@@ -13,6 +13,9 @@ namespace {
 
 bool g_ready = false;
 int g_installed = 0;
+// Every target hooked so far (installs happen at start-up or on the game thread, never concurrently).
+void *g_targets[512];
+int g_targetCount = 0;
 
 bool Ready()
 {
@@ -50,6 +53,9 @@ extern "C" int core_hook_install(const char *name, void *target, void *detour, v
         return 0;
     }
     ++g_installed;
+    if (g_targetCount < static_cast<int>(sizeof(g_targets) / sizeof(g_targets[0]))) {
+        g_targets[g_targetCount++] = target;
+    }
     core_log("hook %s at %s -> detour %p, original via trampoline %p", name, where, detour, *original);
     return 1;
 }
@@ -154,6 +160,39 @@ extern "C" int core_hook_log_shimmed_imports(void)
     return shimmed;
 }
 
+extern "C" int core_hook_is_installed(const void *target)
+{
+    for (int i = 0; i < g_targetCount; ++i) {
+        if (g_targets[i] == target) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+extern "C" int core_hook_remove(void *target)
+{
+    if (!g_ready || !core_hook_is_installed(target)) {
+        return 0;
+    }
+    MH_DisableHook(target);
+    const MH_STATUS st = MH_RemoveHook(target);
+    if (st != MH_OK) {
+        char where[MAX_PATH + 40];
+        core_log("hook at %s: not removed (%s)", core_describe_address(target, where, sizeof(where)),
+                 MH_StatusToString(st));
+        return 0;
+    }
+    for (int i = 0; i < g_targetCount; ++i) {
+        if (g_targets[i] == target) {
+            g_targets[i] = g_targets[--g_targetCount];
+            break;
+        }
+    }
+    --g_installed;
+    return 1;
+}
+
 extern "C" void core_hook_remove_all(void)
 {
     if (!g_ready) {
@@ -164,4 +203,5 @@ extern "C" void core_hook_remove_all(void)
     g_ready = false;
     core_log("hook: removed all %d hook(s)", g_installed);
     g_installed = 0;
+    g_targetCount = 0;
 }

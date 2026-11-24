@@ -338,6 +338,32 @@ void RunTests()
     Check(!tr::Active() && std::string(tr::State()) == "failed", "  trace mode off, the state failed");
     DeleteFileW(path);
 
+    // A stop before the first tick (e.g. the replaced functions refused at start-up): no header is written then,
+    // no end record; the replaced functions' fields are in the header of a run that records.
+    tr::ResetForTest();
+    Check(tr::AttachForTest(c2, FakeGame(), path), "a run stopped before its first tick attached");
+    tr::Stop("refused");
+    const Parsed p5 = Parse(ReadAll(path), kPages);
+    Check(!p5.end && !tr::Active() && std::string(tr::State()) == "failed",
+          "stopped before the first tick: no end record, trace mode off, failed");
+    DeleteFileW(path);
+    tr::ResetForTest();
+    tr::SetReimplFields("general_direction=compare", std::string(64, 'f'), 1);
+    tr::AttachForTest(c2, FakeGame(), path);
+    Tick();
+    tr::Stop("test");
+    Check(Parse(ReadAll(path), kPages).header.find("\"reimpl\":\"general_direction=compare\",\"reimpl_count\":\"" +
+                                                   std::string(64, 'f') + "\",\"reimpl_audit\":1") != std::string::npos,
+          "the header has the replaced functions, the count-only list's SHA-256 and the audit");
+    tr::ResetForTest();
+    tr::AttachForTest(c2, FakeGame(), path);
+    Tick();
+    tr::Stop("test");
+    Check(Parse(ReadAll(path), kPages).header.find("\"reimpl\":\"\",\"reimpl_count\":\"\",\"reimpl_audit\":0") !=
+              std::string::npos,
+          "  and has them empty when none is on");
+    DeleteFileW(path);
+
     // A fault: a block on a page that cannot be read.
     tr::ResetForTest();
     Check(tr::AttachForTest(c2, FakeGame(), path), "a third run attached");

@@ -11,6 +11,10 @@ namespace core::ui::notice {
 // The longest text kept, with its terminating zero (the games' boxes hold 99 characters).
 constexpr int kTextSize = 100;
 
+// The shadow check's lines (core/reimpl; only when a test run switches it on): a difference was logged, and our
+// implementation faulted (printf formats with the function's switch name).
+extern const char *const kShadowDifferenceFormat, *const kShadowFaultFormat;
+
 // The zoom box's text (printf format with the zoom in percent); the same in every game.
 extern const char *const kZoomFormat;
 // The city and minimap pictures' texts (core/capture/city_picture); the same in every game.

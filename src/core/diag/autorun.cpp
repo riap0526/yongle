@@ -22,6 +22,7 @@ constexpr int kHoldFrames = 10;         // a screen counts once it stayed this m
 constexpr unsigned long kShotWaitMs = 15000; // a shot or report not saved by then fails the step
 
 Game g_game{};
+ScanHooks g_scanHooks{nullptr, nullptr, nullptr};
 Script g_script;
 Hooks g_hooks{};
 bool g_on = false;
@@ -323,6 +324,42 @@ bool RunStep(const Step &s)
     case Op::Click:
     case Op::RClick:
         return RunClick(s, now);
+    case Op::ReimplScan: {
+        std::vector<std::string> words;
+        std::size_t i = 0;
+        while (i < s.name.size()) {
+            const std::size_t e = s.name.find(' ', i);
+            const std::string w = s.name.substr(i, e == std::string::npos ? std::string::npos : e - i);
+            if (!w.empty()) {
+                words.push_back(w);
+            }
+            i = e == std::string::npos ? s.name.size() : e + 1;
+        }
+        std::string why = "this build has no replaced functions";
+        if (!g_scanHooks.start || !g_scanHooks.start(words, &why)) {
+            Finish("error", ("reimpl scan cannot be started: " + why).c_str());
+            Quit("error");
+            return false;
+        }
+        return true;
+    }
+    case Op::WaitScan: {
+        const char *state = g_scanHooks.state ? g_scanHooks.state() : "off";
+        if (std::strcmp(state, "running") == 0) {
+            g_scanHooks.step(20);
+            state = g_scanHooks.state();
+        }
+        if (std::strcmp(state, "done") == 0) {
+            return true;
+        }
+        if (std::strcmp(state, "running") != 0) {
+            char buf[120];
+            std::snprintf(buf, sizeof(buf), "wait scan: the scan is %s", state);
+            Finish("error", buf);
+            Quit("error");
+        }
+        return false;
+    }
     case Op::WaitTrace: {
         const char *state = core::diag::trace::State();
         if (std::strcmp(state, "done") == 0) {
@@ -574,6 +611,15 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
         else if (w[0] == "wait" && w.size() == 2 && w[1] == "trace") {
             s.op = Op::WaitTrace;
         }
+        else if (w[0] == "wait" && w.size() == 2 && w[1] == "scan") {
+            s.op = Op::WaitScan;
+        }
+        else if (w[0] == "reimpl" && w.size() >= 3 && w[1] == "scan") {
+            s.op = Op::ReimplScan;
+            for (std::size_t k = 2; k < w.size(); ++k) {
+                s.name += (k > 2 ? " " : "") + w[k];
+            }
+        }
         else if (w[0] == "trace" && w.size() == 4 && w[1] == "click" && !out->traceClick &&
                  Number(w[2], &out->traceClickX) && Number(w[3], &out->traceClickY)) {
             out->traceClick = true;
@@ -617,6 +663,11 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
         return false;
     }
     return true;
+}
+
+void SetScanHooks(const ScanHooks &hooks)
+{
+    g_scanHooks = hooks;
 }
 
 bool StartWith(const Game &game, const char *scriptText, const Hooks &hooks)

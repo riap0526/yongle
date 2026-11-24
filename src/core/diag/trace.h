@@ -156,6 +156,23 @@ std::uint64_t Hash(const void *data, std::size_t size);
 // The exe's .data section (from the loaded image's section table), for Game.
 bool ExeDataSection(unsigned long *low, unsigned long *size);
 
+// The replaced functions switched on in this run (core/reimpl), for the header: each switch name with its mode
+// ("name=mode,..." sorted; "" when none), the SHA-256 of the count-only list ("" when none) and the range audit's N (0
+// when off). Two runs that differ in these are compared only by the replacement comparison (one of them must have all
+// three empty). From core/reimpl's attach, before the first tick (the header is written then).
+void SetReimplFields(const std::string &reimpl, const std::string &countSha, long audit);
+
+// Called once on the game thread when the last tick has been recorded (the end record written), before anything
+// else runs: core/reimpl keeps its call counts of that moment. nullptr: none.
+void SetDoneHook(void (*fn)());
+
+// SHA-256 (64 hex digits) of a file, of a loaded module's file (nullptr: the exe), and the saved game on the command
+// line (/sg=<path>: its full path and SHA-256); "" when there is none or it cannot be read. For the reports of other
+// modules that must name the same run.
+std::string FileSha256(const wchar_t *path);
+std::string ModuleSha256(void *module);
+void SaveOnCommandLine(std::string *path, std::string *sha);
+
 // Offline tests: Attach with the file given (no environment variable, no file hashing of exe, DLL and save).
 bool AttachForTest(const Config &c, const Game &g, const wchar_t *path);
 // Offline tests: forget everything (as before Configure).

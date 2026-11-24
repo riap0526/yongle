@@ -27,6 +27,13 @@ void *core_real_export(const wchar_t *module, const char *proc);
    shim (the Windows application compatibility layer) redirects, and where to. Read only. Returns how many. */
 int core_hook_log_shimmed_imports(void);
 
+/* Nonzero when target was hooked through core_hook_install (and not removed since). */
+int core_hook_is_installed(const void *target);
+
+/* Disables and removes one hook installed through core_hook_install: a feature that installs a set of hooks as a whole
+   takes back the ones already in when a later one fails. Nonzero when it was removed. */
+int core_hook_remove(void *target);
+
 /* Disables and removes every hook. Only for DLL unload (FreeLibrary); on process exit nothing is restored. */
 void core_hook_remove_all(void);
 

@@ -69,6 +69,9 @@
 #   test_autorun core/diag/autorun: the smoke test's script and steps on a fake game and clock (no DLL)
 #   test_trace  core/diag/trace: the tick trace's hash (single-bit flips), its file on a fake game, pokes,
 #               snapshots, a stop and a fault (no DLL; writes and deletes test_trace_run.* next to it)
+#   test_reimpl core/reimpl: replaced functions on fake game functions (the environment and its refusals, the
+#               comparison of pure and stateful functions, the audit, faults, nesting, other threads, count-only, the
+#               parameter scan, branch marks, the report) (no DLL; writes and deletes test_reimpl_* next to it)
 #   test_notice core/ui/notice: our messages' queue for the game's notice boxes on a fake game layer (no DLL)
 #   test_pause_menu core/options/pause_menu: the pause menu on a fake game layer (no DLL)
 #   test_scroll_repeat core/ui/scroll_repeat: held scroll arrows at the original pace (no DLL)
@@ -160,6 +163,7 @@ Run 'test_env' 'emulated' @()
 Run 'test_stall' 'emulated' @()
 Run 'test_autorun' 'emulated' @()
 Run 'test_trace' 'emulated' @()
+Run 'test_reimpl' 'emulated' @()
 Run 'test_notice' 'emulated' @()
 Run 'test_pause_menu' 'emulated' @()
 Run 'test_scroll_repeat' 'emulated' @()

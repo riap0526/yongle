@@ -1,0 +1,1814 @@
+#include "core/reimpl/reimpl.h"
+
+#include "core/diag/autorun.h"
+#include "core/diag/guard.h"
+#include "core/diag/trace.h"
+#include "core/hook/hook.h"
+#include "core/hook/site.h"
+#include "core/log.h"
+#include "core/platform/files.h"
+#include "core/ui/notice.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+
+// Calls fn with a copy of the arguments and eax, ecx and edx as given, and records the registers it returns with and
+// the stack pointer before and after the call (a convention that does not match shows there). The stack is put back
+// whatever the callee did with it.
+struct CoreReimplCallSpec {
+    const void *fn;              // +0
+    std::uint32_t eax, ecx, edx; // +4, +8, +12
+    const std::uint32_t *args;   // +16
+    int n;                       // +20
+};
+struct CoreReimplRegs {
+    std::uint32_t eax, edx, ecx, flags;  // +0, +4, +8, +12
+    std::uint32_t espBefore, espAfter;   // +16, +20
+};
+extern "C" void __cdecl CoreReimplCallCapture(const CoreReimplCallSpec *spec, CoreReimplRegs *out);
+
+asm(R"(
+.text
+.globl _CoreReimplCallCapture
+_CoreReimplCallCapture:
+.intel_syntax noprefix
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    mov esi, [ebp+8]
+    mov ecx, [esi+20]
+    mov edx, [esi+16]
+.Lcapture_push:
+    test ecx, ecx
+    jz .Lcapture_call
+    dec ecx
+    push dword ptr [edx+ecx*4]
+    jmp .Lcapture_push
+.Lcapture_call:
+    mov edi, [ebp+12]
+    mov [edi+16], esp
+    mov eax, [esi+4]
+    mov ecx, [esi+8]
+    mov edx, [esi+12]
+    call dword ptr [esi]
+    pushfd
+    push eax
+    mov eax, [ebp+12]
+    mov [eax+4], edx
+    mov [eax+8], ecx
+    pop dword ptr [eax]
+    pop dword ptr [eax+12]
+    mov [eax+20], esp
+    lea esp, [ebp-12]
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+.att_syntax prefix
+)");
+
+namespace core::reimpl {
+
+thread_local BranchCounters *t_branches = nullptr;
+
+namespace {
+
+using core::diag::Feature;
+using core::diag::Guarded;
+
+constexpr int kMaxDiffs = 20;        // differences of one function kept in full
+constexpr int kMaxSegments = 8;      // places of one difference kept
+constexpr int kShown = 16;           // bytes of each side shown per place
+constexpr int kMaxOutside = 32;      // writes outside the declared memory kept per function
+constexpr std::uint32_t kFlagsCompared = 0xcd5; // CF PF AF ZF SF DF OF
+
+enum class Mode { kOriginal, kCompare, kOurs };
+enum class Phase { kNone, kOurs, kOriginal };
+
+const char *ModeName(Mode m)
+{
+    return m == Mode::kCompare ? "compare" : m == Mode::kOurs ? "ours" : "original";
+}
+
+struct Frame {
+    std::uint32_t eax, edx, ecx, flags, ret;
+    std::uint32_t args[kMaxArgs];
+};
+
+struct Segment {
+    DWORD address; // the game's address of the first differing byte
+    int region;
+    DWORD record, offset;
+    DWORD bytes; // differing bytes in this record
+    int shown;
+    BYTE ours[kShown], original[kShown];
+};
+
+struct Diff {
+    long call;
+    long tick;
+    bool inTick;
+    DWORD from;
+    int nargs;
+    std::uint32_t args[kMaxArgs];
+    CoreReimplRegs ours, original;
+    bool eaxDiffers;
+    long bytes; // differing bytes in the declared memory
+    std::vector<Segment> segments;
+};
+
+struct Outside {
+    bool ours; // written by ours (false: by the original)
+    long call;
+    DWORD address, bytes;
+};
+
+struct Span {
+    BYTE *p;
+    DWORD size;
+    int region;
+    DWORD record;
+};
+
+struct Entry {
+    const Replaced *r = nullptr;
+    DWORD address = 0; // r's (kept: what is removed must not depend on r)
+    Mode mode = Mode::kOriginal;
+    void *trampoline = nullptr;
+    BYTE *thunk = nullptr;
+    std::string featureName;
+    Feature feature{nullptr};
+    Counts c{};
+    std::vector<Diff> diffs;
+    std::vector<Outside> outside;
+    bool notified = false;
+    std::vector<Span> spans; // the declared memory, one span per record
+    std::vector<BYTE> backup, ours;
+    long long qpc = 0;
+    bool atEndSet = false;
+    long atEnd[2] = {0, 0};
+};
+
+struct CountEntry {
+    volatile LONG counts[2] = {0, 0}; // outside / inside the tick (the thunk increments these)
+    void *trampoline = nullptr;       // the thunk jumps through this
+    DWORD address = 0;
+    std::string name;
+    BYTE *thunk = nullptr;
+    bool atEndSet = false;
+    long atEnd[2] = {0, 0};
+};
+
+struct ScanDiff {
+    std::int32_t args[kMaxArgs];
+    std::uint32_t ours, original;
+};
+
+struct Scan {
+    std::string name, spec;
+    Entry *e = nullptr;
+    std::vector<std::vector<std::int32_t>> values;
+    std::vector<std::size_t> at;
+    unsigned long long total = 0, done = 0, diffs = 0;
+    std::vector<ScanDiff> first;
+    std::uint64_t hash = 1469598103934665603ull;
+    double ms = 0;
+    std::string state = "running", why;
+};
+
+// --- the module's state
+
+bool g_attached = false;     // Attach ran with something set in the environment
+std::string g_game;
+unsigned long g_dataLow = 0, g_dataSize = 0;
+long (*g_gameTicks)() = nullptr;
+void (*g_notify)(const char *) = nullptr;
+std::wstring g_settings;
+std::vector<std::unique_ptr<Entry>> g_entries; // installed (compare or ours)
+std::vector<std::unique_ptr<CountEntry>> g_counted;
+DWORD g_mainThread = 0;
+volatile LONG g_inTick = 0;
+long g_audit = 0;
+std::string g_envReimpl, g_envCount, g_countSha, g_switches;
+bool g_envReimplSet = false, g_envCountSet = false;
+std::string g_invalid; // why the whole run is invalid ("" when it is not)
+std::wstring g_report;
+std::string g_exeSha, g_dllSha, g_savePath, g_saveSha, g_settingsSha;
+bool g_traceEnded = false;
+CRITICAL_SECTION g_lock;
+bool g_lockReady = false;
+BYTE *g_code = nullptr;
+std::size_t g_codeUsed = 0, g_codeSize = 0;
+BYTE *g_audit1 = nullptr, *g_audit2 = nullptr; // two copies of .data (the audit)
+std::unique_ptr<Scan> g_scan;
+std::vector<std::unique_ptr<Scan>> g_scansDone;
+Feature g_scanFeature{"replaced functions: parameter scan (core/reimpl)"};
+HANDLE g_writer = nullptr, g_writerStop = nullptr;
+bool g_finalWritten = false;
+thread_local Phase t_phase = Phase::kNone;
+
+struct Lock {
+    Lock()
+    {
+        if (g_lockReady) {
+            EnterCriticalSection(&g_lock);
+        }
+    }
+    ~Lock()
+    {
+        if (g_lockReady) {
+            LeaveCriticalSection(&g_lock);
+        }
+    }
+};
+
+void SetInvalid(const std::string &why)
+{
+    Lock l;
+    if (g_invalid.empty()) {
+        g_invalid = why;
+    }
+}
+
+BYTE *GamePtr(DWORD address)
+{
+    return reinterpret_cast<BYTE *>(address + core::site::g_imageShift);
+}
+
+DWORD GameAddr(const void *p)
+{
+    return reinterpret_cast<DWORD>(p) - core::site::g_imageShift;
+}
+
+bool Committed(const void *p, std::size_t size, bool writable)
+{
+    const BYTE *b = static_cast<const BYTE *>(p);
+    while (size > 0) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(b, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) ||
+            (mbi.Protect & PAGE_NOACCESS)) {
+            return false;
+        }
+        const DWORD rw = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (writable && !(mbi.Protect & rw)) {
+            return false;
+        }
+        const std::size_t left = static_cast<const BYTE *>(mbi.BaseAddress) + mbi.RegionSize - b;
+        const std::size_t step = left < size ? left : size;
+        b += step;
+        size -= step;
+    }
+    return true;
+}
+
+// --- machine code
+
+BYTE *Code(std::size_t size)
+{
+    if (!g_code) {
+        g_codeSize = 64 * 1024;
+        g_code = static_cast<BYTE *>(VirtualAlloc(nullptr, g_codeSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        g_codeUsed = 0;
+        if (!g_code) {
+            return nullptr;
+        }
+    }
+    if (g_codeUsed + size > g_codeSize) {
+        return nullptr;
+    }
+    BYTE *p = g_code + g_codeUsed;
+    g_codeUsed += (size + 15) & ~static_cast<std::size_t>(15);
+    return p;
+}
+
+void Put32(BYTE *&p, std::uint32_t v)
+{
+    std::memcpy(p, &v, 4);
+    p += 4;
+}
+
+extern "C" void __cdecl ReimplDispatch(Entry *e, Frame *f);
+
+// The registered function's entry: the registers and flags on the stack as a Frame (eax, edx, ecx, flags, then the
+// return address and the arguments), ReimplDispatch(entry, frame), which leaves the registers to return with in the
+// frame, and the return as the convention says.
+BYTE *EntryThunk(Entry *e)
+{
+    BYTE *start = Code(48);
+    if (!start) {
+        return nullptr;
+    }
+    BYTE *p = start;
+    *p++ = 0x9c;                 // pushfd
+    *p++ = 0x51;                 // push ecx
+    *p++ = 0x52;                 // push edx
+    *p++ = 0x50;                 // push eax
+    *p++ = 0x89, *p++ = 0xe0;    // mov eax, esp
+    *p++ = 0x50;                 // push eax
+    *p++ = 0x68;                 // push imm32 (the entry)
+    Put32(p, reinterpret_cast<std::uint32_t>(e));
+    *p++ = 0xb8;                 // mov eax, imm32
+    Put32(p, reinterpret_cast<std::uint32_t>(&ReimplDispatch));
+    *p++ = 0xff, *p++ = 0xd0;    // call eax
+    *p++ = 0x83, *p++ = 0xc4, *p++ = 0x08; // add esp, 8
+    *p++ = 0x58;                 // pop eax
+    *p++ = 0x5a;                 // pop edx
+    *p++ = 0x59;                 // pop ecx
+    *p++ = 0x9d;                 // popfd
+    const int n = e->r->convention.args;
+    if (e->r->convention.conv == Conv::kCdecl || n == 0) {
+        *p++ = 0xc3; // ret
+    }
+    else {
+        *p++ = 0xc2; // ret imm16
+        *p++ = static_cast<BYTE>((n * 4) & 0xff);
+        *p++ = static_cast<BYTE>((n * 4) >> 8);
+    }
+    FlushInstructionCache(GetCurrentProcess(), start, p - start);
+    return start;
+}
+
+// Count-only: one more call (inside or outside the tick), then on to the original. Only eax and the flags are used,
+// and both are put back.
+BYTE *CountThunk(CountEntry *c)
+{
+    BYTE *start = Code(32);
+    if (!start) {
+        return nullptr;
+    }
+    BYTE *p = start;
+    *p++ = 0x9c;                        // pushfd
+    *p++ = 0x50;                        // push eax
+    *p++ = 0xa1;                        // mov eax, [g_inTick]
+    Put32(p, reinterpret_cast<std::uint32_t>(&g_inTick));
+    *p++ = 0x83, *p++ = 0xe0, *p++ = 0x01; // and eax, 1
+    *p++ = 0xf0, *p++ = 0xff, *p++ = 0x04, *p++ = 0x85; // lock inc dword ptr [counts + eax*4]
+    Put32(p, reinterpret_cast<std::uint32_t>(&c->counts[0]));
+    *p++ = 0x58;                        // pop eax
+    *p++ = 0x9d;                        // popfd
+    *p++ = 0xff, *p++ = 0x25;           // jmp dword ptr [trampoline]
+    Put32(p, reinterpret_cast<std::uint32_t>(&c->trampoline));
+    FlushInstructionCache(GetCurrentProcess(), start, p - start);
+    return start;
+}
+
+// --- calls
+
+int CalleeCleans(const Replaced &r)
+{
+    return r.convention.conv == Conv::kCdecl ? 0 : r.convention.args * 4;
+}
+
+void CallWith(const void *fn, const Frame *f, int n, CoreReimplRegs *out)
+{
+    std::uint32_t copy[kMaxArgs];
+    std::memcpy(copy, f->args, sizeof(std::uint32_t) * n); // each side its own copy: a callee may write its arguments
+    CoreReimplCallSpec s{fn, f->eax, f->ecx, f->edx, copy, n};
+    CoreReimplCallCapture(&s, out);
+}
+
+bool StackOk(const Entry &e, const CoreReimplRegs &r)
+{
+    return r.espAfter == r.espBefore + static_cast<std::uint32_t>(CalleeCleans(*e.r));
+}
+
+void Notify(Entry &e, const char *format)
+{
+    if (g_notify) {
+        char text[160];
+        std::snprintf(text, sizeof(text), format, e.r->name);
+        g_notify(text);
+    }
+}
+
+void ConventionError(Entry &e, const char *side)
+{
+    ++e.c.conventionErrors;
+    if (e.c.conventionErrors == 1) {
+        core_log("reimpl: %s: the stack after %s's call is not what %s says; the run is invalid", e.r->name, side,
+                 e.r->convention.conv == Conv::kCdecl ? "__cdecl" : "the convention");
+        SetInvalid(std::string("the stack after a call of ") + e.r->name + " does not fit its convention");
+    }
+}
+
+void Original(Entry &e, const Frame *f, CoreReimplRegs *out)
+{
+    const Phase prev = t_phase;
+    t_phase = Phase::kOriginal;
+    CallWith(e.trampoline, f, e.r->convention.args, out);
+    t_phase = prev;
+    if (!StackOk(e, *out)) {
+        ConventionError(e, "the original");
+    }
+}
+
+struct OursCall {
+    Entry *e;
+    const Frame *f;
+    CoreReimplRegs out;
+};
+
+// Ours under the guard; false after an exception (the function is switched off; logged, the run invalid).
+bool Ours(Entry &e, const Frame *f, CoreReimplRegs *out)
+{
+    const Phase prev = t_phase;
+    BranchCounters *prevBranches = t_branches;
+    BranchCounters bc{e.c.branches.data(), static_cast<int>(e.c.branches.size()), &e.c.branchOutOfRange};
+    t_phase = Phase::kOurs;
+    t_branches = &bc;
+    OursCall c{&e, f, {}};
+    const bool ok = Guarded(
+        e.feature,
+        [](void *p) {
+            OursCall &c = *static_cast<OursCall *>(p);
+            CallWith(c.e->r->impl.fn, c.f, c.e->r->convention.args, &c.out);
+        },
+        &c);
+    t_branches = prevBranches;
+    t_phase = prev;
+    if (!ok) {
+        ++e.c.exceptions;
+        core_log("reimpl: %s: our implementation faulted (the exception log above); its memory put back, the "
+                 "original runs for this call and every later one; the run is invalid", e.r->name);
+        SetInvalid(std::string("an exception in our ") + e.r->name);
+        core::diag::trace::Stop("reimpl: an exception in a replaced function");
+        Notify(e, core::ui::notice::kShadowFaultFormat);
+        return false;
+    }
+    *out = c.out;
+    if (!StackOk(e, *out)) {
+        ConventionError(e, "our implementation");
+    }
+    return true;
+}
+
+void SaveSpans(Entry &e, std::vector<BYTE> &to)
+{
+    std::size_t at = 0;
+    for (const Span &s : e.spans) {
+        std::memcpy(to.data() + at, s.p, s.size);
+        at += s.size;
+    }
+}
+
+void PutSpans(Entry &e, const std::vector<BYTE> &from)
+{
+    std::size_t at = 0;
+    for (const Span &s : e.spans) {
+        std::memcpy(s.p, from.data() + at, s.size);
+        at += s.size;
+    }
+}
+
+bool InSpans(const Entry &e, const BYTE *p)
+{
+    for (const Span &s : e.spans) {
+        if (p >= s.p && p < s.p + s.size) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The audit: bytes of .data that differ from the copy and are not in the declared memory.
+void AuditCompare(Entry &e, const BYTE *copy, bool ours, long call)
+{
+    const BYTE *data = reinterpret_cast<const BYTE *>(g_dataLow);
+    long bytes = 0;
+    constexpr std::size_t kChunk = 4096;
+    for (std::size_t at = 0; at < g_dataSize; at += kChunk) {
+        const std::size_t n = std::min<std::size_t>(kChunk, g_dataSize - at);
+        if (std::memcmp(data + at, copy + at, n) == 0) {
+            continue;
+        }
+        std::size_t i = at;
+        while (i < at + n) {
+            if (data[i] == copy[i] || InSpans(e, data + i)) {
+                ++i;
+                continue;
+            }
+            const std::size_t b = i;
+            while (i < at + n && data[i] != copy[i] && !InSpans(e, data + i)) {
+                ++i;
+            }
+            bytes += static_cast<long>(i - b);
+            Lock l;
+            if (static_cast<int>(e.outside.size()) < kMaxOutside) {
+                e.outside.push_back({ours, call, GameAddr(data + b), static_cast<DWORD>(i - b)});
+            }
+        }
+    }
+    (ours ? e.c.outsideOurs : e.c.outsideOriginal) += bytes;
+}
+
+void NoteArgs(Entry &e, const Frame *f)
+{
+    if (e.r->impl.kind != Kind::kPure) {
+        return;
+    }
+    for (int i = 0; i < e.r->convention.args && i < kMaxArgs; ++i) {
+        const std::int32_t v = static_cast<std::int32_t>(f->args[i]);
+        if (!e.c.argSeen || v < e.c.argMin[i]) {
+            e.c.argMin[i] = v;
+        }
+        if (!e.c.argSeen || v > e.c.argMax[i]) {
+            e.c.argMax[i] = v;
+        }
+    }
+    e.c.argSeen = true;
+}
+
+void Compare(Entry &e, Frame *f, bool inTick)
+{
+    const long call = e.c.compared + e.c.exceptions;
+    const bool stateful = e.r->impl.kind == Kind::kStateful;
+    const bool audit = g_audit > 0 && g_audit1 && call % g_audit == 0;
+    if (stateful) {
+        SaveSpans(e, e.backup);
+    }
+    const BYTE *data = reinterpret_cast<const BYTE *>(g_dataLow);
+    if (audit) {
+        std::memcpy(g_audit1, data, g_dataSize);
+    }
+    CoreReimplRegs ro{}, rg{};
+    const bool ok = Ours(e, f, &ro);
+    if (ok && stateful) {
+        SaveSpans(e, e.ours);
+    }
+    if (audit && ok) {
+        AuditCompare(e, g_audit1, true, call);
+    }
+    if (stateful) {
+        PutSpans(e, e.backup);
+    }
+    if (audit) {
+        std::memcpy(g_audit2, data, g_dataSize);
+    }
+    Original(e, f, &rg);
+    if (audit) {
+        AuditCompare(e, g_audit2, false, call);
+        ++e.c.audits;
+    }
+    f->eax = rg.eax, f->edx = rg.edx, f->ecx = rg.ecx, f->flags = rg.flags;
+    if (!ok) {
+        return;
+    }
+    ++e.c.compared;
+    e.c.edxDifferences += ro.edx != rg.edx;
+    e.c.ecxDifferences += ro.ecx != rg.ecx;
+    e.c.flagsDifferences += ((ro.flags ^ rg.flags) & kFlagsCompared) != 0;
+    const bool eaxDiffers = ((ro.eax ^ rg.eax) & e.r->compare.mask) != 0;
+    long bytes = 0;
+    std::vector<Segment> segs;
+    if (stateful) {
+        std::size_t at = 0;
+        for (const Span &s : e.spans) {
+            const BYTE *now = s.p, *mine = e.ours.data() + at;
+            at += s.size;
+            if (std::memcmp(now, mine, s.size) == 0) {
+                continue;
+            }
+            DWORD first = s.size, count = 0;
+            for (DWORD i = 0; i < s.size; ++i) {
+                if (now[i] != mine[i]) {
+                    first = first == s.size ? i : first;
+                    ++count;
+                }
+            }
+            bytes += count;
+            if (static_cast<int>(segs.size()) < kMaxSegments) {
+                Segment g{};
+                g.address = GameAddr(s.p + first);
+                g.region = s.region;
+                g.record = s.record;
+                g.offset = first;
+                g.bytes = count;
+                g.shown = static_cast<int>(std::min<DWORD>(kShown, s.size - first));
+                std::memcpy(g.ours, mine + first, g.shown);
+                std::memcpy(g.original, now + first, g.shown);
+                segs.push_back(g);
+            }
+        }
+    }
+    if (!eaxDiffers && bytes == 0) {
+        return;
+    }
+    ++e.c.differences;
+    Lock l;
+    if (static_cast<int>(e.diffs.size()) < kMaxDiffs) {
+        Diff d{};
+        d.call = call;
+        d.tick = g_gameTicks ? g_gameTicks() : 0;
+        d.inTick = inTick;
+        d.from = GameAddr(reinterpret_cast<const void *>(f->ret));
+        d.nargs = e.r->convention.args;
+        std::memcpy(d.args, f->args, sizeof(std::uint32_t) * d.nargs);
+        d.ours = ro;
+        d.original = rg;
+        d.eaxDiffers = eaxDiffers;
+        d.bytes = bytes;
+        d.segments = std::move(segs);
+        core_log("reimpl: DIFFERENCE %s call %ld (game tick %ld, %s the tick, from 0x%lx): eax ours 0x%08lx, original "
+                 "0x%08lx (compared 0x%08lx); %ld byte(s) of its memory differ", e.r->name, call, d.tick,
+                 inTick ? "inside" : "outside", d.from, static_cast<unsigned long>(ro.eax),
+                 static_cast<unsigned long>(rg.eax), static_cast<unsigned long>(e.r->compare.mask), bytes);
+        e.diffs.push_back(std::move(d));
+    }
+    else if (e.c.differences % 1000 == 0) {
+        core_log("reimpl: %s: %ld differences so far", e.r->name, e.c.differences);
+    }
+    if (!e.notified) {
+        e.notified = true;
+        Notify(e, core::ui::notice::kShadowDifferenceFormat);
+    }
+}
+
+void RunOurs(Entry &e, Frame *f)
+{
+    const bool stateful = e.r->impl.kind == Kind::kStateful;
+    if (stateful) {
+        SaveSpans(e, e.backup);
+    }
+    CoreReimplRegs r{};
+    if (!Ours(e, f, &r)) {
+        if (stateful) {
+            PutSpans(e, e.backup);
+        }
+        Original(e, f, &r);
+    }
+    f->eax = r.eax, f->edx = r.edx, f->ecx = r.ecx, f->flags = r.flags;
+}
+
+// Inside another comparison (or the same function re-entered), on the outer call's own side: the outer call keeps
+// the backup of the memory and puts it back, so nothing is saved or put back here (saving here would overwrite the
+// outer call's backup when the same function is re-entered).
+void RunNested(Entry &e, Frame *f)
+{
+    CoreReimplRegs r{};
+    if (!Ours(e, f, &r)) {
+        Original(e, f, &r);
+    }
+    f->eax = r.eax, f->edx = r.edx, f->ecx = r.ecx, f->flags = r.flags;
+}
+
+void RunOriginal(Entry &e, Frame *f)
+{
+    CoreReimplRegs r{};
+    Original(e, f, &r);
+    f->eax = r.eax, f->edx = r.edx, f->ecx = r.ecx, f->flags = r.flags;
+}
+
+extern "C" void __cdecl ReimplDispatch(Entry *ep, Frame *f)
+{
+    Entry &e = *ep;
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    const bool main = GetCurrentThreadId() == g_mainThread;
+    const bool inTick = main && g_inTick != 0;
+    ++e.c.calls[inTick ? 1 : 0];
+    const DWORD saved = GetLastError();
+    if (!main) {
+        ++e.c.otherThread;
+        RunOriginal(e, f);
+    }
+    else if (!core::diag::Enabled(e.feature)) {
+        RunOriginal(e, f);
+    }
+    else if (e.r->impl.kind == Kind::kStateful && t_phase != Phase::kNone) {
+        ++e.c.nested; // follows the outer comparison's side
+        if (t_phase == Phase::kOurs) {
+            RunNested(e, f);
+        }
+        else {
+            RunOriginal(e, f);
+        }
+    }
+    else {
+        NoteArgs(e, f);
+        if (e.mode == Mode::kCompare) {
+            Compare(e, f, inTick);
+        }
+        else {
+            RunOurs(e, f);
+        }
+    }
+    SetLastError(saved);
+    QueryPerformanceCounter(&t1);
+    e.qpc += t1.QuadPart - t0.QuadPart;
+}
+
+// --- the environment
+
+std::string Trim(const std::string &s)
+{
+    std::size_t b = 0, e = s.size();
+    while (b < e && (s[b] == ' ' || s[b] == '\t')) {
+        ++b;
+    }
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) {
+        --e;
+    }
+    return s.substr(b, e - b);
+}
+
+std::vector<std::string> Split(const std::string &s, char c)
+{
+    std::vector<std::string> out;
+    std::size_t b = 0;
+    for (;;) {
+        const std::size_t e = s.find(c, b);
+        out.push_back(Trim(s.substr(b, e == std::string::npos ? std::string::npos : e - b)));
+        if (e == std::string::npos) {
+            return out;
+        }
+        b = e + 1;
+    }
+}
+
+bool ValidName(const char *n)
+{
+    if (!n || !(*n >= 'a' && *n <= 'z')) {
+        return false;
+    }
+    for (const char *p = n; *p; ++p) {
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The modes asked for: modes[i] for game.list[i]. False with why when anything is not understood.
+bool ParseModes(const std::string &text, const Replaced *const *list, int count, std::vector<Mode> *modes,
+                long *audit, std::string *why)
+{
+    modes->assign(count, Mode::kOriginal);
+    std::vector<bool> named(count, false);
+    *audit = 0;
+    bool auditSeen = false, anyCompare = false;
+    for (const std::string &item : Split(text, ';')) {
+        const std::size_t colon = item.find(':');
+        if (item.empty() || colon == std::string::npos) {
+            *why = "\"" + item + "\" is not <mode>:<value>";
+            return false;
+        }
+        const std::string word = Trim(item.substr(0, colon)), value = Trim(item.substr(colon + 1));
+        if (word == "audit") {
+            char *end = nullptr;
+            const long n = std::strtol(value.c_str(), &end, 10);
+            if (auditSeen || value.empty() || *end || n <= 0) {
+                *why = "audit:" + value + " is not one positive number (or audit is given twice)";
+                return false;
+            }
+            auditSeen = true;
+            *audit = n;
+            continue;
+        }
+        Mode m;
+        if (word == "compare") {
+            m = Mode::kCompare;
+        }
+        else if (word == "ours") {
+            m = Mode::kOurs;
+        }
+        else {
+            *why = "unknown mode \"" + word + "\"";
+            return false;
+        }
+        const std::vector<std::string> names = Split(value, ',');
+        if (names.size() == 1 && names[0] == "all") {
+            for (int i = 0; i < count; ++i) {
+                if (named[i]) {
+                    *why = std::string("\"") + list[i]->name + "\" is in two modes";
+                    return false;
+                }
+                named[i] = true;
+                (*modes)[i] = m;
+            }
+            anyCompare |= m == Mode::kCompare;
+            continue;
+        }
+        for (const std::string &n : names) {
+            int k = -1;
+            for (int i = 0; i < count; ++i) {
+                if (n == list[i]->name) {
+                    k = i;
+                }
+            }
+            if (n == "all") {
+                *why = "\"all\" must be alone in its list";
+                return false;
+            }
+            if (k < 0) {
+                *why = "\"" + n + "\" is not a replaced function of this build";
+                return false;
+            }
+            if (named[k]) {
+                *why = "\"" + n + "\" is named twice";
+                return false;
+            }
+            named[k] = true;
+            (*modes)[k] = m;
+            anyCompare |= m == Mode::kCompare;
+        }
+    }
+    if (auditSeen && !anyCompare) {
+        *why = "audit without any function in compare mode";
+        return false;
+    }
+    return true;
+}
+
+// The registrations themselves (every one of the build, whatever is switched on).
+bool CheckList(const Replaced *const *list, int count, std::string *why)
+{
+    char buf[200];
+    for (int i = 0; i < count; ++i) {
+        const Replaced &r = *list[i];
+        if (!ValidName(r.name)) {
+            *why = std::string("the switch name \"") + (r.name ? r.name : "") + "\" is not lowercase letters, digits "
+                   "and '_'";
+            return false;
+        }
+        for (int j = 0; j < i; ++j) {
+            if (std::strcmp(list[j]->name, r.name) == 0 || list[j]->address == r.address) {
+                *why = std::string("\"") + r.name + "\" and \"" + list[j]->name + "\": the same name or address";
+                return false;
+            }
+        }
+        if (r.convention.args < 0 || r.convention.args > kMaxArgs || !r.impl.fn || r.branches.count < 0 ||
+            r.branches.count > 4096) {
+            *why = std::string("\"") + r.name + "\": its convention, implementation or branch count cannot be used";
+            return false;
+        }
+        if (r.impl.kind == Kind::kPure ? r.impl.writeCount != 0 : r.impl.writeCount <= 0) {
+            *why = std::string("\"") + r.name + "\": a pure function declares no memory, a stateful one at least one "
+                   "region";
+            return false;
+        }
+        for (int k = 0; k < r.impl.writeCount; ++k) {
+            const Region &g = r.impl.writes[k];
+            const unsigned long long span =
+                static_cast<unsigned long long>(g.stride) * (g.count ? g.count - 1 : 0) + g.size;
+            if (g.size == 0 || g.count == 0 || (g.count > 1 && g.stride < g.size) || span > (64ull << 20) ||
+                !Committed(GamePtr(g.address), static_cast<std::size_t>(span), true)) {
+                std::snprintf(buf, sizeof(buf), "\"%s\": region %d (0x%lx, %lu bytes x %lu) is not writable memory",
+                              r.name, k, static_cast<unsigned long>(g.address), static_cast<unsigned long>(g.size),
+                              static_cast<unsigned long>(g.count));
+                *why = buf;
+                return false;
+            }
+        }
+        if (!Committed(GamePtr(r.address), 8, false) || std::memcmp(GamePtr(r.address), r.expect, 8) != 0) {
+            std::snprintf(buf, sizeof(buf), "\"%s\" at 0x%lx: the first bytes are not the known ones", r.name,
+                          static_cast<unsigned long>(r.address));
+            *why = buf;
+            return false;
+        }
+        if (core_hook_is_installed(GamePtr(r.address))) {
+            std::snprintf(buf, sizeof(buf), "\"%s\" at 0x%lx is hooked already", r.name,
+                          static_cast<unsigned long>(r.address));
+            *why = buf;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Hex8(const std::string &s, BYTE out[8])
+{
+    if (s.size() != 16) {
+        return false;
+    }
+    for (int i = 0; i < 8; ++i) {
+        char pair[3] = {s[2 * i], s[2 * i + 1], 0};
+        char *end = nullptr;
+        const long v = std::strtol(pair, &end, 16);
+        if (*end || !std::isxdigit(static_cast<unsigned char>(pair[0])) ||
+            !std::isxdigit(static_cast<unsigned char>(pair[1]))) {
+            return false;
+        }
+        out[i] = static_cast<BYTE>(v);
+    }
+    return true;
+}
+
+bool ReadFileText(const wchar_t *path, std::string *out)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(h, &size) && size.QuadPart < (1 << 20);
+    if (ok) {
+        out->resize(static_cast<std::size_t>(size.QuadPart));
+        DWORD got = 0;
+        ok = out->empty() || (ReadFile(h, out->data(), static_cast<DWORD>(out->size()), &got, nullptr) &&
+                              got == out->size());
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+struct CountLine {
+    DWORD address;
+    BYTE expect[8];
+    std::string name;
+};
+
+bool ParseCountList(const std::string &text, const Replaced *const *list, int count, std::vector<CountLine> *out,
+                    std::string *why)
+{
+    int lineNo = 0;
+    for (std::string line : Split(text, '\n')) {
+        ++lineNo;
+        const std::size_t hash = line.find('#');
+        if (hash != std::string::npos) {
+            line = Trim(line.substr(0, hash));
+        }
+        if (line.empty()) {
+            continue;
+        }
+        std::vector<std::string> w;
+        for (const std::string &x : Split(line, ' ')) {
+            if (!x.empty()) {
+                w.push_back(x);
+            }
+        }
+        CountLine c{};
+        char *end = nullptr;
+        const unsigned long a = std::strtoul(w[0].c_str(), &end, 16);
+        if (w.size() < 2 || w.size() > 3 || w[0].rfind("0x", 0) != 0 || *end || a == 0 || !Hex8(w[1], c.expect)) {
+            *why = "line " + std::to_string(lineNo) + " is not <0xaddress> <16 hex digits> [name]";
+            return false;
+        }
+        c.address = static_cast<DWORD>(a);
+        c.name = w.size() == 3 ? w[2] : "";
+        for (const CountLine &o : *out) {
+            if (o.address == c.address) {
+                *why = "line " + std::to_string(lineNo) + ": the address is listed twice";
+                return false;
+            }
+        }
+        for (int i = 0; i < count; ++i) {
+            if (list[i]->address == c.address) {
+                *why = "line " + std::to_string(lineNo) + ": the address is a registration's";
+                return false;
+            }
+        }
+        if (!Committed(GamePtr(c.address), 8, false) || std::memcmp(GamePtr(c.address), c.expect, 8) != 0) {
+            *why = "line " + std::to_string(lineNo) + ": the first bytes at " + w[0] + " are not the ones listed";
+            return false;
+        }
+        if (core_hook_is_installed(GamePtr(c.address))) {
+            *why = "line " + std::to_string(lineNo) + ": " + w[0] + " is hooked already";
+            return false;
+        }
+        out->push_back(c);
+    }
+    if (out->empty()) {
+        *why = "no address in the list";
+        return false;
+    }
+    return true;
+}
+
+std::string Utf8(const wchar_t *w)
+{
+    if (!w) {
+        return std::string();
+    }
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? n - 1 : 0, '\0');
+    if (n > 1) {
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    }
+    return s;
+}
+
+// A variable's value without its trailing spaces: a test runner pads the values to one fixed length, because the
+// game's C runtime copies every environment string into its own heap at start-up, so another length would move
+// the game's own allocations between two runs that are compared. Set but empty (only spaces) reads as "" and is
+// refused by the caller.
+bool Env(const wchar_t *name, std::wstring *out)
+{
+    wchar_t buf[4096];
+    const DWORD n = GetEnvironmentVariableW(name, buf, 4096);
+    if (n == 0 || n >= 4096) {
+        return false;
+    }
+    *out = buf;
+    while (!out->empty() && out->back() == L' ') {
+        out->pop_back();
+    }
+    return true;
+}
+
+void RemoveAll()
+{
+    for (auto &e : g_entries) {
+        core_hook_remove(GamePtr(e->address));
+    }
+    for (auto &c : g_counted) {
+        core_hook_remove(GamePtr(c->address));
+    }
+    g_entries.clear();
+    g_counted.clear();
+}
+
+void FreeAudit()
+{
+    if (g_audit1) {
+        VirtualFree(g_audit1, 0, MEM_RELEASE);
+    }
+    if (g_audit2) {
+        VirtualFree(g_audit2, 0, MEM_RELEASE);
+    }
+    g_audit1 = g_audit2 = nullptr;
+}
+
+void TraceDone()
+{
+    g_traceEnded = true;
+    for (auto &e : g_entries) {
+        e->atEnd[0] = e->c.calls[0], e->atEnd[1] = e->c.calls[1];
+        e->atEndSet = true;
+    }
+    for (auto &c : g_counted) {
+        c->atEnd[0] = c->counts[0], c->atEnd[1] = c->counts[1];
+        c->atEndSet = true;
+    }
+}
+
+// Installs what the environment asks for; on any refusal nothing stays installed.
+bool Install(const Replaced *const *list, int count, const std::string *reimpl, const std::wstring *countPath)
+{
+    std::string why;
+    std::vector<Mode> modes(count, Mode::kOriginal);
+    std::vector<CountLine> lines;
+    if (reimpl && !ParseModes(*reimpl, list, count, &modes, &g_audit, &why)) {
+        why = "IMPRESSIONS_REIMPL: " + why;
+    }
+    else if ((reimpl || countPath) && !CheckList(list, count, &why)) {
+        why = "the registrations: " + why;
+    }
+    else if (countPath) {
+        std::string text;
+        if (!ReadFileText(countPath->c_str(), &text)) {
+            why = "IMPRESSIONS_REIMPL_COUNT: the list cannot be read";
+        }
+        else if (!ParseCountList(text, list, count, &lines, &why)) {
+            why = "IMPRESSIONS_REIMPL_COUNT: " + why;
+        }
+        else {
+            g_countSha = core::diag::trace::FileSha256(countPath->c_str());
+        }
+    }
+    if (why.empty() && g_audit > 0) {
+        if (g_dataSize == 0 || !Committed(reinterpret_cast<void *>(g_dataLow), g_dataSize, false)) {
+            why = "audit: the game's .data is not known";
+        }
+        else {
+            g_audit1 = static_cast<BYTE *>(VirtualAlloc(nullptr, g_dataSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            g_audit2 = static_cast<BYTE *>(VirtualAlloc(nullptr, g_dataSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            if (!g_audit1 || !g_audit2) {
+                why = "audit: no memory for two copies of .data";
+            }
+        }
+    }
+    for (int i = 0; why.empty() && i < count; ++i) {
+        if (modes[i] == Mode::kOriginal) {
+            continue;
+        }
+        auto e = std::make_unique<Entry>();
+        e->r = list[i];
+        e->address = list[i]->address;
+        e->mode = modes[i];
+        e->featureName = std::string("replaced function ") + list[i]->name + " (core/reimpl)";
+        e->feature.name = e->featureName.c_str();
+        e->c.branches.assign(list[i]->branches.count, 0);
+        for (int k = 0; k < list[i]->impl.writeCount; ++k) {
+            const Region &g = list[i]->impl.writes[k];
+            for (DWORD n = 0; n < g.count; ++n) {
+                e->spans.push_back({GamePtr(g.address + n * g.stride), g.size, k, n});
+            }
+        }
+        std::size_t bytes = 0;
+        for (const Span &s : e->spans) {
+            bytes += s.size;
+        }
+        e->backup.assign(bytes, 0);
+        e->ours.assign(bytes, 0);
+        Entry *raw = e.get();
+        g_entries.push_back(std::move(e));
+        raw->thunk = EntryThunk(raw);
+        if (!raw->thunk) {
+            why = "no memory for an entry";
+        }
+        else if (!core_hook_install(raw->r->name, GamePtr(raw->r->address), raw->thunk, &raw->trampoline)) {
+            why = std::string("the hook of \"") + raw->r->name + "\" cannot be installed";
+            g_entries.pop_back();
+        }
+    }
+    for (const CountLine &l : lines) {
+        if (!why.empty()) {
+            break;
+        }
+        auto c = std::make_unique<CountEntry>();
+        c->address = l.address;
+        c->name = l.name;
+        CountEntry *raw = c.get();
+        g_counted.push_back(std::move(c));
+        raw->thunk = CountThunk(raw);
+        char name[64];
+        std::snprintf(name, sizeof(name), "count 0x%lx", static_cast<unsigned long>(l.address));
+        if (!raw->thunk) {
+            why = "no memory for a count-only entry";
+        }
+        else if (!core_hook_install(name, GamePtr(l.address), raw->thunk, &raw->trampoline)) {
+            why = std::string("the count-only hook at ") + name + " cannot be installed";
+            g_counted.pop_back();
+        }
+    }
+    if (!why.empty()) {
+        RemoveAll();
+        FreeAudit();
+        core_log("reimpl: REFUSED, nothing installed: %s", why.c_str());
+        SetInvalid("refused: " + why);
+        core::diag::trace::Stop("reimpl: the replaced functions asked for were refused");
+        return false;
+    }
+    // The switches on, for the trace's header and the report.
+    std::vector<std::string> on;
+    for (auto &e : g_entries) {
+        on.push_back(std::string(e->r->name) + "=" + ModeName(e->mode));
+        core_log("reimpl: %s at 0x%lx: %s (%s, %d argument(s), eax compared 0x%08lx, %d branch mark(s), %d span(s) "
+                 "of memory)", e->r->name, static_cast<unsigned long>(e->r->address), ModeName(e->mode),
+                 e->r->impl.kind == Kind::kPure ? "pure" : "stateful", e->r->convention.args,
+                 static_cast<unsigned long>(e->r->compare.mask), e->r->branches.count,
+                 static_cast<int>(e->spans.size()));
+    }
+    std::sort(on.begin(), on.end());
+    g_switches.clear();
+    for (const std::string &s : on) {
+        g_switches += (g_switches.empty() ? "" : ",") + s;
+    }
+    for (auto &c : g_counted) {
+        core_log("reimpl: count-only at 0x%lx %s", static_cast<unsigned long>(c->address), c->name.c_str());
+    }
+    core::diag::trace::SetReimplFields(g_switches, g_countSha, g_audit);
+    core::diag::trace::SetDoneHook(&TraceDone);
+    core_log("reimpl: %d function(s) replaced (%s), %d count-only address(es), audit %ld", static_cast<int>(g_entries.size()),
+             g_switches.empty() ? "none" : g_switches.c_str(), static_cast<int>(g_counted.size()), g_audit);
+    return !g_entries.empty() || !g_counted.empty();
+}
+
+// --- the report
+
+std::string Json(const std::string &s)
+{
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') {
+            o += '\\';
+            o += static_cast<char>(c);
+        }
+        else if (c < 0x20) {
+            char b[8];
+            std::snprintf(b, sizeof(b), "\\u%04x", c);
+            o += b;
+        }
+        else {
+            o += static_cast<char>(c);
+        }
+    }
+    return o + "\"";
+}
+
+std::string Num(long long v)
+{
+    return std::to_string(v);
+}
+
+std::string Hex(const BYTE *b, int n)
+{
+    std::string s;
+    char x[4];
+    for (int i = 0; i < n; ++i) {
+        std::snprintf(x, sizeof(x), "%02x", b[i]);
+        s += x;
+    }
+    return s;
+}
+
+std::string RegsJson(const CoreReimplRegs &r)
+{
+    return "[" + Num(r.eax) + "," + Num(r.edx) + "," + Num(r.ecx) + "," + Num(r.flags) + "]";
+}
+
+bool AnyCompare()
+{
+    for (auto &e : g_entries) {
+        if (e->mode == Mode::kCompare) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string VerdictNow()
+{
+    // A run that asked for compare mode has a verdict even when it was refused (then nothing is installed).
+    const bool asked = g_envReimplSet && g_envReimpl.find("compare") != std::string::npos;
+    if (!AnyCompare() && !asked) {
+        return std::string();
+    }
+    if (!g_invalid.empty()) {
+        return "SHADOW: INVALID (" + g_invalid + ")";
+    }
+    long compared = 0, diffs = 0, outside = 0;
+    for (auto &e : g_entries) {
+        if (e->mode == Mode::kCompare) {
+            compared += e->c.compared;
+            diffs += e->c.differences;
+            outside += e->c.outsideOurs + e->c.outsideOriginal;
+        }
+    }
+    if (diffs > 0) {
+        return "SHADOW: DIFFERENT (" + Num(diffs) + " differences in " + Num(compared) + " compared calls)";
+    }
+    if (compared == 0) {
+        return "SHADOW: INVALID (nothing compared)";
+    }
+    if (outside > 0) {
+        return "SHADOW: INVALID (range: " + Num(outside) + " byte(s) written outside the declared memory before the "
+               "known differences are applied)";
+    }
+    return "SHADOW: SAME (" + Num(compared) + " compared calls, 0 differences)";
+}
+
+std::string BuildReport(bool final)
+{
+    Lock l;
+    LARGE_INTEGER freq{};
+    QueryPerformanceFrequency(&freq);
+    std::string h = "{\"format\":1,\"game\":" + Json(g_game);
+    h += ",\"exe_sha256\":" + Json(g_exeSha) + ",\"dll_sha256\":" + Json(g_dllSha);
+    h += ",\"save\":" + Json(g_savePath) + ",\"save_sha256\":" + Json(g_saveSha);
+    h += ",\"settings_sha256\":" + Json(g_settingsSha);
+    h += ",\"reimpl_env\":" + (g_envReimplSet ? Json(g_envReimpl) : std::string("null"));
+    h += ",\"count_env\":" + (g_envCountSet ? Json(g_envCount) : std::string("null"));
+    h += ",\"reimpl\":" + Json(g_switches) + ",\"reimpl_count\":" + Json(g_countSha);
+    h += ",\"reimpl_audit\":" + Num(g_audit);
+    h += ",\"state\":" + Json(g_invalid.empty() ? "ok" : "INVALID") + ",\"why\":" + Json(g_invalid);
+    h += std::string(",\"final\":") + (final ? "true" : "false") + ",\"verdict\":" + Json(VerdictNow());
+    h += ",\"entries\":[";
+    for (std::size_t i = 0; i < g_entries.size(); ++i) {
+        const Entry &e = *g_entries[i];
+        h += (i ? "," : "") + std::string("{\"switch\":") + Json(e.r->name) + ",\"mode\":" + Json(ModeName(e.mode)) +
+             ",\"mask\":" + Num(e.r->compare.mask) + "}";
+    }
+    h += "]}\n";
+    std::string b = "{\"trace_ended\":" + std::string(g_traceEnded ? "true" : "false") + ",\"functions\":[";
+    for (std::size_t i = 0; i < g_entries.size(); ++i) {
+        const Entry &e = *g_entries[i];
+        const Counts &c = e.c;
+        b += i ? "," : "";
+        b += "{\"switch\":" + Json(e.r->name) + ",\"address\":" + Num(e.r->address) + ",\"mode\":" +
+             Json(ModeName(e.mode)) + ",\"kind\":" + Json(e.r->impl.kind == Kind::kPure ? "pure" : "stateful") +
+             ",\"mask\":" + Num(e.r->compare.mask) + ",\"args\":" + Num(e.r->convention.args);
+        b += ",\"calls\":[" + Num(c.calls[0]) + "," + Num(c.calls[1]) + "],\"calls_at_trace_end\":" +
+             (e.atEndSet ? "[" + Num(e.atEnd[0]) + "," + Num(e.atEnd[1]) + "]" : std::string("null"));
+        b += ",\"compared\":" + Num(c.compared) + ",\"nested\":" + Num(c.nested) + ",\"other_thread\":" +
+             Num(c.otherThread) + ",\"differences\":" + Num(c.differences) + ",\"edx_differences\":" +
+             Num(c.edxDifferences) + ",\"ecx_differences\":" + Num(c.ecxDifferences) + ",\"flags_differences\":" +
+             Num(c.flagsDifferences) + ",\"audits\":" + Num(c.audits) + ",\"outside_ours\":" + Num(c.outsideOurs) +
+             ",\"outside_original\":" + Num(c.outsideOriginal) + ",\"exceptions\":" + Num(c.exceptions) +
+             ",\"convention_errors\":" + Num(c.conventionErrors) + ",\"seconds\":" +
+             std::to_string(freq.QuadPart ? static_cast<double>(e.qpc) / freq.QuadPart : 0.0);
+        b += ",\"branches\":[";
+        for (std::size_t k = 0; k < c.branches.size(); ++k) {
+            b += (k ? "," : "") + Num(c.branches[k]);
+        }
+        b += "],\"branch_out_of_range\":" + Num(c.branchOutOfRange) + ",\"arg_min\":";
+        if (c.argSeen) {
+            std::string mn = "[", mx = "[";
+            for (int k = 0; k < e.r->convention.args; ++k) {
+                mn += (k ? "," : "") + Num(c.argMin[k]);
+                mx += (k ? "," : "") + Num(c.argMax[k]);
+            }
+            b += mn + "],\"arg_max\":" + mx + "]";
+        }
+        else {
+            b += "null,\"arg_max\":null";
+        }
+        b += ",\"diffs\":[";
+        for (std::size_t k = 0; k < e.diffs.size(); ++k) {
+            const Diff &d = e.diffs[k];
+            b += (k ? "," : "") + std::string("{\"call\":") + Num(d.call) + ",\"tick\":" + Num(d.tick) +
+                 ",\"in_tick\":" + (d.inTick ? "true" : "false") + ",\"from\":" + Num(d.from) + ",\"args\":[";
+            for (int a = 0; a < d.nargs; ++a) {
+                b += (a ? "," : "") + Num(static_cast<std::int32_t>(d.args[a]));
+            }
+            b += "],\"ours\":" + RegsJson(d.ours) + ",\"orig\":" + RegsJson(d.original) + ",\"eax_differs\":" +
+                 (d.eaxDiffers ? "true" : "false") + ",\"bytes\":" + Num(d.bytes) + ",\"segments\":[";
+            for (std::size_t s = 0; s < d.segments.size(); ++s) {
+                const Segment &g = d.segments[s];
+                b += (s ? "," : "") + std::string("{\"address\":") + Num(g.address) + ",\"region\":" + Num(g.region) +
+                     ",\"record\":" + Num(g.record) + ",\"offset\":" + Num(g.offset) + ",\"bytes\":" + Num(g.bytes) +
+                     ",\"ours\":" + Json(Hex(g.ours, g.shown)) + ",\"orig\":" + Json(Hex(g.original, g.shown)) +
+                     "}";
+            }
+            b += "]}";
+        }
+        b += "],\"outside\":[";
+        for (std::size_t k = 0; k < e.outside.size(); ++k) {
+            const Outside &o = e.outside[k];
+            b += (k ? "," : "") + std::string("{\"side\":") + Json(o.ours ? "ours" : "orig") + ",\"call\":" +
+                 Num(o.call) + ",\"address\":" + Num(o.address) + ",\"bytes\":" + Num(o.bytes) + "}";
+        }
+        b += "]}";
+    }
+    b += "],\"counted\":[";
+    for (std::size_t i = 0; i < g_counted.size(); ++i) {
+        const CountEntry &c = *g_counted[i];
+        b += (i ? "," : "") + std::string("{\"address\":") + Num(c.address) + ",\"name\":" + Json(c.name) +
+             ",\"calls\":[" + Num(c.counts[0]) + "," + Num(c.counts[1]) + "],\"calls_at_trace_end\":" +
+             (c.atEndSet ? "[" + Num(c.atEnd[0]) + "," + Num(c.atEnd[1]) + "]" : std::string("null")) + "}";
+    }
+    b += "],\"scans\":[";
+    std::vector<const Scan *> scans;
+    for (auto &s : g_scansDone) {
+        scans.push_back(s.get());
+    }
+    if (g_scan) {
+        scans.push_back(g_scan.get());
+    }
+    for (std::size_t i = 0; i < scans.size(); ++i) {
+        const Scan &s = *scans[i];
+        char hash[24];
+        std::snprintf(hash, sizeof(hash), "%016llx", static_cast<unsigned long long>(s.hash));
+        b += (i ? "," : "") + std::string("{\"switch\":") + Json(s.name) + ",\"spec\":" + Json(s.spec) +
+             ",\"state\":" + Json(s.state) + ",\"why\":" + Json(s.why) + ",\"combinations\":" + Num(s.total) +
+             ",\"done\":" + Num(s.done) + ",\"differences\":" + Num(s.diffs) + ",\"original_hash\":" + Json(hash) +
+             ",\"ms\":" + std::to_string(s.ms) + ",\"first\":[";
+        for (std::size_t k = 0; k < s.first.size(); ++k) {
+            b += (k ? "," : "") + std::string("{\"args\":[");
+            for (std::size_t a = 0; a < s.values.size(); ++a) {
+                b += (a ? "," : "") + Num(s.first[k].args[a]);
+            }
+            b += "],\"ours\":" + Num(s.first[k].ours) + ",\"orig\":" + Num(s.first[k].original) + "}";
+        }
+        b += "]}";
+    }
+    b += "]}\n";
+    return h + b;
+}
+
+bool WriteReport(bool final)
+{
+    if (g_report.empty()) {
+        return true;
+    }
+    const std::string text = BuildReport(final);
+    const std::wstring tmp = g_report + L".tmp";
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    bool ok = h != INVALID_HANDLE_VALUE;
+    if (ok) {
+        DWORD put = 0;
+        ok = WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &put, nullptr) && put == text.size();
+        CloseHandle(h);
+    }
+    ok = ok && MoveFileExW(tmp.c_str(), g_report.c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (!ok) {
+        core_log("reimpl: the report %ls cannot be written (error %lu); no more reports, the run is invalid",
+                 g_report.c_str(), GetLastError());
+        g_report.clear();
+        SetInvalid("the report could not be written");
+    }
+    return ok;
+}
+
+DWORD WINAPI Writer(void *)
+{
+    for (int round = 1; WaitForSingleObject(g_writerStop, 60000) == WAIT_TIMEOUT; ++round) {
+        WriteReport(false);
+        if (round % 5 == 0) {
+            std::string line;
+            for (auto &e : g_entries) {
+                line += " " + std::string(e->r->name) + " " + Num(e->c.calls[0] + e->c.calls[1]) + "/" +
+                        Num(e->c.compared) + "/" + Num(e->c.differences);
+            }
+            for (auto &c : g_counted) {
+                line += " 0x" + [&] {
+                    char x[12];
+                    std::snprintf(x, sizeof(x), "%lx", static_cast<unsigned long>(c->address));
+                    return std::string(x);
+                }() + " " + Num(c->counts[0] + c->counts[1]);
+            }
+            core_log("reimpl: calls/compared/differences:%s", line.c_str());
+        }
+    }
+    return 0;
+}
+
+void Identify()
+{
+    g_exeSha = core::diag::trace::ModuleSha256(nullptr);
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&Identify), &self);
+    g_dllSha = core::diag::trace::ModuleSha256(self);
+    core::diag::trace::SaveOnCommandLine(&g_savePath, &g_saveSha);
+    g_settingsSha = core::diag::trace::FileSha256(g_settings.c_str());
+}
+
+// --- the scan
+
+bool ParseSpec(const std::string &s, std::vector<std::int32_t> *out)
+{
+    out->clear();
+    for (const std::string &item : Split(s, ',')) {
+        const std::size_t dots = item.find("..");
+        char *end = nullptr;
+        if (dots == std::string::npos) {
+            const long long v = std::strtoll(item.c_str(), &end, 0);
+            if (item.empty() || *end || v < INT32_MIN || v > INT32_MAX) {
+                return false;
+            }
+            out->push_back(static_cast<std::int32_t>(v));
+            continue;
+        }
+        const std::string a = item.substr(0, dots), b = item.substr(dots + 2);
+        const long long lo = std::strtoll(a.c_str(), &end, 0);
+        if (a.empty() || *end) {
+            return false;
+        }
+        const long long hi = std::strtoll(b.c_str(), &end, 0);
+        if (b.empty() || *end || lo > hi || lo < INT32_MIN || hi > INT32_MAX || hi - lo > 100000) {
+            return false;
+        }
+        for (long long v = lo; v <= hi; ++v) {
+            out->push_back(static_cast<std::int32_t>(v));
+        }
+    }
+    return !out->empty() && out->size() <= 200000;
+}
+
+struct ScanCtx {
+    Scan *s;
+    LARGE_INTEGER until;
+};
+
+void ScanBody(void *p)
+{
+    ScanCtx &c = *static_cast<ScanCtx *>(p);
+    Scan &s = *c.s;
+    Entry &e = *s.e;
+    const int n = static_cast<int>(s.values.size());
+    Frame f{};
+    BranchCounters *prevBranches = t_branches;
+    t_branches = nullptr; // a scan's calls are not the game's: no branch counts
+    LARGE_INTEGER now;
+    int sinceClock = 0;
+    while (s.done < s.total) {
+        for (int a = 0; a < n; ++a) {
+            f.args[a] = static_cast<std::uint32_t>(s.values[a][s.at[a]]);
+        }
+        CoreReimplRegs ro{}, rg{};
+        CallWith(e.r->impl.fn, &f, n, &ro);
+        CallWith(e.trampoline, &f, n, &rg);
+        for (int k = 0; k < 4; ++k) {
+            s.hash = (s.hash ^ ((rg.eax >> (8 * k)) & 0xff)) * 1099511628211ull;
+        }
+        if ((ro.eax ^ rg.eax) & e.r->compare.mask) {
+            if (s.diffs < kMaxDiffs) {
+                ScanDiff d{};
+                for (int a = 0; a < n; ++a) {
+                    d.args[a] = static_cast<std::int32_t>(f.args[a]);
+                }
+                d.ours = ro.eax, d.original = rg.eax;
+                s.first.push_back(d);
+            }
+            ++s.diffs;
+        }
+        ++s.done;
+        for (int a = n - 1; a >= 0; --a) { // the last argument moves fastest
+            if (++s.at[a] < s.values[a].size()) {
+                break;
+            }
+            s.at[a] = 0;
+        }
+        if (++sinceClock == 4096) {
+            sinceClock = 0;
+            QueryPerformanceCounter(&now);
+            if (now.QuadPart >= c.until.QuadPart) {
+                break;
+            }
+        }
+    }
+    t_branches = prevBranches;
+}
+
+void FinishScan(const char *state, const std::string &why)
+{
+    g_scan->state = state;
+    g_scan->why = why;
+    char hash[24];
+    std::snprintf(hash, sizeof(hash), "%016llx", static_cast<unsigned long long>(g_scan->hash));
+    core_log("reimpl: scan %s (%s): %s%s%s, %llu of %llu combinations, %llu difference(s), original results %s, %.0f ms",
+             g_scan->name.c_str(), g_scan->spec.c_str(), state, why.empty() ? "" : ": ", why.c_str(), g_scan->done,
+             g_scan->total, g_scan->diffs, hash, g_scan->ms);
+    if (std::strcmp(state, "invalid") == 0) {
+        SetInvalid("the scan of " + g_scan->name + ": " + why);
+    }
+    Lock l;
+    g_scansDone.push_back(std::move(g_scan));
+}
+
+} // namespace
+
+bool StartScan(const std::vector<std::string> &words, std::string *why)
+{
+    if (g_scan) {
+        *why = "another scan is running";
+        return false;
+    }
+    if (words.empty()) {
+        *why = "no switch named";
+        return false;
+    }
+    Entry *e = nullptr;
+    for (auto &x : g_entries) {
+        if (words[0] == x->r->name) {
+            e = x.get();
+        }
+    }
+    if (!e) {
+        *why = "\"" + words[0] + "\" is not switched on (compare or ours) in this run";
+        return false;
+    }
+    if (e->r->impl.kind != Kind::kPure || e->r->convention.conv == Conv::kThiscall) {
+        *why = "only pure __cdecl and __stdcall functions are scanned";
+        return false;
+    }
+    if (static_cast<int>(words.size()) - 1 != e->r->convention.args) {
+        *why = "one spec per argument: " + std::to_string(e->r->convention.args) + " expected";
+        return false;
+    }
+    if (!core::diag::Enabled(e->feature) || !core::diag::Enabled(g_scanFeature)) {
+        *why = "the function or the scan is switched off after a fault";
+        return false;
+    }
+    auto s = std::make_unique<Scan>();
+    s->name = words[0];
+    s->e = e;
+    s->total = 1;
+    for (std::size_t i = 1; i < words.size(); ++i) {
+        std::vector<std::int32_t> v;
+        if (!ParseSpec(words[i], &v)) {
+            *why = "spec \"" + words[i] + "\" cannot be read";
+            return false;
+        }
+        s->spec += (i > 1 ? " " : "") + words[i];
+        s->total *= v.size();
+        s->values.push_back(std::move(v));
+    }
+    s->at.assign(s->values.size(), 0);
+    core_log("reimpl: scan %s (%s): %llu combinations", s->name.c_str(), s->spec.c_str(), s->total);
+    g_scan = std::move(s);
+    return true;
+}
+
+void ScanStep(unsigned long budgetMs)
+{
+    if (!g_scan) {
+        return;
+    }
+    LARGE_INTEGER t0, freq;
+    QueryPerformanceCounter(&t0);
+    QueryPerformanceFrequency(&freq);
+    ScanCtx c{g_scan.get(), {}};
+    c.until.QuadPart = t0.QuadPart + freq.QuadPart * static_cast<long long>(budgetMs) / 1000;
+    const bool ok = Guarded(g_scanFeature, &ScanBody, &c);
+    LARGE_INTEGER t1;
+    QueryPerformanceCounter(&t1);
+    g_scan->ms += 1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(freq.QuadPart);
+    if (!ok) {
+        FinishScan("invalid", "an exception during the scan (ours or the original)");
+    }
+    else if (g_scan->done >= g_scan->total) {
+        FinishScan("done", "");
+    }
+}
+
+const char *ScanState()
+{
+    if (g_scan) {
+        return "running";
+    }
+    if (g_scansDone.empty()) {
+        return "off";
+    }
+    return g_scansDone.back()->state.c_str();
+}
+
+namespace {
+
+bool AttachWith(const core::reimpl::Game &game, const char *reimpl, const wchar_t *countPath, const wchar_t *report)
+{
+    g_game = game.name ? game.name : "";
+    g_dataLow = game.dataLow;
+    g_dataSize = game.dataSize;
+    g_gameTicks = game.gameTicks;
+    g_notify = game.notify;
+    g_settings = game.settings;
+    g_mainThread = GetCurrentThreadId();
+    g_envReimplSet = reimpl != nullptr;
+    g_envReimpl = reimpl ? reimpl : "";
+    g_envCountSet = countPath != nullptr;
+    g_envCount = countPath ? Utf8(countPath) : "";
+    if (!reimpl && !countPath) {
+        return false; // nothing asked for: nothing installed, nothing written
+    }
+    if (!g_lockReady) {
+        InitializeCriticalSection(&g_lock);
+        g_lockReady = true;
+    }
+    g_attached = true;
+    g_report = report ? report : L"";
+    Identify();
+    const std::wstring countCopy = countPath ? countPath : L"";
+    const bool on = Install(game.list, game.count, reimpl ? &g_envReimpl : nullptr, countPath ? &countCopy : nullptr);
+    core::diag::autorun::SetScanHooks({&StartScan, &ScanStep, &ScanState});
+    WriteReport(false);
+    return on;
+}
+
+} // namespace
+
+bool Attach(const core::reimpl::Game &game)
+{
+    std::wstring reimpl, count, report;
+    const bool hasReimpl = Env(L"IMPRESSIONS_REIMPL", &reimpl);
+    const bool hasCount = Env(L"IMPRESSIONS_REIMPL_COUNT", &count);
+    if (!hasReimpl && !hasCount) {
+        return false;
+    }
+    if (!Env(L"IMPRESSIONS_REIMPL_REPORT", &report) || report.empty()) {
+        report = core_files_folder();
+        report += L"reimpl_report.json";
+    }
+    const std::string text = Utf8(reimpl.c_str());
+    const bool on = AttachWith(game, hasReimpl ? text.c_str() : nullptr, hasCount ? count.c_str() : nullptr,
+                               report.c_str());
+    g_writerStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_writer = g_writerStop ? CreateThread(nullptr, 0, &Writer, nullptr, 0, nullptr) : nullptr;
+    if (!g_writer) {
+        core_log("reimpl: no thread for the report every 60 s (only the final one is written)");
+    }
+    return on;
+}
+
+void SetInTick(bool on)
+{
+    g_inTick = on ? 1 : 0;
+}
+
+void GameEnded()
+{
+    if (!g_attached || g_finalWritten) {
+        return;
+    }
+    if (g_writerStop) {
+        SetEvent(g_writerStop);
+    }
+    if (g_writer) {
+        WaitForSingleObject(g_writer, 5000);
+    }
+    g_finalWritten = true;
+    WriteReport(true);
+    const std::string v = VerdictNow();
+    core_log("reimpl: the game ended: final report written%s%s", v.empty() ? "" : "; ", v.c_str());
+}
+
+std::string Verdict()
+{
+    Lock l;
+    return VerdictNow();
+}
+
+std::string InvalidWhy()
+{
+    Lock l;
+    return g_invalid;
+}
+
+BranchProbe::BranchProbe(int n) : counts_(n, 0)
+{
+    c_ = BranchCounters{counts_.data(), n, &outOfRange_};
+    prev_ = t_branches;
+    t_branches = &c_;
+}
+
+BranchProbe::~BranchProbe()
+{
+    t_branches = prev_;
+}
+
+long BranchProbe::Count(int k) const
+{
+    return k >= 0 && k < static_cast<int>(counts_.size()) ? counts_[k] : -1;
+}
+
+std::vector<int> BranchProbe::Unreached() const
+{
+    std::vector<int> out;
+    for (std::size_t k = 0; k < counts_.size(); ++k) {
+        if (counts_[k] == 0) {
+            out.push_back(static_cast<int>(k));
+        }
+    }
+    return out;
+}
+
+bool CountsFor(const char *name, Counts *out)
+{
+    for (auto &e : g_entries) {
+        if (std::strcmp(e->r->name, name) == 0) {
+            *out = e->c;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CountOnly(DWORD address, long *outside, long *inside, long *outsideAtTraceEnd, long *insideAtTraceEnd)
+{
+    for (auto &c : g_counted) {
+        if (c->address == address) {
+            *outside = c->counts[0], *inside = c->counts[1];
+            *outsideAtTraceEnd = c->atEndSet ? c->atEnd[0] : -1;
+            *insideAtTraceEnd = c->atEndSet ? c->atEnd[1] : -1;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string ReportText(bool final)
+{
+    return BuildReport(final);
+}
+
+bool AttachForTest(const core::reimpl::Game &game, const char *reimpl, const wchar_t *countList, const wchar_t *report)
+{
+    return AttachWith(game, reimpl, countList, report);
+}
+
+bool WriteReportForTest(bool final)
+{
+    return WriteReport(final);
+}
+
+void ResetForTest()
+{
+    RemoveAll();
+    g_scan.reset();
+    g_scansDone.clear();
+    g_scanFeature.off = false;
+    g_invalid.clear();
+    g_switches.clear();
+    g_countSha.clear();
+    g_audit = 0;
+    FreeAudit();
+    g_attached = false;
+    g_traceEnded = false;
+    g_finalWritten = false;
+    g_inTick = 0;
+    g_report.clear();
+    core::diag::trace::SetReimplFields("", "", 0);
+    core::diag::trace::SetDoneHook(nullptr);
+    core::diag::autorun::SetScanHooks({nullptr, nullptr, nullptr});
+}
+
+void SetMainThreadForTest(DWORD id)
+{
+    g_mainThread = id;
+}
+
+void TraceDoneForTest()
+{
+    TraceDone();
+}
+
+} // namespace core::reimpl
