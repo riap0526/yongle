@@ -1,6 +1,7 @@
 #include "core/display/virtual_display.h"
 
 #include "core/capture/screenshot.h"
+#include "core/diag/background.h"
 #include "core/diag/guard.h"
 #include "core/diag/report.h"
 #include "core/display/framing.h"
@@ -71,6 +72,15 @@ core::display::KeyStateFilter g_keyStateFilter = nullptr; // ... and its answers
 KeyState_fn o_GetKeyState = GetKeyState;
 SetWindowLong_fn o_SetWindowLongA = SetWindowLongA;
 SetCursor_fn o_SetCursor = SetCursor;
+// Hooked only in the background mode (core/diag/background.h).
+using GetForegroundWindow_fn = HWND(WINAPI *)();
+using WindowTest_fn = BOOL(WINAPI *)(HWND);
+using SetFocus_fn = HWND(WINAPI *)(HWND);
+GetForegroundWindow_fn o_GetForegroundWindow = GetForegroundWindow;
+WindowTest_fn o_IsIconic = IsIconic;
+SetFocus_fn o_SetFocus = SetFocus;
+WindowTest_fn o_SetForegroundWindow = SetForegroundWindow;
+namespace bg = core::diag::background;
 
 // Our own calls on the game window (placing it, keeping it on the monitor) go to user32 itself, past any Windows
 // compatibility shim in front of it: GOG installs Emperor with the DWM8And16BitMitigation layer, and through its
@@ -230,6 +240,13 @@ int WINAPI GetSystemMetrics_detour(int index)
 BOOL WINAPI GetCursorPos_detour(LPPOINT pt)
 {
     void *caller = __builtin_return_address(0);
+    if (pt && bg::Autorun() && !g_autoMouse && FromExe(caller)) {
+        // An unattended run before the script holds the mouse (its first frame): the middle of the screen, never
+        // where a person using the computer has the real cursor.
+        *pt = g_active ? POINT{g_mode.cx / 2, g_mode.cy / 2}
+                       : POINT{o_GetSystemMetrics(SM_CXSCREEN) / 2, o_GetSystemMetrics(SM_CYSCREEN) / 2};
+        return TRUE;
+    }
     const bool modal = ModalActive();
     if (pt && Acting(caller, nullptr) && modal && !g_modalHeld && !core::ui::IsOpen()) {
         // A modal window just opened: the game keeps seeing the cursor where it is now, as for our panel.
@@ -288,9 +305,28 @@ BOOL WINAPI GetCursorPos_detour(LPPOINT pt)
     return ok;
 }
 
+// An unattended run: no key is down for anyone (the game, our scrolling, our screenshot keys, the drag scroll); a key
+// that was really down is counted. The game's bindings answer as for an untouched keyboard.
+SHORT KeptKey(int vk, void *caller)
+{
+    const bool exe = FromExe(caller);
+    const bg::Input kind = bg::KindOfPoll(exe, vk);
+    bg::NotePoll(kind);
+    if (o_GetAsyncKeyState(vk) & 0x8001) {
+        bg::NoteBlocked(kind);
+    }
+    if (g_keyStateFilter && Acting(caller, nullptr)) {
+        return g_keyStateFilter(vk, 0);
+    }
+    return 0;
+}
+
 // While our panel is open no key is down for the game (keys pressed for the panel do not reach it).
 SHORT WINAPI GetAsyncKeyState_detour(int vk)
 {
+    if (bg::Autorun()) {
+        return KeptKey(vk, __builtin_return_address(0));
+    }
     if ((core::ui::IsOpen() || ModalActive()) && Acting(__builtin_return_address(0), nullptr)) {
         return 0;
     }
@@ -302,10 +338,53 @@ SHORT WINAPI GetAsyncKeyState_detour(int vk)
 
 SHORT WINAPI GetKeyState_detour(int vk)
 {
+    if (bg::Autorun()) {
+        bg::NotePoll(bg::Input::KeyState);
+        if (o_GetKeyState(vk) & 0x8000) {
+            bg::NoteBlocked(bg::Input::KeyState);
+        }
+        return 0;
+    }
     if ((core::ui::IsOpen() || ModalActive()) && Acting(__builtin_return_address(0), nullptr)) {
         return 0;
     }
     return o_GetKeyState(vk);
+}
+
+// The background mode only (installed then): the exe is told its window is in front and not minimized, and its own
+// SetFocus and SetForegroundWindow do nothing. Our own calls get Windows' answers.
+HWND WINAPI GetForegroundWindow_detour()
+{
+    if (FromExe(__builtin_return_address(0))) {
+        if (HWND w = bg::GameWindow()) {
+            return w;
+        }
+    }
+    return o_GetForegroundWindow();
+}
+
+BOOL WINAPI IsIconic_detour(HWND hwnd)
+{
+    if (hwnd && hwnd == bg::GameWindow() && FromExe(__builtin_return_address(0))) {
+        return FALSE;
+    }
+    return o_IsIconic(hwnd);
+}
+
+HWND WINAPI SetFocus_detour(HWND hwnd)
+{
+    if (FromExe(__builtin_return_address(0))) {
+        return hwnd; // not done: the window is never given the focus
+    }
+    return o_SetFocus(hwnd);
+}
+
+BOOL WINAPI SetForegroundWindow_detour(HWND hwnd)
+{
+    if (FromExe(__builtin_return_address(0))) {
+        return TRUE; // not done: nothing of the run comes in front
+    }
+    return o_SetForegroundWindow(hwnd);
 }
 
 BOOL WINAPI ClientToScreen_detour(HWND hwnd, LPPOINT pt)
@@ -525,6 +604,18 @@ void UpdateClip()
     }
 }
 
+// Our own placing of the window: shown and activated as the game would; in the background mode never activated, and
+// with the window never shown, not shown.
+DWORD ShownStyle()
+{
+    return bg::Mode() == bg::How::Hidden ? 0 : WS_VISIBLE;
+}
+
+UINT ShowFlags()
+{
+    return bg::Mode() == bg::How::Hidden ? SWP_NOACTIVATE : bg::On() ? SWP_SHOWWINDOW | SWP_NOACTIVATE : SWP_SHOWWINDOW;
+}
+
 void PlaceWindowed()
 {
     const core_config *cfg = core_config_get();
@@ -533,7 +624,7 @@ void PlaceWindowed()
     int cw = cfg->window_w > 0 ? cfg->window_w : ww * 3 / 4, ch = cfg->window_h > 0 ? cfg->window_h : wh * 3 / 4;
     cw = cw < MinClientW() ? MinClientW() : cw;
     ch = ch < MinClientH() ? MinClientH() : ch;
-    own_SetWindowLongA(g_hwnd, GWL_STYLE, (GetWindowLongA(g_hwnd, GWL_STYLE) & ~WS_POPUP) | kFrameStyles | WS_VISIBLE);
+    own_SetWindowLongA(g_hwnd, GWL_STYLE, (GetWindowLongA(g_hwnd, GWL_STYLE) & ~WS_POPUP) | kFrameStyles | ShownStyle());
     RECT r = OuterFor(0, 0, cw, ch);
     const int ow = r.right - r.left, oh = r.bottom - r.top;
     int x = cfg->window_x != CORE_WINDOW_CENTER ? cfg->window_x : work.left + (ww - ow) / 2;
@@ -542,7 +633,7 @@ void PlaceWindowed()
         x = x < work.left ? work.left : x; // a window larger than the work area starts at its top left
         y = y < work.top ? work.top : y;
     }
-    own_SetWindowPos(g_hwnd, HWND_NOTOPMOST, x, y, ow, oh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    own_SetWindowPos(g_hwnd, HWND_NOTOPMOST, x, y, ow, oh, SWP_FRAMECHANGED | ShowFlags());
     Settle(false);
     core_log("display: windowed, client %dx%d at (%d,%d)%s", cw, ch, x, y,
              cfg->window_w > 0 ? "" : " (automatic size: three quarters of the monitor's work area)");
@@ -566,15 +657,15 @@ void CheckCovering(const char *when)
 
 void PlaceFullscreen()
 {
-    own_SetWindowLongA(g_hwnd, GWL_STYLE, (GetWindowLongA(g_hwnd, GWL_STYLE) & ~kFrameStyles) | WS_POPUP | WS_VISIBLE);
-    if (IsZoomed(g_hwnd) || IsIconic(g_hwnd)) {
-        ShowWindow(g_hwnd, SW_RESTORE);
+    own_SetWindowLongA(g_hwnd, GWL_STYLE, (GetWindowLongA(g_hwnd, GWL_STYLE) & ~kFrameStyles) | WS_POPUP | ShownStyle());
+    if ((IsZoomed(g_hwnd) || IsIconic(g_hwnd)) && bg::Mode() != bg::How::Hidden) {
+        ShowWindow(g_hwnd, bg::On() ? SW_SHOWNOACTIVATE : SW_RESTORE);
     }
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &mi);
     own_SetWindowPos(g_hwnd, nullptr, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_SHOWWINDOW);
+                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_NOZORDER | ShowFlags());
     g_settled = SIZE{0, 0};
     core_log("display: fullscreen (covering the monitor [%ld,%ld,%ld,%ld])", mi.rcMonitor.left, mi.rcMonitor.top,
              mi.rcMonitor.right, mi.rcMonitor.bottom);
@@ -1070,6 +1161,21 @@ LRESULT CALLBACK SubclassProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
         core::settings::RunPending();
         return 0;
     }
+    if (hwnd == g_hwnd && bg::Autorun()) {
+        // An unattended run: a person's keys and mouse do not reach the game; in the background mode the game never
+        // learns that it lost the activation or the focus (it would stop), and an activation is counted as a problem.
+        const bool ours = g_autoSending || g_ownMessages > 0;
+        const bg::Decision d = bg::Classify(m, static_cast<unsigned long>(w), static_cast<long>(l), true, bg::On(), ours);
+        bg::NoteMessage(d, m);
+        if (d.pass == bg::Pass::Drop) {
+            if (d.blocked != bg::Input::Count) {
+                bg::NoteBlocked(d.blocked);
+                return m == WM_XBUTTONDOWN || m == WM_XBUTTONUP || m == WM_XBUTTONDBLCLK ? TRUE : 0;
+            }
+            core::diag::LogWindowEvent(m, w, l);
+            return DefWindowProcA(hwnd, m, w, l);
+        }
+    }
     if (hwnd == g_hwnd && (m == WM_XBUTTONDOWN || m == WM_XBUTTONDBLCLK || m == WM_XBUTTONUP)) {
         // The mouse's side buttons as keys (Mouse4, Mouse5): our keys, the panel and the bindings take them as any key.
         // The game itself has no use for them (game_wndproc does not handle WM_XBUTTON*).
@@ -1205,19 +1311,104 @@ void CoverMonitor(HWND hwnd)
     }
 }
 
-template <typename F> void Hook(const char *name, F detour, F &original, F *own = nullptr)
+template <typename F> bool Hook(const char *name, F detour, F &original, F *own = nullptr)
 {
-    core_hook_install_api(name, L"user32.dll", name, reinterpret_cast<void *>(detour),
-                          reinterpret_cast<void **>(&original));
+    const bool ok = core_hook_install_api(name, L"user32.dll", name, reinterpret_cast<void *>(detour),
+                                          reinterpret_cast<void **>(&original)) != 0;
     if (own) {
         // Behind a shim, user32's own function is not hooked: call it directly. Otherwise the trampoline.
         void *real = core_real_export(L"user32.dll", name);
         void *seen = reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"user32.dll"), name));
         *own = real && real != seen ? reinterpret_cast<F>(real) : original;
     }
+    return ok;
 }
 
+using DwmAttr_fn = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+using DwmGetAttr_fn = HRESULT(WINAPI *)(HWND, DWORD, PVOID, DWORD);
+
+// Cloaks the window (DWMWA_CLOAK) and reads back that it is (DWMWA_CLOAKED). false: not cloaked (why in the log).
+bool Cloak(HWND hwnd)
+{
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    auto set = dwm ? reinterpret_cast<DwmAttr_fn>(reinterpret_cast<void *>(GetProcAddress(dwm, "DwmSetWindowAttribute")))
+                   : nullptr;
+    auto get = dwm ? reinterpret_cast<DwmGetAttr_fn>(reinterpret_cast<void *>(GetProcAddress(dwm, "DwmGetWindowAttribute")))
+                   : nullptr;
+    if (!set || !get) {
+        core_log("background: dwmapi.dll has no DwmSetWindowAttribute / DwmGetWindowAttribute");
+        return false;
+    }
+    constexpr DWORD kCloak = 13, kCloaked = 14; // DWMWA_CLOAK, DWMWA_CLOAKED
+    const BOOL on = TRUE;
+    const HRESULT hr = set(hwnd, kCloak, &on, sizeof(on));
+    DWORD cloaked = 0;
+    const HRESULT hr2 = get(hwnd, kCloaked, &cloaked, sizeof(cloaked));
+    if (FAILED(hr) || FAILED(hr2) || cloaked == 0) {
+        core_log("background: the window could not be cloaked (DWMWA_CLOAK 0x%08lx, DWMWA_CLOAKED 0x%08lx = %lu)",
+                 static_cast<unsigned long>(hr), static_cast<unsigned long>(hr2), cloaked);
+        return false;
+    }
+    return true;
+}
+
+char g_backgroundTitle[300] = "";
+
 } // namespace
+
+void BeforeCreateWindow(void *caller, HWND parent, DWORD *exStyle, DWORD *style, LPCSTR *title)
+{
+    if (!bg::On() || parent || !FromExe(caller)) {
+        return;
+    }
+    *style &= ~static_cast<DWORD>(WS_VISIBLE);
+    *exStyle = (*exStyle & ~static_cast<DWORD>(WS_EX_APPWINDOW)) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    // Another title: the exe looks for a window of its class and title at start-up and, when it finds one, brings
+    // that one in front and ends; a copy of the game started by hand must not find this one (the exe's string is
+    // left as it is: only the argument changes).
+    const char *was = *title && !IS_INTRESOURCE(*title) ? *title : "";
+    std::snprintf(g_backgroundTitle, sizeof(g_backgroundTitle), "%s (background run)", was);
+    *title = g_backgroundTitle;
+}
+
+void AfterCreateWindow(void *caller, HWND parent, HWND hwnd)
+{
+    if (!hwnd || parent || !bg::Autorun() || !FromExe(caller)) {
+        return;
+    }
+    const bool first = bg::GameWindow() == nullptr;
+    if (first) {
+        bg::SetGameWindow(hwnd);
+    }
+    if (!bg::On()) {
+        if (first) {
+            bg::NoteCreated(bg::InFront());
+        }
+        return;
+    }
+    if (!bg::Silenced()) {
+        bg::RefuseIfOn("the master volume is not installed (the game's sounds would be heard)");
+        return;
+    }
+    if (o_GetForegroundWindow() == hwnd || GetActiveWindow() == hwnd) {
+        bg::NoteProblem(bg::Problem::Activated, "when the window was made");
+    }
+    if (bg::Mode() == bg::How::Cloaked) {
+        if (!Cloak(hwnd)) {
+            bg::RefuseIfOn("the game's window could not be cloaked");
+            return;
+        }
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE); // as the exe made it (visible), but never activated
+    }
+    if (o_GetForegroundWindow() == hwnd || GetActiveWindow() == hwnd) {
+        bg::NoteProblem(bg::Problem::Activated, "when the window was shown");
+    }
+    if (first) {
+        bg::NoteCreated(false);
+    }
+    core_log("background: window %p made: %s, never activated, not in the taskbar or Alt+Tab, title \"%s\"",
+             static_cast<void *>(hwnd), bg::Mode() == bg::How::Hidden ? "never shown" : "cloaked", g_backgroundTitle);
+}
 
 void InstallHooks()
 {
@@ -1226,7 +1417,7 @@ void InstallHooks()
     auto *nt = reinterpret_cast<IMAGE_NT_HEADERS *>(g_exeBase + dos->e_lfanew);
     g_exeSize = nt->OptionalHeader.SizeOfImage;
     Hook("GetSystemMetrics", &GetSystemMetrics_detour, o_GetSystemMetrics);
-    Hook("GetCursorPos", &GetCursorPos_detour, o_GetCursorPos);
+    const bool cursorOk = Hook("GetCursorPos", &GetCursorPos_detour, o_GetCursorPos);
     Hook("ClientToScreen", &ClientToScreen_detour, o_ClientToScreen);
     Hook("ScreenToClient", &ScreenToClient_detour, o_ScreenToClient);
     Hook("GetClientRect", &GetClientRect_detour, o_GetClientRect);
@@ -1236,9 +1427,29 @@ void InstallHooks()
     Hook("MoveWindow", &MoveWindow_detour, o_MoveWindow, &own_MoveWindow);
     Hook("SetWindowLongA", &SetWindowLongA_detour, o_SetWindowLongA, &own_SetWindowLongA);
     Hook("SetCursor", &SetCursor_detour, o_SetCursor);
-    Hook("GetAsyncKeyState", &GetAsyncKeyState_detour, o_GetAsyncKeyState);
-    Hook("GetKeyState", &GetKeyState_detour, o_GetKeyState);
+    const bool keysOk = Hook("GetAsyncKeyState", &GetAsyncKeyState_detour, o_GetAsyncKeyState) &&
+                        Hook("GetKeyState", &GetKeyState_detour, o_GetKeyState);
     core_hook_log_shimmed_imports(); // 0.2.0 item 9: what GOG's compatibility layer redirects
+    if (!bg::On()) {
+        return; // the hooks below exist only in the background mode: a player's run never has them
+    }
+    const char *missing = !keysOk     ? "GetAsyncKeyState / GetKeyState"
+                          : !cursorOk ? "GetCursorPos"
+                          : !Hook("GetForegroundWindow", &GetForegroundWindow_detour, o_GetForegroundWindow)
+                              ? "GetForegroundWindow"
+                          : !Hook("IsIconic", &IsIconic_detour, o_IsIconic)   ? "IsIconic"
+                          : !Hook("SetFocus", &SetFocus_detour, o_SetFocus)   ? "SetFocus"
+                          : !Hook("SetForegroundWindow", &SetForegroundWindow_detour, o_SetForegroundWindow)
+                              ? "SetForegroundWindow"
+                                                                              : nullptr;
+    if (missing) {
+        char why[96];
+        std::snprintf(why, sizeof(why), "the %s hook is not installed", missing);
+        bg::RefuseIfOn(why);
+        return;
+    }
+    core_log("background: the exe is told its window is in front and not minimized; its SetFocus and "
+             "SetForegroundWindow do nothing");
 }
 
 bool Attach(HWND hwnd, core_scaling scaling, core_present_mode present)
@@ -1250,6 +1461,15 @@ bool Attach(HWND hwnd, core_scaling scaling, core_present_mode present)
             return g_outputOk;
         }
         g_hwnd = hwnd;
+        if (bg::On() && hwnd != bg::GameWindow()) {
+            // The window was made before our CreateWindowExA hook was in place (or is not the exe's first one): it
+            // may have been shown and activated.
+            bg::NoteProblem(bg::Problem::EarlyWindow, "the game's window is not the one made in the background mode");
+            bg::RefuseIfOn("the game's window was made before the background mode was in place");
+        }
+        if (bg::Autorun() && !bg::GameWindow()) {
+            bg::SetGameWindow(hwnd);
+        }
         g_windowed = core_config_get()->windowed != 0;
         core::settings::OnChange(core::settings::Find("video", "window"), [](int, const char *v, bool initial) {
             if (!initial) {
@@ -1269,6 +1489,12 @@ bool Attach(HWND hwnd, core_scaling scaling, core_present_mode present)
         core::settings::SetWakeup(&WakeForSettings);
         core_log("display: attached to window %p (mouse messages subclassed, previous procedure %p)", (void *)hwnd,
                  reinterpret_cast<void *>(g_prevProc));
+        if (bg::Autorun()) {
+            bg::NoteAttached(bg::InFront());
+        }
+        if (bg::Mode() == bg::How::Hidden && IsWindowVisible(hwnd)) {
+            bg::NoteProblem(bg::Problem::Visible, "the window was shown when the output started");
+        }
     }
     else {
         CoverMonitor(hwnd);

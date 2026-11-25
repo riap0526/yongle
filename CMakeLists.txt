@@ -105,6 +105,7 @@ set(CORE_SOURCES
     src/core/diag/stall.cpp
     src/core/diag/autorun.cpp
     src/core/diag/trace.cpp
+    src/core/diag/background.cpp
     src/core/reimpl/reimpl.cpp
     src/core/diag/present_mode.cpp
     src/core/diag/present_mode_tracker.cpp
@@ -239,7 +240,7 @@ target_link_options(test_ambient PRIVATE -static)
 
 # Offline test of core/sound: the master volume and the pause while switched away on fake Miles functions and a fake
 # game.
-add_executable(test_sound proxy/ddraw/test_sound.cpp src/core/sound/sound.cpp src/core/sound/master_volume.cpp
+add_executable(test_sound proxy/ddraw/test_sound.cpp src/core/sound/sound.cpp src/core/sound/master_volume.cpp src/core/diag/background.cpp
     src/core/sound/ambient_rate.cpp src/core/sound/layer1.cpp src/core/config.cpp src/core/log.cpp
     src/core/diag/guard.cpp src/core/platform/files.cpp src/core/hook/hook.cpp
     src/core/settings/settings.cpp src/core/settings/ini_text.cpp src/core/ui/hotkey.cpp src/core/game.cpp)
@@ -259,7 +260,7 @@ target_link_libraries(test_keys PRIVATE minhook)
 # Offline test of core/sound/layer1: the layer-1 ambient sounds (the file's lines, the flight, the mix, the player on
 # fake Miles functions and a fake game).
 add_executable(test_layer1 proxy/ddraw/test_layer1.cpp src/core/sound/layer1.cpp src/core/sound/sound.cpp
-    src/core/sound/master_volume.cpp src/core/sound/ambient_rate.cpp src/core/config.cpp src/core/log.cpp
+    src/core/sound/master_volume.cpp src/core/diag/background.cpp src/core/sound/ambient_rate.cpp src/core/config.cpp src/core/log.cpp
     src/core/diag/guard.cpp src/core/platform/files.cpp src/core/hook/hook.cpp src/core/settings/settings.cpp
     src/core/settings/ini_text.cpp src/core/ui/hotkey.cpp src/core/game.cpp)
 target_include_directories(test_layer1 PRIVATE src)
@@ -388,15 +389,21 @@ add_executable(test_stall proxy/ddraw/test_stall.cpp src/core/diag/stall.cpp src
 target_include_directories(test_stall PRIVATE src)
 target_link_options(test_stall PRIVATE -static)
 
+# Offline test of core/diag/background (the smoke test's background mode, the input kept from the game; the DLL in a
+# child process).
+add_executable(test_background proxy/ddraw/test_background.cpp src/core/diag/background.cpp src/core/log.cpp)
+target_include_directories(test_background PRIVATE src)
+target_link_options(test_background PRIVATE -static)
+
 # Offline test of core/diag/autorun (the unattended smoke test's script and steps, on a fake game and clock).
 add_executable(test_autorun proxy/ddraw/test_autorun.cpp src/core/diag/autorun.cpp src/core/diag/guard.cpp
-    src/core/log.cpp src/core/platform/affinity.cpp src/core/diag/trace.cpp src/core/platform/exe_identity.cpp
+    src/core/log.cpp src/core/platform/affinity.cpp src/core/diag/trace.cpp src/core/diag/background.cpp src/core/platform/exe_identity.cpp
     src/core/game.cpp)
 target_include_directories(test_autorun PRIVATE src)
 target_link_options(test_autorun PRIVATE -static)
 
 # Offline test of core/diag/trace (the tick trace: the hash, the file, the records, pokes and snapshots, a fault).
-add_executable(test_trace proxy/ddraw/test_trace.cpp src/core/diag/trace.cpp src/core/diag/guard.cpp
+add_executable(test_trace proxy/ddraw/test_trace.cpp src/core/diag/trace.cpp src/core/diag/background.cpp src/core/diag/guard.cpp
     src/core/log.cpp src/core/platform/affinity.cpp src/core/platform/exe_identity.cpp src/core/game.cpp)
 target_include_directories(test_trace PRIVATE src)
 target_link_options(test_trace PRIVATE -static)
@@ -404,7 +411,7 @@ target_link_options(test_trace PRIVATE -static)
 # Offline test of core/reimpl (replaced functions: the environment, the entries, the comparison of pure and stateful
 # functions, the audit, count-only, the scan, the report; fake game functions in this test).
 add_executable(test_reimpl proxy/ddraw/test_reimpl.cpp src/core/reimpl/reimpl.cpp src/core/hook/hook.cpp
-    src/core/diag/guard.cpp src/core/diag/trace.cpp src/core/log.cpp
+    src/core/diag/guard.cpp src/core/diag/trace.cpp src/core/diag/background.cpp src/core/log.cpp
     src/core/platform/affinity.cpp src/core/platform/exe_identity.cpp src/core/game.cpp src/core/ui/notice_text.cpp)
 target_include_directories(test_reimpl PRIVATE src)
 target_link_options(test_reimpl PRIVATE -static)

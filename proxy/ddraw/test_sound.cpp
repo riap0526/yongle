@@ -7,6 +7,7 @@
 //   still stopped is resumed, the time away is added to timed music; stopAnyway: the game stops; a fault in the game
 //   description: the game stops, the pause is switched off.
 //   Also: quiet, the pan limit, the ambient N set from the passes per second.
+#include "core/diag/background.h"
 #include "core/diag/guard.h"
 #include "core/display/virtual_display.h"
 #include "core/log.h"
@@ -161,6 +162,22 @@ void TestMasterVolume()
     Check(g_volume[3] == 0 && game.get3D(P(3)) == 70, "... a volume set meanwhile: silent, read back as asked");
     mv::SetSolo(nullptr);
     Check(g_volume[3] == 70 && g_volume[4] == 90, "solo off: every handle at the volume the game asked for");
+    // The smoke test's background mode (core/diag/background.h): every volume 0, the game reads back its own.
+    namespace bg = core::diag::background;
+    bg::SetForTest(true, bg::How::Cloaked, nullptr);
+    mv::AttachForTest(volume, fake, &game);
+    Check(bg::Silenced(), "background: the master volume installed counts as silenced");
+    game.setSample(P(5), 100);
+    game.setStream(P(6), 80);
+    game.set3D(P(7), 60);
+    Check(g_volume[5] == 0 && g_volume[6] == 0 && g_volume[7] == 0, "background: every volume set is 0");
+    Check(game.getStream(P(6)) == 80 && game.get3D(P(7)) == 60, "... read back as the game asked for");
+    game.setStream(P(6), 75);
+    Check(g_volume[6] == 0 && game.getStream(P(6)) == 75, "... a fade's step: still 0, read back as asked");
+    bg::SetForTest(true, bg::How::Off, nullptr); // an unattended run in front: volumes as they are
+    game.setSample(P(5), 100);
+    Check(g_volume[5] == 100, "an unattended run in front: the volume as the game set it");
+    bg::SetForTest(false, bg::How::Off, nullptr);
 }
 
 void Reset()

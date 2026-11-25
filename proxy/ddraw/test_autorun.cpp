@@ -178,6 +178,14 @@ int main()
 {
     char dir[MAX_PATH];
     GetModuleFileNameA(nullptr, dir, MAX_PATH);
+    {
+        char old[MAX_PATH];
+        std::snprintf(old, sizeof(old), "%s", dir);
+        if (char *slash = std::strrchr(old, '\\')) {
+            std::snprintf(slash + 1, sizeof(old) - (slash + 1 - old), "test_autorun.log");
+            DeleteFileA(old); // this run's lines only (the end of the test counts them)
+        }
+    }
     core_log_open(nullptr, "test_autorun.log");
     std::printf("test_autorun: core/diag/autorun\n");
 
@@ -541,6 +549,37 @@ int main()
         Check(!ar::Start(kGame) && !ar::Active(), "a script that cannot be opened: not started");
         Frames(5);
         Check(g_quits == 0, "  and the game is left alone");
+    }
+
+    // --- the end of a script, done or not: the input kept from the game and the window's state (background.h)
+    {
+        core_log_close();
+        std::string text;
+        char path[MAX_PATH];
+        std::snprintf(path, sizeof(path), "%s", dir);
+        if (char *slash = std::strrchr(path, '\\')) {
+            std::snprintf(slash + 1, sizeof(path) - (slash + 1 - path), "test_autorun.log");
+        }
+        if (FILE *fp = std::fopen(path, "rb")) {
+            char buf[4096];
+            size_t n;
+            while ((n = std::fread(buf, 1, sizeof(buf), fp)) > 0) {
+                text.append(buf, n);
+            }
+            std::fclose(fp);
+        }
+        const auto count = [&](const char *what) {
+            int c = 0;
+            for (std::size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) {
+                ++c;
+            }
+            return c;
+        };
+        // A script that never started (not read, not opened: "the game runs as without it") has no end.
+        const int done = count("AUTORUN: done: all"),
+                  ended = count("AUTORUN: error:") - count("; the game runs as without it") + count("AUTORUN: timeout:");
+        Check(done > 0 && count("AUTORUN: blocked:") >= done + ended && count("AUTORUN: window:") >= done + ended,
+              "every script's end (done, error, timeout) logs the input kept and the window's state");
     }
 
     std::printf("  RESULT: %s (%d failure(s))\n", g_failures ? "FAIL" : "PASS", g_failures);

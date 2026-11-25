@@ -88,7 +88,7 @@ const char *GameNote(unsigned vk, unsigned)
 }
 
 const core_game_info kInfo = {"test", "Tester", "dev", L"Tester", L"test.ini", "test.ini", 1024, 768, nullptr,
-                              nullptr, nullptr, nullptr, nullptr};
+                              nullptr, nullptr, nullptr, nullptr, 0};
 
 void Page()
 {

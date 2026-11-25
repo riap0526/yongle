@@ -58,7 +58,7 @@ macro(game_add_tests)
         src/core/options/setting_rows.cpp src/core/options/hotkeys_page.cpp src/core/options/options_host.cpp
         src/games/emperor/game_menu.cpp
         src/core/display/common_sizes.cpp src/core/display/framing.cpp
-        src/games/emperor/sound.cpp src/core/sound/sound.cpp src/core/sound/master_volume.cpp
+        src/games/emperor/sound.cpp src/core/sound/sound.cpp src/core/sound/master_volume.cpp src/core/diag/background.cpp
         src/core/sound/ambient_rate.cpp src/core/sound/layer1.cpp
         src/games/emperor/intro.cpp src/core/settings/intro_movie.cpp src/games/emperor/smoke.cpp
         src/games/emperor/zoom.cpp src/core/display/city_zoom.cpp

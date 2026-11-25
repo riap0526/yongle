@@ -59,7 +59,7 @@ bool Vector(const char *text, std::size_t repeat, const char *want)
 }
 
 core_game_info g_info = {"test", "Tester", "dev", L"Tester", L"test.ini", "test.ini", 1024, 768,
-                         nullptr, nullptr, nullptr, nullptr, "English test.exe 1.0"};
+                         nullptr, nullptr, nullptr, nullptr, "English test.exe 1.0", 0};
 
 } // namespace
 

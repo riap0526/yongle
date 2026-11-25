@@ -1,5 +1,6 @@
 #include "core/sound/master_volume.h"
 
+#include "core/diag/background.h"
 #include "core/diag/guard.h"
 #include "core/hook/hook.h"
 #include "core/log.h"
@@ -64,6 +65,9 @@ std::atomic<void *> g_solo{nullptr}; // SetSolo: only this handle is heard
 
 int Scaled(void *h, int v)
 {
+    if (core::diag::background::On()) {
+        return 0; // the smoke test's background mode: everything plays, nothing is heard (the game reads back its own)
+    }
     void *solo = g_solo.load();
     if (solo && h != solo) {
         return 0;
@@ -238,6 +242,7 @@ bool Attach(const VolumeGame &g)
 {
     if (!g.reapplyGameVolumes) {
         core_log("master volume: the game layer gave no reapplyGameVolumes; not installed");
+        core::diag::background::RefuseIfOn("the master volume is not installed (no sound at volume 0)");
         return false;
     }
     g_reapplyGameVolumes = g.reapplyGameVolumes;
@@ -268,6 +273,7 @@ bool Attach(const VolumeGame &g)
         if (!where[k]) {
             core_log("master volume: mss32.dll has no %s; not installed (the game's volumes as they are)",
                      hooks[k].name);
+            core::diag::background::RefuseIfOn("the master volume is not installed (no sound at volume 0)");
             return false;
         }
     }
@@ -275,13 +281,15 @@ bool Attach(const VolumeGame &g)
         if (!core_hook_install(hooks[k].name, where[k], hooks[k].detour, hooks[k].original)) {
             core_log("master volume: %s could not be hooked; the volumes set from now on are not scaled",
                      hooks[k].name);
+            core::diag::background::RefuseIfOn("the master volume is not installed (no sound at volume 0)");
             return false; // the readers installed so far stay: with no setter scaled they give back what Miles has
         }
     }
     g_attached = true;
     g_active.store(true);
-    core_log("master volume: installed (%d%%; the game's volumes set through Miles are scaled, read back as asked)",
-             g_percent.load());
+    core::diag::background::NoteSilenced();
+    core_log("master volume: installed (%d%%; the game's volumes set through Miles are scaled, read back as asked)%s",
+             g_percent.load(), core::diag::background::On() ? "; the background mode: every volume 0" : "");
     return true;
 }
 
@@ -300,6 +308,7 @@ void AttachForTest(const VolumeGame &g, const MilesVolume &fake, MilesVolume *de
                            &Get3D_detour,     &ReleaseSample_detour, &Release3D_detour, &CloseStream_detour};
     g_attached = true;
     g_active.store(true);
+    core::diag::background::NoteSilenced();
 }
 
 } // namespace core::sound::master_volume

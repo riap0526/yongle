@@ -181,6 +181,7 @@ struct Parsed {
     bool end = false;
     std::uint32_t endTicks = 0;
     std::string endWhy;
+    std::string tail; // the window's record before the end (core/diag/background.h), empty when none
     bool bad = false;
     std::vector<std::string> events; // "tick:kind"
 };
@@ -219,6 +220,16 @@ Parsed Parse(const std::string &s, unsigned long pageCount)
                 break;
             }
             p.events.push_back(std::to_string(ev[0]) + ":" + std::to_string(f[1]));
+            continue;
+        }
+        if (magic == 0x4c494154) { // the window's record: its length, then JSON
+            std::uint32_t len = 0;
+            if (!Take(s, at, &len) || at + len > s.size() || !p.tail.empty()) {
+                p.bad = true;
+                break;
+            }
+            p.tail = s.substr(at, len);
+            at += len;
             continue;
         }
         if (magic == 0x444e4554) {
@@ -282,6 +293,11 @@ void RunTests()
     Tick(); // after the last tick: nothing more is written
     const Parsed p = Parse(ReadAll(path), kPages);
     Check(!p.bad && p.end && p.endWhy == "done" && p.endTicks == 5, "the file: a header, records and the end (done, 5)");
+    Check(p.header.find("\"window\":\"foreground\"") != std::string::npos &&
+              p.tail.find("\"window\":\"foreground\"") == 1 &&
+              p.tail.find("\"background_problems\":0") != std::string::npos &&
+              p.tail.find("\"foreground_verified\":false") != std::string::npos,
+          "the header's window, and the window's record before the end (no game window here: not verified)");
     Check(p.header.find("\"ticks\":5") != std::string::npos && p.header.find("\"seed\":9") != std::string::npos &&
               p.header.find("\"game\":\"test\"") != std::string::npos &&
               p.header.find("\"pokes\":[[3,") != std::string::npos && p.header.find("\"blocks\":[[") != std::string::npos,
@@ -333,8 +349,9 @@ void RunTests()
     Tick();
     tr::Stop("the game ended");
     const Parsed p2 = Parse(ReadAll(path), kPages);
-    Check(!p2.bad && p2.end && p2.endWhy == "the game ended" && p2.endTicks == 2 && p2.recs.size() == 4,
-          "stopped after 2 of 10 ticks: an end record with why and 2 ticks");
+    Check(!p2.bad && p2.end && p2.endWhy == "the game ended" && p2.endTicks == 2 && p2.recs.size() == 4 &&
+              !p2.tail.empty(),
+          "stopped after 2 of 10 ticks: the window's record, an end record with why and 2 ticks");
     Check(!tr::Active() && std::string(tr::State()) == "failed", "  trace mode off, the state failed");
     DeleteFileW(path);
 

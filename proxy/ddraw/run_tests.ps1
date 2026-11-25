@@ -66,6 +66,9 @@
 #   test_env    core/diag/environment: modules, processor time per thread, priorities, affinity and its changes,
 #               where our files are (no DLL; ~4 s)
 #   test_stall  core/diag/stall: long passes sampled with their call stack (no DLL)
+#   test_background core/diag/background: the smoke test's background mode and the input kept from the game (the
+#               variables, the refusals, the window's messages, the end record); with the DLL in child processes:
+#               no background hook without the variables, refused before any window shows (exit code 3)
 #   test_autorun core/diag/autorun: the smoke test's script and steps on a fake game and clock (no DLL)
 #   test_trace  core/diag/trace: the tick trace's hash (single-bit flips), its file on a fake game, pokes,
 #               snapshots, a stop and a fault (no DLL; writes and deletes test_trace_run.* next to it)
@@ -161,6 +164,7 @@ Run 'test_exe_identity' 'emulated' @()
 Run 'test_guard' 'emulated' @()
 Run 'test_env' 'emulated' @()
 Run 'test_stall' 'emulated' @()
+Run 'test_background' 'emulated' @('.\ddraw.dll')
 Run 'test_autorun' 'emulated' @()
 Run 'test_trace' 'emulated' @()
 Run 'test_reimpl' 'emulated' @()

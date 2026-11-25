@@ -31,6 +31,9 @@ typedef struct core_game_info {
        notice; NULL: not checked. */
     const char *exe_sha256;
     const char *exe_label;
+    /* Nonzero: the game layer supports the smoke test's background mode (core/diag/background.h; it gives the
+       watchdog the flags that decide whether the game's loop runs). 0: a background run is refused. */
+    int background_runs;
 } core_game_info;
 
 /* Provided by the game layer (src/games/<game>/game.cpp); only the entry point calls it. */

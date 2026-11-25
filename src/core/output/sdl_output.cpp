@@ -5,6 +5,7 @@
 
 #include "core/capture/screenshot.h"
 #include "core/diag/autorun.h"
+#include "core/diag/background.h"
 #include "core/diag/environment.h"
 #include "core/diag/guard.h"
 #include "core/diag/present_mode.h"
@@ -1373,6 +1374,9 @@ void HandleRenderEvents()
                 break;
             case SDL_EVENT_RENDER_DEVICE_LOST:
                 core_log("output: the renderer's device is lost: building the renderer anew");
+                if (core::diag::background::On()) {
+                    core::diag::background::NoteProblem(core::diag::background::Problem::DeviceLost, "the renderer's device");
+                }
                 if (!Rebuild()) {
                     core_log("output: building the renderer anew failed: %s", SDL_GetError());
                 }
@@ -1404,7 +1408,8 @@ void CheckWindowState()
     }();
     DWORD cloaked = 0;
     constexpr DWORD kDwmCloaked = 14; // DWMWA_CLOAKED
-    if (dwmAttr && FAILED(dwmAttr(g_hwnd, kDwmCloaked, &cloaked, sizeof(cloaked)))) {
+    const HRESULT cloakQuery = dwmAttr ? dwmAttr(g_hwnd, kDwmCloaked, &cloaked, sizeof(cloaked)) : E_NOTIMPL;
+    if (FAILED(cloakQuery)) {
         cloaked = 0;
     }
     const char *occluded = "not tested (not direct3d11)";
@@ -1421,6 +1426,19 @@ void CheckWindowState()
     if (std::strcmp(state, logged) != 0) {
         core_log("output: window %s", state);
         std::memcpy(logged, state, sizeof(logged));
+        // The background mode: a window that stopped being cloaked, or one shown, can be seen. A window the game has
+        // destroyed (it ends) cannot: its cloak cannot be read then.
+        namespace bg = core::diag::background;
+        const bool exists = IsWindow(g_hwnd) != FALSE;
+        if (bg::On() && !cloaked) {
+            core_log("background: the window's cloak: query 0x%08lx, the window %s, visible %s",
+                     static_cast<unsigned long>(cloakQuery), exists ? "exists" : "is gone",
+                     exists && IsWindowVisible(g_hwnd) ? "yes" : "no");
+        }
+        if (exists && ((bg::Mode() == bg::How::Cloaked && !cloaked) ||
+                       (bg::Mode() == bg::How::Hidden && IsWindowVisible(g_hwnd)))) {
+            bg::NoteProblem(bg::Problem::Visible, state);
+        }
     }
 }
 
@@ -1489,7 +1507,8 @@ DWORD WINAPI OutputThread(void *)
         }
         g_read = g_ready.exchange(g_read) & 3;
         const Frame &f = g_slots[g_read];
-        if (!IsIconic(g_hwnd)) {
+        // The background mode: nobody sees the window, so no frame is drawn (a screenshot still draws its own).
+        if (!IsIconic(g_hwnd) && !core::diag::background::On()) {
             DrawChecked(f);
         }
         g_wanted = true;

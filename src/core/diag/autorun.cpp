@@ -1,6 +1,7 @@
 // Unattended smoke test (autorun.h).
 #include "core/diag/autorun.h"
 
+#include "core/diag/background.h"
 #include "core/diag/guard.h"
 #include "core/diag/trace.h"
 #include "core/display/virtual_display.h"
@@ -207,6 +208,7 @@ void Finish(const char *state, const char *why)
     ReleaseMouse();
     core_log("AUTORUN: %s: %s (step %u of %u, %ld frames, %lu ms)", state, why, static_cast<unsigned>(g_step + 1),
              static_cast<unsigned>(g_script.steps.size()), g_frames, g_hooks.nowMs() - g_startMs);
+    core::diag::background::LogSummary(); // the input kept from the game, the window's state (and its problems)
 }
 
 // A click over several frames: press (with a move there first), release kClickFrames frames and kClickMs later, then
@@ -518,6 +520,7 @@ void FrameGuarded(void *)
     ReleaseMouse();
     core_log("AUTORUN: done: all %u steps (%ld frames, %lu ms)", static_cast<unsigned>(g_script.steps.size()), g_frames,
              g_hooks.nowMs() - g_startMs);
+    core::diag::background::LogSummary();
 }
 
 } // namespace

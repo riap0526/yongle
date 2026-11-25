@@ -1,6 +1,7 @@
 // Tick trace (trace.h).
 #include "core/diag/trace.h"
 
+#include "core/diag/background.h"
 #include "core/diag/guard.h"
 #include "core/log.h"
 #include "core/platform/exe_identity.h"
@@ -20,6 +21,8 @@ constexpr std::uint32_t kRecordMagic = 0x43455254; // "TREC"
 constexpr std::uint32_t kEndMagic = 0x444e4554;    // "TEND"
 constexpr std::uint32_t kSnapMagic = 0x504e5354;   // "TSNP"
 constexpr std::uint32_t kEventMagic = 0x54564554;  // "TEVT"
+// Just before the end: how the run's window was (core/diag/background.h), a JSON object (its length, then the text).
+constexpr std::uint32_t kTailMagic = 0x4c494154;   // "TAIL"
 constexpr int kFormat = 1;
 constexpr long kLogEvery = 1000;
 constexpr std::size_t kFlushAt = 1 << 20;
@@ -285,7 +288,9 @@ void WriteHeader()
     h += ",\"reimpl_audit\":" + std::to_string(g_reimplAudit);
     h += ",\"ticks\":" + std::to_string(g_config.ticks) + ",\"k\":" + std::to_string(g_config.perFrame);
     h += ",\"seed\":" + std::to_string(g_config.seed) + ",\"pages_every\":" + std::to_string(g_config.pagesEvery);
-    h += ",\"delay_ms\":" + std::to_string(g_config.delayMs) + ",\"snapshots\":[";
+    h += ",\"delay_ms\":" + std::to_string(g_config.delayMs);
+    h += std::string(",\"window\":") + (core::diag::background::On() ? "\"background\"" : "\"foreground\"");
+    h += ",\"snapshots\":[";
     for (std::size_t i = 0; i < g_config.snapshots.size(); ++i) {
         h += (i ? "," : "") + std::to_string(g_config.snapshots[i]);
     }
@@ -450,6 +455,10 @@ void WriteEnd(const char *why)
     if (!g_headerWritten) {
         WriteHeader();
     }
+    const std::string tail = core::diag::background::TailJson();
+    Put32(kTailMagic);
+    Put32(static_cast<std::uint32_t>(tail.size()));
+    Put(tail.data(), tail.size());
     const std::uint32_t len = static_cast<std::uint32_t>(std::strlen(why));
     Put32(kEndMagic);
     Put32(static_cast<std::uint32_t>(g_tick));
@@ -468,6 +477,7 @@ void EntryBody(void *p)
     const Sample &s = *static_cast<Sample *>(p);
     if (!g_headerWritten) {
         WriteHeader();
+        core::diag::background::NoteFirstTick(); // whether the window is in front when the recording starts
     }
     else if (!SameTable()) {
         core_log("trace: the save's block table changed at tick %ld (another game loaded?)", g_tick);

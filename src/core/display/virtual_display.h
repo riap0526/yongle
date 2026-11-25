@@ -34,6 +34,14 @@ namespace core::display {
 // From start-up (DllMain): installs the user32 hooks (inactive until a mode is set). Kernel32 only.
 void InstallHooks();
 
+// The exe's top-level windows in an unattended run (core/diag/background.h), from core/startup's CreateWindowExA
+// hook (caller: the call's return address). Before: in the background mode, the style without WS_VISIBLE, the ex
+// style without WS_EX_APPWINDOW and with WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, the title changed (title points to our
+// copy then). After: the first is the game window; in the background mode each is cloaked and shown without being
+// activated (a failure ends the game: background.h, refusal). Nothing when the process was not started for a run.
+void BeforeCreateWindow(void *caller, HWND parent, DWORD *exStyle, DWORD *style, LPCSTR *title);
+void AfterCreateWindow(void *caller, HWND parent, HWND hwnd);
+
 // SetCooperativeLevel(DDSCL_FULLSCREEN): starts the output on hwnd, subclasses it for mouse messages and makes it
 // cover its monitor. Returns false if the output could not be started (the game then sees no picture; logged).
 bool Attach(HWND hwnd, core_scaling scaling, core_present_mode present);

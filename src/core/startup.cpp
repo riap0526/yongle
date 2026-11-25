@@ -1,7 +1,9 @@
 #include "core/startup.h"
 
 #include "core/config.h"
+#include "core/diag/background.h"
 #include "core/diag/environment.h"
+#include "core/game.h"
 #include "core/diag/stall.h"
 #include "core/diag/guard.h"
 #include "core/display/virtual_display.h"
@@ -153,6 +155,7 @@ HWND WINAPI CreateWindowExA_detour(DWORD exStyle, LPCSTR cls, LPCSTR title, DWOR
 {
     void *caller = __builtin_return_address(0);
     core_dpi_apply("first CreateWindowExA (entry hook did not run)");
+    core::display::BeforeCreateWindow(caller, parent, &exStyle, &style, &title); // an unattended run's window
     // The emulated backend's window covers the monitor: a top-level window goes straight to user32, past a
     // compatibility shim's wrapper (GOG's layer re-centres a window that does not fit the work area after creating
     // it; 0.2.0 item 9). The logging wrapper backend keeps the layer, as the game without us.
@@ -171,6 +174,7 @@ HWND WINAPI CreateWindowExA_detour(DWORD exStyle, LPCSTR cls, LPCSTR title, DWOR
                  core_describe_address(caller, where, sizeof(where)));
         core_dpi_log_window(hwnd, "created");
     }
+    core::display::AfterCreateWindow(caller, parent, hwnd);
     return hwnd;
 }
 
@@ -180,6 +184,7 @@ extern "C" void core_startup_attach(void *module, int (*deferred)(int in_loader_
 {
     (void)module;
     core::diag::InstallExceptionLog(); // first: everything after it is covered
+    core::diag::background::ReadEnvironment(); // an unattended run, in the background or not (kernel32 only)
     g_deferred = deferred;
     void *entry = static_load ? ExeEntryPoint() : nullptr;
     if (entry && core_hook_install("exe entry point", entry, reinterpret_cast<void *>(&core_startup_entry_detour),
@@ -202,12 +207,18 @@ extern "C" void core_startup_attach(void *module, int (*deferred)(int in_loader_
 extern "C" void core_startup_install_hooks(void)
 {
     AttachCoreSettings();
-    if (core_config_get()->backend == CORE_BACKEND_EMULATED) {
+    const core_config *cfg = core_config_get();
+    // The smoke test's background mode (refused here, before any window, when it cannot be had).
+    core::diag::background::Start(core_game()->background_runs != 0, cfg->backend == CORE_BACKEND_EMULATED,
+                                  cfg->present != CORE_PRESENT_ORIGINAL);
+    if (cfg->backend == CORE_BACKEND_EMULATED) {
         core::display::InstallHooks(); // inactive until the emulated DirectDraw sets a mode
     }
-    core_hook_install_api("CreateWindowExA", L"user32.dll", "CreateWindowExA",
-                          reinterpret_cast<void *>(&CreateWindowExA_detour),
-                          reinterpret_cast<void **>(&g_createWindowExA));
+    if (!core_hook_install_api("CreateWindowExA", L"user32.dll", "CreateWindowExA",
+                               reinterpret_cast<void *>(&CreateWindowExA_detour),
+                               reinterpret_cast<void **>(&g_createWindowExA))) {
+        core::diag::background::RefuseIfOn("the CreateWindowExA hook is not installed");
+    }
     // Behind a shim the hook sits on the shim's function and user32's own is untouched: callable directly. Without
     // one, user32's own is the hooked function itself (calling it would come back here): nullptr.
     void *real = core_real_export(L"user32.dll", "CreateWindowExA");
