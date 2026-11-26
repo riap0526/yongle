@@ -714,11 +714,12 @@ bool StartWith(const Game &game, const char *scriptText, const Hooks &hooks)
 
 bool Start(const Game &game)
 {
-    wchar_t path[MAX_PATH];
-    const DWORD n = GetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", path, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) {
+    // A trace run's runner pads the path with trailing spaces to one fixed length (trace.h, PaddedEnvPath).
+    std::wstring script;
+    if (!core::diag::trace::PaddedEnvPath(L"IMPRESSIONS_AUTORUN", &script)) {
         return false; // the normal case: a player's start
     }
+    const wchar_t *path = script.c_str();
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) {
         core_log("AUTORUN: error: the script %ls cannot be opened (error %lu); the game runs as without it", path,

@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -549,6 +550,30 @@ int main()
         Check(!ar::Start(kGame) && !ar::Active(), "a script that cannot be opened: not started");
         Frames(5);
         Check(g_quits == 0, "  and the game is left alone");
+        SetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", std::wstring(380, L' ').c_str());
+        Check(!ar::Start(kGame) && !ar::Active(), "a path of only spaces: not started");
+    }
+
+    // --- a trace run's script path, padded with trailing spaces to one length (trace.h, PaddedEnvPath)
+    {
+        Reset();
+        wchar_t script[MAX_PATH];
+        GetModuleFileNameW(nullptr, script, MAX_PATH);
+        if (wchar_t *slash = std::wcsrchr(script, L'\\')) {
+            std::swprintf(slash + 1, MAX_PATH - (slash + 1 - script), L"test_autorun_padded.txt");
+        }
+        if (FILE *fp = _wfopen(script, L"wb")) {
+            std::fputs("quit\n", fp);
+            std::fclose(fp);
+        }
+        std::wstring padded = script;
+        padded.append(400 - std::wcslen(L"IMPRESSIONS_AUTORUN=") - padded.size(), L' ');
+        SetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", padded.c_str());
+        Check(ar::Start(kGame) && ar::Active(), "a script path padded to 400 characters: read and started");
+        Frames(5);
+        Check(g_quits == 1 && !ar::Active(), "  and its steps run (quit)");
+        SetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", nullptr);
+        DeleteFileW(script);
     }
 
     // --- the end of a script, done or not: the input kept from the game and the window's state (background.h)

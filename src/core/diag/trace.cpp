@@ -23,7 +23,9 @@ constexpr std::uint32_t kSnapMagic = 0x504e5354;   // "TSNP"
 constexpr std::uint32_t kEventMagic = 0x54564554;  // "TEVT"
 // Just before the end: how the run's window was (core/diag/background.h), a JSON object (its length, then the text).
 constexpr std::uint32_t kTailMagic = 0x4c494154;   // "TAIL"
-constexpr int kFormat = 1;
+// 2: the records with page hashes are followed by the pages kept (their count, then each page's number and its bytes;
+// the last page of .data as long as it is).
+constexpr int kFormat = 2;
 constexpr long kLogEvery = 1000;
 constexpr std::size_t kFlushAt = 1 << 20;
 constexpr unsigned long kMaxBlockBytes = 0x2000000; // a descriptor larger than this is not hashed (not a real block)
@@ -55,6 +57,17 @@ unsigned long g_pageCount = 0;
 std::vector<std::uint64_t> g_hashes; // one record's block hashes
 std::vector<std::uint64_t> g_pageHashes;
 std::vector<unsigned char> g_masked; // a block with fields not hashed, copied with those fields zeroed
+
+// The pages' contents (trace.h).
+unsigned char *g_copy = nullptr;        // .data as it was at this tick's start (allocated when the trace starts)
+unsigned long g_copySize = 0;
+std::vector<unsigned char> g_keep;      // per page: 1 when its contents are kept
+std::vector<std::uint64_t> g_keptHash;  // per page: its hash when it was last kept
+std::vector<unsigned long> g_keepNow;   // the pages kept at this tick
+bool g_keptAny = false;                 // a tick's pages were kept already (the first keeps every one)
+unsigned long long g_keptBytes = 0;
+unsigned long long g_keptLimit = kPageDataLimit;
+bool g_overLimit = false;
 
 std::uint32_t Rotl(std::uint32_t v, int r)
 {
@@ -260,10 +273,90 @@ void ReadBlocks()
     g_hashes.assign(static_cast<std::size_t>(g_blockCount), 0);
 }
 
+unsigned long PageBytes(unsigned long p)
+{
+    const unsigned long at = p * kPage;
+    return g_game->dataSize - at < kPage ? g_game->dataSize - at : kPage;
+}
+
+// Which pages' contents are kept (trace.h): a page with a byte in no block of the save, or one that shares bytes with
+// a block whose fields are not hashed. From the block table of the header.
+void ChooseKeptPages()
+{
+    g_keep.assign(g_pageCount, 1);
+    const unsigned long long low = g_game->dataLow, end = low + g_game->dataSize;
+    // The blocks as byte ranges sorted by their start (a page is wholly in the save when they cover it end to end).
+    std::vector<std::pair<unsigned long long, unsigned long long>> r;
+    for (int i = 0; i < g_blockCount; ++i) {
+        const unsigned long long bytes = static_cast<unsigned long long>(g_blocks[i].size) * g_blocks[i].count;
+        if (bytes > 0) {
+            r.emplace_back(g_blocks[i].address, g_blocks[i].address + bytes);
+        }
+    }
+    for (std::size_t i = 1; i < r.size(); ++i) {
+        for (std::size_t j = i; j > 0 && r[j].first < r[j - 1].first; --j) {
+            std::swap(r[j], r[j - 1]);
+        }
+    }
+    for (unsigned long p = 0; p < g_pageCount; ++p) {
+        unsigned long long pos = low + p * kPage;
+        const unsigned long long stop = pos + PageBytes(p);
+        for (const auto &b : r) {
+            if (b.second <= pos || b.first >= stop) {
+                continue;
+            }
+            if (b.first > pos) {
+                break; // a byte before this block is in none
+            }
+            pos = b.second;
+            if (pos >= stop) {
+                break;
+            }
+        }
+        g_keep[p] = pos < stop ? 1 : 0;
+    }
+    for (const Mask &m : g_game->masks) {
+        if (m.block < 0 || m.block >= g_blockCount) {
+            continue; // refused with the header
+        }
+        const Block &b = g_blocks[m.block];
+        const unsigned long long bytes = static_cast<unsigned long long>(b.size) * b.count;
+        if (bytes == 0 || b.address < low || b.address + bytes > end) {
+            continue;
+        }
+        for (unsigned long p = (b.address - low) / kPage; p <= (b.address + bytes - 1 - low) / kPage; ++p) {
+            g_keep[p] = 1;
+        }
+    }
+    g_keptHash.assign(g_pageCount, 0);
+    g_keptAny = false;
+    g_keptBytes = 0;
+}
+
+// The kept pages for the header: [[first,last],...] (inclusive runs of page numbers).
+std::string KeptPagesJson()
+{
+    std::string s = "[";
+    bool first = true;
+    for (unsigned long p = 0; p < g_pageCount; ++p) {
+        if (!g_keep[p] || (p > 0 && g_keep[p - 1])) {
+            continue;
+        }
+        unsigned long q = p;
+        while (q + 1 < g_pageCount && g_keep[q + 1]) {
+            ++q;
+        }
+        s += (first ? "[" : ",[") + std::to_string(p) + "," + std::to_string(q) + "]";
+        first = false;
+    }
+    return s + "]";
+}
+
 void WriteHeader()
 {
     g_headerWritten = true;
     ReadBlocks();
+    ChooseKeptPages();
     // Nothing is left out: an empty block is logged (its hash is that of no bytes), one too large to be a block stops
     // the trace.
     for (int i = 0; i < g_blockCount; ++i) {
@@ -302,7 +395,9 @@ void WriteHeader()
     }
     h += "],\"options\":" + Json(g_game->options) + ",\"speed\":" + std::to_string(g_game->speed());
     h += ",\"data_low\":" + std::to_string(g_game->dataLow) + ",\"data_size\":" + std::to_string(g_game->dataSize);
-    h += ",\"page\":" + std::to_string(kPage) + ",\"page_count\":" + std::to_string(g_pageCount) + ",\"blocks\":[";
+    h += ",\"page\":" + std::to_string(kPage) + ",\"page_count\":" + std::to_string(g_pageCount);
+    h += ",\"page_data\":{\"pages\":" + KeptPagesJson() + ",\"limit\":" + std::to_string(g_keptLimit) + "}";
+    h += ",\"blocks\":[";
     for (int i = 0; i < g_blockCount; ++i) {
         h += (i ? ",[" : "[") + std::to_string(g_blocks[i].address) + "," + std::to_string(g_blocks[i].size) + "," +
              std::to_string(g_blocks[i].count) + "]";
@@ -326,6 +421,12 @@ void WriteHeader()
         core_log("trace: block %d +0x%lx (%lu bytes) of each record is not hashed: %s (%s)", m.block, m.offset, m.size,
                  m.kind, m.why);
     }
+    unsigned long kept = 0;
+    for (unsigned char k : g_keep) {
+        kept += k;
+    }
+    core_log("trace: the contents of %lu of the %lu pages are kept when they change (at most %llu bytes)", kept,
+             g_pageCount, g_keptLimit);
     core_log("trace: header written: %d save blocks, .data 0x%lx + %lu (%lu pages), %ld ticks, %ld a frame, seed %lu, "
              "pages every %ld ticks, delay %ld ms, %u snapshot(s)%s, %u poke(s)", g_blockCount, g_game->dataLow,
              g_game->dataSize, g_pageCount, g_config.ticks, g_config.perFrame, g_config.seed, g_config.pagesEvery,
@@ -375,10 +476,41 @@ std::uint64_t BlockHash(int i)
     return Hash(g_masked.data(), g_masked.size());
 }
 
+// The page hashes of this tick from the copy, and which pages are kept now. False when keeping them would pass the
+// limit (nothing of this tick is written then).
+bool ChoosePagesNow()
+{
+    const unsigned char *d = g_copy;
+    g_keepNow.clear();
+    unsigned long long bytes = 0;
+    for (unsigned long p = 0; p < g_pageCount; ++p) {
+        g_pageHashes[p] = Hash(d + p * kPage, PageBytes(p));
+        if (g_keep[p] && (!g_keptAny || g_pageHashes[p] != g_keptHash[p])) {
+            g_keepNow.push_back(p);
+            bytes += PageBytes(p);
+        }
+    }
+    if (g_keptBytes + bytes > g_keptLimit) {
+        core_log("trace: the pages' contents would pass %llu bytes at tick %ld (%llu kept, %llu more): the trace stops "
+                 "without an end record", g_keptLimit, g_tick, g_keptBytes, bytes);
+        return false;
+    }
+    g_keptBytes += bytes;
+    g_keptAny = true;
+    for (unsigned long p : g_keepNow) {
+        g_keptHash[p] = g_pageHashes[p];
+    }
+    return true;
+}
+
 void Record(int kind, std::uint32_t random, bool pages)
 {
     for (int i = 0; i < g_blockCount; ++i) {
         g_hashes[i] = g_dup[i] >= 0 ? g_hashes[g_dup[i]] : BlockHash(i);
+    }
+    if (pages && !ChoosePagesNow()) {
+        g_overLimit = true;
+        return;
     }
     Put32(kRecordMagic);
     Put32(static_cast<std::uint32_t>(g_tick));
@@ -391,13 +523,12 @@ void Record(int kind, std::uint32_t random, bool pages)
     Put64(random);
     Put(g_hashes.data(), g_hashes.size() * 8);
     if (pages) {
-        const unsigned char *d = reinterpret_cast<const unsigned char *>(g_game->dataLow);
-        for (unsigned long p = 0; p < g_pageCount; ++p) {
-            const unsigned long at = p * kPage;
-            const unsigned long n = g_game->dataSize - at < kPage ? g_game->dataSize - at : kPage;
-            g_pageHashes[p] = Hash(d + at, n);
-        }
         Put(g_pageHashes.data(), g_pageHashes.size() * 8);
+        Put32(static_cast<std::uint32_t>(g_keepNow.size()));
+        for (unsigned long p : g_keepNow) {
+            Put32(static_cast<std::uint32_t>(p));
+            Put(g_copy + p * kPage, PageBytes(p));
+        }
     }
 }
 
@@ -427,7 +558,7 @@ void Snapshot(long tick)
                                    static_cast<std::uint32_t>(g_game->dataSize)};
     DWORD w1 = 0, w2 = 0;
     const bool ok = WriteFile(f, head, sizeof(head), &w1, nullptr) &&
-                    WriteFile(f, reinterpret_cast<const void *>(g_game->dataLow), g_game->dataSize, &w2, nullptr) &&
+                    WriteFile(f, g_copy, g_game->dataSize, &w2, nullptr) &&
                     w2 == g_game->dataSize;
     CloseHandle(f);
     if (!ok) {
@@ -490,10 +621,15 @@ void EntryBody(void *p)
             core_log("trace: poke at tick %ld: 0x%lx ^= 0x%x", g_tick, k.address, k.value);
         }
     }
-    if (SnapshotWanted(g_tick)) {
+    const bool pages = g_tick % g_config.pagesEvery == 0 || g_tick == g_config.ticks - 1;
+    const bool snapshot = SnapshotWanted(g_tick);
+    if (pages || snapshot) {
+        // One copy for the page hashes, the pages kept and the snapshot (trace.h).
+        std::memcpy(g_copy, reinterpret_cast<const void *>(g_game->dataLow), g_game->dataSize);
+    }
+    if (snapshot) {
         Snapshot(g_tick);
     }
-    const bool pages = g_tick % g_config.pagesEvery == 0 || g_tick == g_config.ticks - 1;
     Record(0, s.random, pages);
 }
 
@@ -512,7 +648,7 @@ void ExitBody(void *p)
         g_recording = false;
         WriteEnd("done");
         g_state = "done";
-        core_log("trace: done: %ld ticks recorded", g_tick);
+        core_log("trace: done: %ld ticks recorded, %llu bytes of page contents kept", g_tick, g_keptBytes);
         if (g_doneHook) {
             g_doneHook();
         }
@@ -558,6 +694,23 @@ bool Start(const Game &g, const wchar_t *path)
     }
     g_pageCount = (g.dataSize + kPage - 1) / kPage;
     g_pageHashes.assign(g_pageCount, 0);
+    // The copy now, not at the first tick: without the memory the trace never starts.
+    if (g_copySize != g.dataSize) {
+        if (g_copy) {
+            VirtualFree(g_copy, 0, MEM_RELEASE);
+        }
+        g_copySize = 0;
+        g_copy = static_cast<unsigned char *>(VirtualAlloc(nullptr, g.dataSize, MEM_COMMIT | MEM_RESERVE,
+                                                           PAGE_READWRITE));
+        if (!g_copy) {
+            core_log("trace: no memory for the copy of .data (%lu bytes, error %lu)", g.dataSize, GetLastError());
+            CloseFile();
+            Failed("no memory for the copy of .data");
+            return false;
+        }
+        g_copySize = g.dataSize;
+    }
+    g_overLimit = false;
     g_buf.reserve(kFlushAt + 65536);
     g_active = true;
     g_recording = true;
@@ -632,15 +785,9 @@ bool Attach(const Game &g)
     if (!g_config.on) {
         return false;
     }
-    // The test runner pads the path with trailing spaces to one fixed length: the game's C runtime copies every
-    // environment string into its own heap at start-up, so two runs with paths of other lengths would not have the
-    // same addresses in the game's own allocations.
-    wchar_t path[1024];
-    DWORD n = GetEnvironmentVariableW(L"IMPRESSIONS_TRACE", path, 1024);
-    while (n > 0 && n < 1024 && path[n - 1] == L' ') {
-        path[--n] = 0;
-    }
-    if (n == 0 || n >= MAX_PATH) {
+    // The test runner pads both paths with trailing spaces to one fixed length (PaddedEnvPath).
+    std::wstring path;
+    if (!PaddedEnvPath(L"IMPRESSIONS_TRACE", &path)) {
         Failed("the script asks for a trace but IMPRESSIONS_TRACE names no file");
         return false;
     }
@@ -650,15 +797,14 @@ bool Attach(const Game &g)
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&Attach), &self);
     g_dllSha = ModuleSha(self);
-    wchar_t script[MAX_PATH];
-    const DWORD m = GetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", script, MAX_PATH);
-    g_scriptSha = m > 0 && m < MAX_PATH ? FileSha(script) : std::string();
+    std::wstring script;
+    g_scriptSha = PaddedEnvPath(L"IMPRESSIONS_AUTORUN", &script) ? FileSha(script.c_str()) : std::string();
     SaveFromCommandLine();
     InfFiles();
     g_settingsSha = FileSha(g.settings.c_str());
     core_log("trace: exe %s, DLL %s, save %s (%s), script %s", g_exeSha.c_str(), g_dllSha.c_str(), g_savePath.c_str(),
              g_saveSha.c_str(), g_scriptSha.c_str());
-    return Start(g, path);
+    return Start(g, path.c_str());
 }
 
 bool AttachForTest(const Config &c, const Game &g, const wchar_t *path)
@@ -675,6 +821,12 @@ void ResetForTest()
     g_reimplCountSha.clear();
     g_reimplAudit = 0;
     g_doneHook = nullptr;
+    g_keptLimit = kPageDataLimit;
+}
+
+void SetPageDataLimitForTest(unsigned long long bytes)
+{
+    g_keptLimit = bytes;
 }
 
 void Refuse(const char *why)
@@ -723,6 +875,9 @@ void Entry(std::uint32_t random, std::uint32_t other)
     Sample s{random, other};
     if (!Guarded(g_feature, &EntryBody, &s)) {
         Failed("a fault at the start of a tick");
+    }
+    else if (g_overLimit) {
+        Failed("the pages' contents passed their limit");
     }
 }
 
@@ -811,6 +966,23 @@ void SetDoneHook(void (*fn)())
 std::string FileSha256(const wchar_t *path)
 {
     return FileSha(path);
+}
+
+bool PaddedEnvPath(const wchar_t *name, std::wstring *out)
+{
+    wchar_t buf[kPaddedEnvChars];
+    DWORD n = GetEnvironmentVariableW(name, buf, kPaddedEnvChars);
+    if (n == 0 || n >= kPaddedEnvChars) {
+        return false; // not set, or too long for the buffer (n is then the size it would need)
+    }
+    while (n > 0 && buf[n - 1] == L' ') {
+        --n;
+    }
+    if (n == 0 || n >= MAX_PATH) {
+        return false;
+    }
+    out->assign(buf, n);
+    return true;
 }
 
 std::string ModuleSha256(void *module)

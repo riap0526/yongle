@@ -11,6 +11,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -87,6 +88,25 @@ void HashTests()
         same += tr::Hash(z.data(), n) == tr::Hash(z.data(), n + 1) ? 1 : 0;
     }
     Check(same == 0, "zero bytes of different lengths: different hashes");
+    // Fixed values: the comparison outside the DLL recomputes this hash over the pages kept and checks itself against
+    // the same table (bytes (i * 7 + 3) & 0xff; lengths with and without a tail, the last page of Zeus's .data).
+    static const struct {
+        std::size_t n;
+        std::uint64_t h;
+    } kFixed[] = {{0, 0xc4779047a2849a50ull},    {1, 0x2223fc871ccf4de8ull},    {3, 0x2760f06ca2b39c58ull},
+                  {4, 0xe5d109fa4844f7faull},    {5, 0xba191386a62e95e4ull},    {15, 0xdcf83305757da87full},
+                  {16, 0x8845547d4ab08a4full},   {17, 0x450e5f84ea5bd344ull},   {31, 0x1f73d3c77b1bbeddull},
+                  {33, 0x94f536d5b04437a2ull},   {1544, 0x9d2ccb9944f30817ull}, {4095, 0xe4d0e85980f607c6ull},
+                  {4096, 0x4e81883cc725c1a3ull}};
+    std::vector<unsigned char> f(4096);
+    for (std::size_t i = 0; i < f.size(); ++i) {
+        f[i] = static_cast<unsigned char>((i * 7 + 3) & 0xff);
+    }
+    int wrong = 0;
+    for (const auto &k : kFixed) {
+        wrong += tr::Hash(f.data(), k.n) == k.h ? 0 : 1;
+    }
+    Check(wrong == 0, "13 fixed values (the comparison's own copy of this hash checks itself against them)");
 }
 
 // --- a fake game: its .data is a buffer of ours with three blocks in it (the third the same as the first)
@@ -94,13 +114,14 @@ void HashTests()
 constexpr unsigned long kDataSize = 3 * 4096 + 100;
 unsigned char *g_data = nullptr;
 tr::Block g_table[3];
+int g_tableCount = 3;
 long g_gameTicks = 0;
 unsigned g_frame = 0;
 std::vector<tr::Mask> g_masks; // the fields not hashed (FakeGame)
 
 int Blocks(tr::Block *out, int max)
 {
-    const int n = max < 3 ? max : 3;
+    const int n = max < g_tableCount ? max : g_tableCount;
     for (int i = 0; i < n; ++i) {
         out[i] = g_table[i];
     }
@@ -173,6 +194,7 @@ struct Rec {
     std::uint32_t blocks;
     std::uint64_t random;
     std::vector<std::uint64_t> hashes, pageHashes;
+    std::vector<std::pair<std::uint32_t, std::string>> kept; // the pages kept at this tick: number, bytes
 };
 
 struct Parsed {
@@ -258,6 +280,28 @@ Parsed Parse(const std::string &s, unsigned long pageCount)
             r.pageHashes.resize(pageCount);
             for (auto &h : r.pageHashes) {
                 Take(s, at, &h);
+            }
+            std::uint32_t n = 0;
+            if (!Take(s, at, &n) || n > pageCount) {
+                p.bad = true;
+                break;
+            }
+            for (std::uint32_t i = 0; i < n; ++i) {
+                std::uint32_t page = 0;
+                if (!Take(s, at, &page) || page >= pageCount) {
+                    p.bad = true;
+                    break;
+                }
+                const std::size_t len = kDataSize - page * 4096 < 4096 ? kDataSize - page * 4096 : 4096;
+                if (at + len > s.size()) {
+                    p.bad = true;
+                    break;
+                }
+                r.kept.emplace_back(page, s.substr(at, len));
+                at += len;
+            }
+            if (p.bad) {
+                break;
             }
         }
         p.recs.push_back(r);
@@ -455,6 +499,227 @@ void RunTests()
     Check(std::string(tr::State()) == "off" && !tr::Active() && !tr::Requested(), "reset: off, not asked for");
 }
 
+// --- the pages' contents (format 2)
+
+unsigned long PageLen(unsigned long p)
+{
+    return kDataSize - p * 4096 < 4096 ? kDataSize - p * 4096 : 4096;
+}
+
+// The pages kept, rebuilt at each tick whose pages are recorded: {tick: {page: bytes}} (a page not kept at a tick
+// keeps the bytes it was last kept with). bad: a page kept twice in one record or its bytes not its hash.
+std::vector<std::pair<std::uint32_t, std::vector<std::string>>> Rebuild(const Parsed &p, bool *bad)
+{
+    std::vector<std::pair<std::uint32_t, std::vector<std::string>>> out;
+    std::vector<std::string> now(kPages);
+    for (const Rec &r : p.recs) {
+        if (!r.pages) {
+            continue;
+        }
+        std::vector<bool> seen(kPages, false);
+        for (const auto &k : r.kept) {
+            *bad = *bad || seen[k.first] || tr::Hash(k.second.data(), k.second.size()) != r.pageHashes[k.first];
+            seen[k.first] = true;
+            now[k.first] = k.second;
+        }
+        out.emplace_back(r.tick, now);
+    }
+    return out;
+}
+
+std::vector<std::uint32_t> KeptAt(const Parsed &p, std::uint32_t tick)
+{
+    std::vector<std::uint32_t> out;
+    for (const Rec &r : p.recs) {
+        if (r.pages && r.tick == tick) {
+            for (const auto &k : r.kept) {
+                out.push_back(k.first);
+            }
+        }
+    }
+    return out;
+}
+
+volatile LONG g_stirring = 0;
+
+// Another thread writing .data all the time (as the sound's does): bytes of pages 0 and 3 outside the blocks.
+DWORD WINAPI Stir(void *)
+{
+    std::uint32_t x = 1;
+    while (g_stirring) {
+        x = x * 1103515245u + 12345u;
+        g_data[(x >> 16) % 2 ? 2000 + (x >> 8) % 1000 : 3 * 4096 + (x >> 8) % 100] ^= static_cast<unsigned char>(x);
+    }
+    return 0;
+}
+
+void PageTests()
+{
+    const wchar_t *path = L"test_trace_pages.trace";
+    const unsigned long base = reinterpret_cast<unsigned long>(g_data);
+    const tr::Block keep[3] = {g_table[0], g_table[1], g_table[2]};
+    // Block 2 now fills page 2: a page wholly in the save, whose contents are not kept (unless a field of it is not
+    // hashed).
+    g_table[2] = tr::Block{base + 2 * 4096, 4096, 1};
+    for (int masked = 0; masked < 2; ++masked) {
+        tr::ResetForTest();
+        g_masks.clear();
+        if (masked) {
+            g_masks = {tr::Mask{2, 0, 4, "pointer", 0, "test"}};
+        }
+        tr::Config c;
+        c.on = true;
+        c.ticks = 7;
+        c.pagesEvery = 2;
+        c.snapshotEnd = true;
+        tr::AttachForTest(c, FakeGame(), path);
+        std::vector<std::pair<std::uint32_t, std::string>> mem; // .data at each tick whose pages are recorded
+        for (int i = 0; i < 7; ++i) {
+            tr::Entry(1, 2);
+            if (i % 2 == 0 || i == 6) {
+                mem.emplace_back(i, std::string(reinterpret_cast<const char *>(g_data), kDataSize));
+            }
+            g_data[4096 + 8 + i] ^= 0x5a; // block 1 (page 1) every tick
+            if (i == 1) {
+                g_data[2 * 4096 + 10] ^= 1; // page 2 (block 2) once
+            }
+            if (i == 3) {
+                g_data[3 * 4096 + 50] ^= 1; // page 3 (no block) once
+            }
+            tr::Exit(1, 2);
+        }
+        const Parsed p = Parse(ReadAll(path), kPages);
+        bool bad = false;
+        const auto rebuilt = Rebuild(p, &bad);
+        const char *what = masked ? "  with a field of block 2 not hashed" : "format 2, page 2 wholly in the save";
+        std::string want = masked ? "\"page_data\":{\"pages\":[[0,3]],\"limit\":" : "\"page_data\":{\"pages\":[[0,1],[3,3]],"
+                                                                                   "\"limit\":";
+        Check(!p.bad && p.end && p.header.find("\"format\":2") != std::string::npos &&
+                  p.header.find(want + std::to_string(tr::kPageDataLimit) + "}") != std::string::npos,
+              (std::string(what) + ": the header (format 2, the pages kept, the limit)").c_str());
+        const std::vector<std::uint32_t> first = KeptAt(p, 0), t2 = KeptAt(p, 2), t4 = KeptAt(p, 4), t6 = KeptAt(p, 6);
+        const std::vector<std::uint32_t> wantFirst = masked ? std::vector<std::uint32_t>{0, 1, 2, 3}
+                                                            : std::vector<std::uint32_t>{0, 1, 3};
+        const std::vector<std::uint32_t> want2 = masked ? std::vector<std::uint32_t>{1, 2} : std::vector<std::uint32_t>{1};
+        Check(first == wantFirst && t2 == want2 && t4 == std::vector<std::uint32_t>{1, 3} &&
+                  t6 == std::vector<std::uint32_t>{1},
+              "  kept: every page at the first tick, then only those whose hash changed");
+        bool same = !bad && rebuilt.size() == mem.size();
+        for (std::size_t i = 0; same && i < rebuilt.size(); ++i) {
+            same = rebuilt[i].first == mem[i].first;
+            for (unsigned long q = 0; same && q < kPages; ++q) {
+                const bool kept = q != 2 || masked;
+                same = kept ? rebuilt[i].second[q] == mem[i].second.substr(q * 4096, PageLen(q))
+                            : rebuilt[i].second[q].empty();
+            }
+        }
+        Check(same, "  rebuilt at ticks 0, 2, 4, 6: each page kept as .data was then; each kept page's bytes its hash");
+        const std::string snap = ReadAll(L"test_trace_pages.6.snap");
+        Check(snap.size() == 16 + kDataSize && snap.substr(16) == mem.back().second,
+              "  the end's snapshot is .data of that tick");
+        DeleteFileW(path);
+        DeleteFileW(L"test_trace_pages.6.snap");
+    }
+    g_masks.clear();
+
+    // Another thread writes .data while the pages are recorded at every tick: each page kept agrees with its hash, and
+    // the end's snapshot with the hashes and the pages of its tick (one copy for all three).
+    tr::ResetForTest();
+    tr::Config c;
+    c.on = true;
+    c.ticks = 40;
+    c.pagesEvery = 1;
+    c.snapshotEnd = true;
+    tr::AttachForTest(c, FakeGame(), path);
+    g_stirring = 1;
+    HANDLE th = CreateThread(nullptr, 0, &Stir, nullptr, 0, nullptr);
+    for (int i = 0; i < 40; ++i) {
+        Tick();
+    }
+    g_stirring = 0;
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    const Parsed ps = Parse(ReadAll(path), kPages);
+    bool bad = false;
+    const auto rebuilt = Rebuild(ps, &bad);
+    std::size_t changes = 0;
+    for (const Rec &r : ps.recs) {
+        changes += r.pages && r.tick > 0 ? r.kept.size() : 0;
+    }
+    const std::string snap = ReadAll(L"test_trace_pages.39.snap");
+    bool snapOk = !rebuilt.empty() && snap.size() == 16 + kDataSize && !ps.recs.empty();
+    const Rec *last = nullptr;
+    for (const Rec &r : ps.recs) {
+        last = r.pages ? &r : last;
+    }
+    for (unsigned long q = 0; snapOk && last && q < kPages; ++q) {
+        const std::string page = snap.substr(16 + q * 4096, PageLen(q));
+        snapOk = tr::Hash(page.data(), page.size()) == last->pageHashes[q] &&
+                 (q == 2 || rebuilt.back().second[q] == page);
+    }
+    Check(!ps.bad && ps.end && !bad && changes > 40,
+          "another thread writing .data: every page kept (more than 40 after the first tick) agrees with its hash");
+    Check(snapOk, "  the end's snapshot: each page's hash that of the record, each kept page the same bytes");
+    DeleteFileW(path);
+    DeleteFileW(L"test_trace_pages.39.snap");
+
+    // The limit: the first tick's pages fit (8,292 bytes), the second tick's would pass it.
+    tr::ResetForTest();
+    tr::SetPageDataLimitForTest(10000);
+    tr::Config c2;
+    c2.on = true;
+    c2.ticks = 6;
+    c2.pagesEvery = 2;
+    Check(tr::AttachForTest(c2, FakeGame(), path), "a run with a limit of 10,000 bytes of page contents attached");
+    for (int i = 0; i < 4; ++i) {
+        Tick();
+    }
+    const Parsed pl = Parse(ReadAll(path), kPages);
+    Check(!tr::Active() && std::string(tr::State()) == "failed" && !pl.end,
+          "  the second tick with pages would pass it: the trace off, failed, no end record");
+    DeleteFileW(path);
+    tr::ResetForTest();
+
+    // No trace: nothing is done, no file.
+    DeleteFileW(path);
+    for (int i = 0; i < 3; ++i) {
+        Tick();
+    }
+    Check(std::string(tr::State()) == "off" && !tr::Active() &&
+              GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES,
+          "without a trace asked for: ticks do nothing, no file");
+    g_table[0] = keep[0];
+    g_table[1] = keep[1];
+    g_table[2] = keep[2];
+}
+
+// The paths a trace run's runner pads: "NAME=value" made 400 characters with trailing spaces, so that two runs whose
+// paths differ in length have the same environment layout. Read back without the spaces; what is not a path is
+// refused.
+void PaddedEnvTests()
+{
+    const wchar_t *names[] = {L"IMPRESSIONS_TRACE", L"IMPRESSIONS_AUTORUN"};
+    const std::wstring file = L"C:\\some folder\\zeus_trace.txt";
+    for (const wchar_t *name : names) {
+        std::wstring padded = file;
+        padded.append(400 - std::wcslen(name) - 1 - file.size(), L' ');
+        SetEnvironmentVariableW(name, padded.c_str());
+        std::wstring got;
+        Check(tr::PaddedEnvPath(name, &got) && got == file, "a path padded to 400 characters: read, the spaces dropped");
+        SetEnvironmentVariableW(name, file.c_str());
+        got.clear();
+        Check(tr::PaddedEnvPath(name, &got) && got == file, "  and the same path not padded: read as it is");
+        SetEnvironmentVariableW(name, std::wstring(380, L' ').c_str());
+        Check(!tr::PaddedEnvPath(name, &got), "  only spaces: no path");
+        SetEnvironmentVariableW(name, (std::wstring(MAX_PATH, L'a') + L"  ").c_str());
+        Check(!tr::PaddedEnvPath(name, &got), "  a path of MAX_PATH characters: refused");
+        SetEnvironmentVariableW(name, (file + std::wstring(tr::kPaddedEnvChars, L' ')).c_str());
+        Check(!tr::PaddedEnvPath(name, &got), "  longer than the buffer: refused");
+        SetEnvironmentVariableW(name, nullptr);
+        Check(!tr::PaddedEnvPath(name, &got), "  not set: no path");
+    }
+}
+
 } // namespace
 
 int main()
@@ -463,8 +728,10 @@ int main()
     core::diag::InstallExceptionLog(); // the guard's handler (a fault inside the trace switches it off)
     std::printf("test_trace: core/diag/trace\n");
     HashTests();
+    PaddedEnvTests();
     SetUpData();
     RunTests();
+    PageTests();
     std::printf("  RESULT: %s (%d failure(s))\n", g_failures ? "FAIL" : "PASS", g_failures);
     return g_failures ? 1 : 0;
 }

@@ -70,8 +70,9 @@
 #               variables, the refusals, the window's messages, the end record); with the DLL in child processes:
 #               no background hook without the variables, refused before any window shows (exit code 3)
 #   test_autorun core/diag/autorun: the smoke test's script and steps on a fake game and clock (no DLL)
-#   test_trace  core/diag/trace: the tick trace's hash (single-bit flips), its file on a fake game, pokes,
-#               snapshots, a stop and a fault (no DLL; writes and deletes test_trace_run.* next to it)
+#   test_trace  core/diag/trace: the tick trace's hash (single-bit flips, fixed values), its file on a fake game,
+#               pokes, snapshots, the pages' contents (rebuilt, another thread writing, the limit), a stop and a
+#               fault (no DLL; writes and deletes test_trace_run.* and test_trace_pages.* next to it)
 #   test_reimpl core/reimpl: replaced functions on fake game functions (the environment and its refusals, the
 #               comparison of pure and stateful functions, the audit, faults, nesting, other threads, count-only, the
 #               parameter scan, branch marks, the report) (no DLL; writes and deletes test_reimpl_* next to it)

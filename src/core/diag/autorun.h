@@ -98,7 +98,8 @@ struct Script {
 bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, std::string *error,
            const char *actions = nullptr);
 
-// From the game layer's attach: reads IMPRESSIONS_AUTORUN and the script. Returns whether the autorun is on.
+// From the game layer's attach: reads IMPRESSIONS_AUTORUN (trailing spaces dropped: a trace run pads it to one
+// length, core/diag/trace.h) and the script. Returns whether the autorun is on.
 bool Start(const Game &game);
 
 // From the game layer once per game frame, on the game thread, after the game's own frame. Does nothing when off.

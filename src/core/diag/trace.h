@@ -21,9 +21,18 @@
 //   wait trace   until the last tick is recorded and the file is closed
 //
 // File: one line of JSON (what was run: exe, DLL, save, script, the settings above, the game's options, the save's
-// block table and the fields of it not hashed, the .data range), then fixed-size binary records (the ticks, and the
-// events outside them), then an end record. A file without the end record was cut short. Snapshots are written next to
-// it, <file without .trace>.<tick>.snap.
+// block table and the fields of it not hashed, the .data range, which pages' contents are kept), then binary records
+// (the ticks, and the events outside them), then an end record. A file without the end record was cut short.
+// Snapshots are written next to it, <file without .trace>.<tick>.snap.
+//
+// The pages' contents (format 2): at each tick whose pages are recorded, the whole .data is first copied once, and
+// the page hashes, the pages kept and that tick's snapshot all come from the copy (another thread, the sound's, may
+// write .data meanwhile: read twice, a page kept could disagree with its hash). The pages kept are those with a byte in
+// no block of the save, and those that share bytes with a block whose fields are not hashed (their fields can then be
+// checked at every such tick); the other pages are wholly in the save, whose blocks are hashed at every tick anyway. A
+// page is kept at the first such tick and afterwards whenever its hash differs from the one it had when it was last
+// kept, so the comparison can rebuild every kept page at every such tick and look at each differing byte. When the
+// contents kept would pass kPageDataLimit the trace stops without an end record (refused, never quietly short).
 //
 // A fault in any of it switches the trace off (logged; the file is left without an end record, so the comparison
 // refuses it) and the game goes on as without it. Game thread only. Nothing here knows a game: the game layer gives
@@ -102,6 +111,9 @@ struct Game {
 
 constexpr int kMaxBlocks = 512;
 constexpr unsigned long kPage = 4096;
+// The most bytes of page contents one trace keeps. Every page of a 16 MB .data changing at every sample of 101 would
+// be about 1.6 GB; the runs measured keep well under a tenth of this.
+constexpr unsigned long long kPageDataLimit = 600ull * 1024 * 1024;
 
 // From autorun, once its script is read (before the game's first frame).
 void Configure(const Config &c);
@@ -173,9 +185,19 @@ std::string FileSha256(const wchar_t *path);
 std::string ModuleSha256(void *module);
 void SaveOnCommandLine(std::string *path, std::string *sha);
 
+// A file path from an environment variable a test runner pads with trailing spaces to one fixed length
+// (IMPRESSIONS_TRACE, IMPRESSIONS_AUTORUN): the game's C runtime copies every environment string into its own heap at
+// start-up, so a path of another length would move the game's own allocations between two runs that are compared.
+// The trailing spaces are dropped. False when the variable is not set, holds only spaces, does not fit in
+// kPaddedEnvChars, or the path is MAX_PATH characters or longer.
+constexpr unsigned long kPaddedEnvChars = 1024;
+bool PaddedEnvPath(const wchar_t *name, std::wstring *out);
+
 // Offline tests: Attach with the file given (no environment variable, no file hashing of exe, DLL and save).
 bool AttachForTest(const Config &c, const Game &g, const wchar_t *path);
-// Offline tests: forget everything (as before Configure).
+// Offline tests: forget everything (as before Configure); the page contents' limit back to kPageDataLimit.
 void ResetForTest();
+// Offline tests: another limit for the page contents (the next Attach on).
+void SetPageDataLimitForTest(unsigned long long bytes);
 
 } // namespace core::diag::trace
