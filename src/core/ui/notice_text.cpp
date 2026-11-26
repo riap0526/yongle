@@ -8,6 +8,8 @@ const char *const kZoomFormat = "Zoom: %d%%";
 // Shown only in a test run that compares replaced functions with the original ones (never in a player's).
 const char *const kShadowDifferenceFormat = "Shadow check: a difference was logged (%s). Please save the game now.";
 const char *const kShadowFaultFormat = "Shadow check: our %s failed; the original runs from now on.";
+const char *const kShadowOutsideFormat =
+    "Shadow check: %s reached outside the game while being checked; the original runs from now on.";
 // The pictures' (moved from Yongle's options_text.cpp). The numbers are their widths in Yongle's notice font (px,
 // measured from the font): Yongle's box is 400 pixels wide for a text up to 320 pixels (with its side
 // ornaments), 460 for a longer one. Errors are shown in red.

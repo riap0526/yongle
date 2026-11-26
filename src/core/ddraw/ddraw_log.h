@@ -11,6 +11,8 @@
 #include <windows.h>
 #include <ddraw.h>
 
+#include "core/reimpl/own_entry.h"
+
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -21,7 +23,8 @@ constexpr long kDetailCalls = 64;
 constexpr DWORD kSummaryMs = 60000;
 constexpr DWORD kPresentRateMs = 10000;
 
-// Per-method call statistics; one static instance per method (TRACE_STAT), linked into a global list.
+// Per-method call statistics; one static instance per method (TRACE_STAT), linked into a global list. TRACE_STAT
+// opens every method of both back ends, so it is also where a method tells core/reimpl's tripwire it was entered.
 struct Stat {
     const char *iface;
     const char *method;
@@ -32,7 +35,9 @@ struct Stat {
     Stat(const char *i, const char *m);
 };
 
-#define TRACE_STAT(IFACE, NAME) static ::core::ddlog::Stat s_stat(IFACE, NAME)
+#define TRACE_STAT(IFACE, NAME)                                                                                      \
+    static ::core::ddlog::Stat s_stat(IFACE, NAME);                                                                  \
+    ::core::reimpl::OwnEntry()
 #define CALLER() __builtin_return_address(0)
 
 // Counts the call; returns true while this method is still within its detailed-logging budget.

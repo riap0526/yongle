@@ -7,6 +7,7 @@
 #include "core/hook/site.h"
 #include "core/log.h"
 #include "core/platform/files.h"
+#include "core/reimpl/own_entry.h"
 #include "core/ui/notice.h"
 
 #include <algorithm>
@@ -29,6 +30,7 @@ struct CoreReimplCallSpec {
 struct CoreReimplRegs {
     std::uint32_t eax, edx, ecx, flags;  // +0, +4, +8, +12
     std::uint32_t espBefore, espAfter;   // +16, +20
+    DWORD lastError;                     // +24: not written by the capture; set right after it by the caller
 };
 extern "C" void __cdecl CoreReimplCallCapture(const CoreReimplCallSpec *spec, CoreReimplRegs *out);
 
@@ -123,6 +125,8 @@ struct Diff {
     bool eaxDiffers;
     long bytes; // differing bytes in the declared memory
     std::vector<Segment> segments;
+    std::string import; // a harmless import called a different number of times ("" when none)
+    long importOurs, importOriginal;
 };
 
 struct Outside {
@@ -155,6 +159,17 @@ struct Entry {
     long long qpc = 0;
     bool atEndSet = false;
     long atEnd[2] = {0, 0};
+    std::vector<std::string> innerOff; // its replaced callees that are not switched on
+    TripwireCounts trip{0, 0, ""};
+};
+
+// The tripwire: one slot of the exe's import table (the last one of g_slots stands for our own DirectDraw).
+struct Slot {
+    void **slot = nullptr;   // nullptr: our DirectDraw (no slot)
+    void *original = nullptr; // what the slot held (the thunk jumps through this)
+    std::string name;         // "DLL!name" or "DLL!#ordinal"
+    bool harmless = false;
+    BYTE *thunk = nullptr;
 };
 
 struct CountEntry {
@@ -214,6 +229,26 @@ Feature g_scanFeature{"replaced functions: parameter scan (core/reimpl)"};
 HANDLE g_writer = nullptr, g_writerStop = nullptr;
 bool g_finalWritten = false;
 thread_local Phase t_phase = Phase::kNone;
+thread_local DWORD t_entryError = 0; // the last error code the game had when the call being run came in
+
+// The tripwire's state. Rows of g_tripCounts: 0 unused, 1 ours' side, 2 the original's side (both only during the
+// outermost comparison), 3 observing inside the tick; each row one counter per slot. g_tripRow is the row the entries
+// count into now (0: none); the thunks read it and g_mainThread, nothing else.
+constexpr int kTripRows = 4;
+std::vector<Slot> g_slots;
+std::unique_ptr<volatile LONG[]> g_tripCounts;
+volatile LONG g_tripRow = 0;
+bool g_tripInstalled = false, g_observe = false;
+void **g_testSlots = nullptr;
+const char *const *g_testNames = nullptr;
+int g_testSlotCount = 0;
+bool g_testing = false; // AttachForTest: never the test program's own import table
+const char *const kHarmless[] = {"GetLastError",  "OutputDebugStringA", "MultiByteToWideChar",
+                                 "WideCharToMultiByte", "LCMapStringA", "LCMapStringW",
+                                 "GetStringTypeA", "GetStringTypeW",     "PtInRect"};
+const char *const kHarmlessDll[] = {"kernel32.dll", "kernel32.dll", "kernel32.dll", "kernel32.dll", "kernel32.dll",
+                                    "kernel32.dll", "kernel32.dll", "kernel32.dll", "user32.dll"};
+constexpr const char *kOwnDirectDraw = "our DirectDraw";
 
 struct Lock {
     Lock()
@@ -360,6 +395,59 @@ BYTE *CountThunk(CountEntry *c)
     return start;
 }
 
+// The tripwire's entry for slot i: on the game thread, while a row is set, one more call of slot i in that row; then
+// on to what the slot held. Only eax and the flags are used, and both are put back: the callee gets the caller's
+// registers, flags, stack and return address.
+BYTE *ImportThunk(int i, int slots)
+{
+    BYTE *start = Code(48);
+    if (!start) {
+        return nullptr;
+    }
+    BYTE *p = start;
+    *p++ = 0x9c;                                            // pushfd
+    *p++ = 0x50;                                            // push eax
+    *p++ = 0x64, *p++ = 0xa1;                               // mov eax, fs:[0x24] (the thread's id)
+    Put32(p, 0x24);
+    *p++ = 0x3b, *p++ = 0x05;                               // cmp eax, [g_mainThread]
+    Put32(p, reinterpret_cast<std::uint32_t>(&g_mainThread));
+    *p++ = 0x75;                                            // jne done
+    BYTE *jne = p++;
+    *p++ = 0xa1;                                            // mov eax, [g_tripRow]
+    Put32(p, reinterpret_cast<std::uint32_t>(&g_tripRow));
+    *p++ = 0x85, *p++ = 0xc0;                               // test eax, eax
+    *p++ = 0x74;                                            // jz done
+    BYTE *jz = p++;
+    *p++ = 0x69, *p++ = 0xc0;                               // imul eax, eax, row size
+    Put32(p, static_cast<std::uint32_t>(slots * 4));
+    *p++ = 0xf0, *p++ = 0xff, *p++ = 0x80;                  // lock inc dword ptr [eax + counts + i * 4]
+    Put32(p, reinterpret_cast<std::uint32_t>(&g_tripCounts[i]));
+    BYTE *done = p;
+    *jne = static_cast<BYTE>(done - (jne + 1));
+    *jz = static_cast<BYTE>(done - (jz + 1));
+    *p++ = 0x58;                                            // pop eax
+    *p++ = 0x9d;                                            // popfd
+    *p++ = 0xff, *p++ = 0x25;                               // jmp dword ptr [the slot's original]
+    Put32(p, reinterpret_cast<std::uint32_t>(&g_slots[i].original));
+    FlushInstructionCache(GetCurrentProcess(), start, p - start);
+    return start;
+}
+
+// Our DirectDraw's methods (core/reimpl/own_entry.h): counted as the last slot.
+void OwnEntryCount()
+{
+    const LONG row = g_tripRow;
+    if (row && GetCurrentThreadId() == g_mainThread && !g_slots.empty()) {
+        InterlockedIncrement(const_cast<LONG *>(&g_tripCounts[row * g_slots.size() + g_slots.size() - 1]));
+    }
+}
+
+// The row the entries count into when no side of a comparison runs.
+LONG IdleRow()
+{
+    return g_observe && g_inTick ? 3 : 0;
+}
+
 // --- calls
 
 int CalleeCleans(const Replaced &r)
@@ -399,11 +487,14 @@ void ConventionError(Entry &e, const char *side)
     }
 }
 
+// The original, with the caller's last error code set as it came in; out->lastError is what the original left.
 void Original(Entry &e, const Frame *f, CoreReimplRegs *out)
 {
     const Phase prev = t_phase;
     t_phase = Phase::kOriginal;
+    SetLastError(t_entryError);
     CallWith(e.trampoline, f, e.r->convention.args, out);
+    out->lastError = GetLastError();
     t_phase = prev;
     if (!StackOk(e, *out)) {
         ConventionError(e, "the original");
@@ -417,7 +508,7 @@ struct OursCall {
 };
 
 // Ours under the guard; false after an exception (the function is switched off; logged, the run invalid).
-bool Ours(Entry &e, const Frame *f, CoreReimplRegs *out)
+bool OursSide(Entry &e, const Frame *f, CoreReimplRegs *out)
 {
     const Phase prev = t_phase;
     BranchCounters *prevBranches = t_branches;
@@ -429,7 +520,9 @@ bool Ours(Entry &e, const Frame *f, CoreReimplRegs *out)
         e.feature,
         [](void *p) {
             OursCall &c = *static_cast<OursCall *>(p);
+            SetLastError(t_entryError);
             CallWith(c.e->r->impl.fn, c.f, c.e->r->convention.args, &c.out);
+            c.out.lastError = GetLastError();
         },
         &c);
     t_branches = prevBranches;
@@ -526,11 +619,67 @@ void NoteArgs(Entry &e, const Frame *f)
     e.c.argSeen = true;
 }
 
-void Compare(Entry &e, Frame *f, bool inTick)
+// The tripwire's judgement of one outermost compared call: rows 1 and 2 hold what each side called. An import outside
+// the harmless list (or our DirectDraw) in either side makes the call invalid; a harmless one called a different
+// number of times is a difference (its name and both numbers in *diffImport...). True when the call stays valid.
+bool TripJudge(Entry &e, std::string *diffImport, long *diffOurs, long *diffOriginal)
+{
+    const std::size_t n = g_slots.size();
+    std::string outside;
+    for (std::size_t i = 0; i < n; ++i) {
+        const long ours = g_tripCounts[1 * n + i], original = g_tripCounts[2 * n + i];
+        if (!ours && !original) {
+            continue;
+        }
+        if (!g_slots[i].harmless) {
+            if (outside.empty()) {
+                outside = g_slots[i].name + " in " + (ours ? (original ? "both sides" : "ours") : "the original") +
+                          " (" + std::to_string(ours) + "/" + std::to_string(original) + " calls)";
+            }
+            continue;
+        }
+        if (ours != original && diffImport->empty()) {
+            *diffImport = g_slots[i].name;
+            *diffOurs = ours;
+            *diffOriginal = original;
+        }
+    }
+    if (outside.empty()) {
+        return true;
+    }
+    ++e.trip.outsideCalls;
+    if (e.trip.first.empty()) {
+        e.trip.first = outside;
+    }
+    core_log("reimpl: %s: OUTSIDE EFFECT: %s during its comparison (call %ld); it runs the original from now on; the "
+             "run is invalid", e.r->name, outside.c_str(), e.c.compared + e.c.exceptions);
+    SetInvalid("outside effect: " + outside + " in a compared call of " + e.r->name);
+    core::diag::trace::Stop("reimpl: a compared call reached outside the game");
+    core::diag::Disable(e.feature, "a compared call reached outside the game (the tripwire)");
+    Notify(e, core::ui::notice::kShadowOutsideFormat);
+    return false;
+}
+
+void TripRow(LONG row)
+{
+    InterlockedExchange(&g_tripRow, row);
+}
+
+// One comparison: ours, put back, the original last. Returns the last error code the original left.
+DWORD Compare(Entry &e, Frame *f, bool inTick)
 {
     const long call = e.c.compared + e.c.exceptions;
     const bool stateful = e.r->impl.kind == Kind::kStateful;
     const bool audit = g_audit > 0 && g_audit1 && call % g_audit == 0;
+    // Only the outermost comparison counts the tripwire's rows (a pure function compared inside another one's side
+    // belongs to that side).
+    const bool trip = g_tripInstalled && t_phase == Phase::kNone;
+    if (trip) {
+        const std::size_t n = g_slots.size();
+        for (std::size_t i = 0; i < 2 * n; ++i) {
+            g_tripCounts[n + i] = 0;
+        }
+    }
     if (stateful) {
         SaveSpans(e, e.backup);
     }
@@ -539,7 +688,13 @@ void Compare(Entry &e, Frame *f, bool inTick)
         std::memcpy(g_audit1, data, g_dataSize);
     }
     CoreReimplRegs ro{}, rg{};
-    const bool ok = Ours(e, f, &ro);
+    if (trip) {
+        TripRow(1);
+    }
+    const bool ok = OursSide(e, f, &ro);
+    if (trip) {
+        TripRow(IdleRow());
+    }
     if (ok && stateful) {
         SaveSpans(e, e.ours);
     }
@@ -552,14 +707,25 @@ void Compare(Entry &e, Frame *f, bool inTick)
     if (audit) {
         std::memcpy(g_audit2, data, g_dataSize);
     }
+    if (trip) {
+        TripRow(2);
+    }
     Original(e, f, &rg);
+    if (trip) {
+        TripRow(IdleRow());
+    }
     if (audit) {
         AuditCompare(e, g_audit2, false, call);
         ++e.c.audits;
     }
     f->eax = rg.eax, f->edx = rg.edx, f->ecx = rg.ecx, f->flags = rg.flags;
     if (!ok) {
-        return;
+        return rg.lastError;
+    }
+    std::string diffImport;
+    long diffOurs = 0, diffOriginal = 0;
+    if (trip && !TripJudge(e, &diffImport, &diffOurs, &diffOriginal)) {
+        return rg.lastError; // not compared: the call is invalid
     }
     ++e.c.compared;
     e.c.edxDifferences += ro.edx != rg.edx;
@@ -598,8 +764,11 @@ void Compare(Entry &e, Frame *f, bool inTick)
             }
         }
     }
-    if (!eaxDiffers && bytes == 0) {
-        return;
+    if (!diffImport.empty()) {
+        ++e.trip.countDifferences;
+    }
+    if (!eaxDiffers && bytes == 0 && diffImport.empty()) {
+        return rg.lastError;
     }
     ++e.c.differences;
     Lock l;
@@ -616,10 +785,16 @@ void Compare(Entry &e, Frame *f, bool inTick)
         d.eaxDiffers = eaxDiffers;
         d.bytes = bytes;
         d.segments = std::move(segs);
+        d.import = diffImport;
+        d.importOurs = diffOurs;
+        d.importOriginal = diffOriginal;
         core_log("reimpl: DIFFERENCE %s call %ld (game tick %ld, %s the tick, from 0x%lx): eax ours 0x%08lx, original "
-                 "0x%08lx (compared 0x%08lx); %ld byte(s) of its memory differ", e.r->name, call, d.tick,
+                 "0x%08lx (compared 0x%08lx); %ld byte(s) of its memory differ%s%s", e.r->name, call, d.tick,
                  inTick ? "inside" : "outside", d.from, static_cast<unsigned long>(ro.eax),
-                 static_cast<unsigned long>(rg.eax), static_cast<unsigned long>(e.r->compare.mask), bytes);
+                 static_cast<unsigned long>(rg.eax), static_cast<unsigned long>(e.r->compare.mask), bytes,
+                 diffImport.empty() ? "" : "; calls of ",
+                 diffImport.empty() ? "" : (diffImport + " ours " + std::to_string(diffOurs) + ", original " +
+                                            std::to_string(diffOriginal)).c_str());
         e.diffs.push_back(std::move(d));
     }
     else if (e.c.differences % 1000 == 0) {
@@ -629,80 +804,91 @@ void Compare(Entry &e, Frame *f, bool inTick)
         e.notified = true;
         Notify(e, core::ui::notice::kShadowDifferenceFormat);
     }
+    return rg.lastError;
 }
 
-void RunOurs(Entry &e, Frame *f)
+DWORD RunOurs(Entry &e, Frame *f)
 {
     const bool stateful = e.r->impl.kind == Kind::kStateful;
     if (stateful) {
         SaveSpans(e, e.backup);
     }
     CoreReimplRegs r{};
-    if (!Ours(e, f, &r)) {
+    if (!OursSide(e, f, &r)) {
         if (stateful) {
             PutSpans(e, e.backup);
         }
         Original(e, f, &r);
     }
     f->eax = r.eax, f->edx = r.edx, f->ecx = r.ecx, f->flags = r.flags;
+    return r.lastError;
 }
 
 // Inside another comparison (or the same function re-entered), on the outer call's own side: the outer call keeps
 // the backup of the memory and puts it back, so nothing is saved or put back here (saving here would overwrite the
 // outer call's backup when the same function is re-entered).
-void RunNested(Entry &e, Frame *f)
+DWORD RunNested(Entry &e, Frame *f)
 {
     CoreReimplRegs r{};
-    if (!Ours(e, f, &r)) {
+    if (!OursSide(e, f, &r)) {
         Original(e, f, &r);
     }
     f->eax = r.eax, f->edx = r.edx, f->ecx = r.ecx, f->flags = r.flags;
+    return r.lastError;
 }
 
-void RunOriginal(Entry &e, Frame *f)
+DWORD RunOriginal(Entry &e, Frame *f)
 {
     CoreReimplRegs r{};
     Original(e, f, &r);
     f->eax = r.eax, f->edx = r.edx, f->ecx = r.ecx, f->flags = r.flags;
+    return r.lastError;
 }
 
 extern "C" void __cdecl ReimplDispatch(Entry *ep, Frame *f)
 {
     Entry &e = *ep;
+    // The caller's last error code, before anything of ours runs: each side starts from it, and the game gets back
+    // what the side that counts (the original's, or ours in "ours" mode) left.
+    const DWORD entryError = GetLastError();
     LARGE_INTEGER t0, t1;
     QueryPerformanceCounter(&t0);
+    const DWORD prevEntryError = t_entryError;
+    t_entryError = entryError;
     const bool main = GetCurrentThreadId() == g_mainThread;
     const bool inTick = main && g_inTick != 0;
     ++e.c.calls[inTick ? 1 : 0];
-    const DWORD saved = GetLastError();
+    DWORD lastError;
     if (!main) {
         ++e.c.otherThread;
-        RunOriginal(e, f);
+        lastError = RunOriginal(e, f);
     }
     else if (!core::diag::Enabled(e.feature)) {
-        RunOriginal(e, f);
+        lastError = RunOriginal(e, f);
     }
-    else if (e.r->impl.kind == Kind::kStateful && t_phase != Phase::kNone) {
+    else if ((e.r->impl.kind == Kind::kStateful || e.mode == Mode::kOurs) && t_phase != Phase::kNone) {
         ++e.c.nested; // follows the outer comparison's side
+        NoteArgs(e, f); // a pure one's arguments as seen (the scanned range is checked against them)
         if (t_phase == Phase::kOurs) {
-            RunNested(e, f);
+            lastError = RunNested(e, f);
         }
         else {
-            RunOriginal(e, f);
+            lastError = RunOriginal(e, f);
         }
     }
     else {
         NoteArgs(e, f);
         if (e.mode == Mode::kCompare) {
-            Compare(e, f, inTick);
+            lastError = Compare(e, f, inTick);
         }
         else {
-            RunOurs(e, f);
+            lastError = RunOurs(e, f);
         }
     }
-    SetLastError(saved);
+    t_entryError = prevEntryError;
     QueryPerformanceCounter(&t1);
     e.qpc += t1.QuadPart - t0.QuadPart;
+    SetLastError(lastError);
 }
 
 // --- the environment
@@ -748,11 +934,12 @@ bool ValidName(const char *n)
 
 // The modes asked for: modes[i] for game.list[i]. False with why when anything is not understood.
 bool ParseModes(const std::string &text, const Replaced *const *list, int count, std::vector<Mode> *modes,
-                long *audit, std::string *why)
+                long *audit, bool *observe, std::string *why)
 {
     modes->assign(count, Mode::kOriginal);
     std::vector<bool> named(count, false);
     *audit = 0;
+    *observe = false;
     bool auditSeen = false, anyCompare = false;
     for (const std::string &item : Split(text, ';')) {
         const std::size_t colon = item.find(':');
@@ -770,6 +957,14 @@ bool ParseModes(const std::string &text, const Replaced *const *list, int count,
             }
             auditSeen = true;
             *audit = n;
+            continue;
+        }
+        if (word == "observe") {
+            if (*observe || value != "imports") {
+                *why = "observe:" + value + " is not observe:imports (or observe is given twice)";
+                return false;
+            }
+            *observe = true;
             continue;
         }
         Mode m;
@@ -827,6 +1022,133 @@ bool ParseModes(const std::string &text, const Replaced *const *list, int count,
     return true;
 }
 
+// The bytes a registration declares, as sorted and merged [low, high) intervals of the game's addresses.
+std::vector<std::pair<unsigned long long, unsigned long long>> Intervals(const Replaced &r)
+{
+    std::vector<std::pair<unsigned long long, unsigned long long>> v;
+    for (int k = 0; k < r.impl.writeCount; ++k) {
+        const Region &g = r.impl.writes[k];
+        for (DWORD n = 0; n < g.count; ++n) {
+            const unsigned long long lo = static_cast<unsigned long long>(g.address) + n * static_cast<unsigned long long>(g.stride);
+            v.push_back({lo, lo + g.size});
+        }
+    }
+    std::sort(v.begin(), v.end());
+    std::vector<std::pair<unsigned long long, unsigned long long>> out;
+    for (const auto &x : v) {
+        if (!out.empty() && x.first <= out.back().second) {
+            out.back().second = std::max(out.back().second, x.second);
+        }
+        else {
+            out.push_back(x);
+        }
+    }
+    return out;
+}
+
+// Whether every byte inner declares is declared by outer too; *missing: the first one that is not.
+bool Covers(const Replaced &outer, const Replaced &inner, unsigned long long *missing)
+{
+    const auto o = Intervals(outer), in = Intervals(inner);
+    std::size_t k = 0;
+    for (const auto &x : in) {
+        unsigned long long at = x.first;
+        while (at < x.second) {
+            while (k < o.size() && o[k].second <= at) {
+                ++k;
+            }
+            if (k == o.size() || o[k].first > at) {
+                *missing = at;
+                return false;
+            }
+            at = o[k].second;
+        }
+    }
+    return true;
+}
+
+// A registration's callees (Calls): every one usable, and what it implies of the caller.
+bool CheckCalls(const Replaced &r, const Replaced *const *list, int count, std::string *why)
+{
+    char buf[240];
+    if (r.calls.count < 0 || r.calls.count > 64 || (r.calls.count > 0 && !r.calls.list)) {
+        *why = std::string("\"") + r.name + "\": its list of callees cannot be read";
+        return false;
+    }
+    for (int k = 0; k < r.calls.count; ++k) {
+        const Callee &c = r.calls.list[k];
+        if (c.kind == CalleeKind::kTwice) {
+            const core::site::Site *s = c.site;
+            if (!s || !s->name) {
+                *why = std::string("\"") + r.name + "\": callee " + std::to_string(k) + " has no site";
+                return false;
+            }
+            if (r.impl.kind == Kind::kPure) {
+                *why = std::string("\"") + r.name + "\" is pure but calls " + s->name + " twice (an original that "
+                       "writes memory): a pure function may only call pure replaced functions";
+                return false;
+            }
+            for (int j = 0; j < count; ++j) {
+                if (list[j]->address == s->address) {
+                    *why = std::string("\"") + r.name + "\": " + s->name + " is the replaced function \"" +
+                           list[j]->name + "\" of this build (Ours, not Twice)";
+                    return false;
+                }
+            }
+            if (s->address == r.address) {
+                *why = std::string("\"") + r.name + "\" names itself as a callee";
+                return false;
+            }
+            if (!Committed(GamePtr(s->address), 8, false) || std::memcmp(GamePtr(s->address), s->expect, 8) != 0) {
+                std::snprintf(buf, sizeof(buf), "\"%s\": its callee %s at 0x%lx: the first bytes are not the known "
+                              "ones (or hooked)", r.name, s->name, static_cast<unsigned long>(s->address));
+                *why = buf;
+                return false;
+            }
+            if (core_hook_is_installed(GamePtr(s->address))) {
+                std::snprintf(buf, sizeof(buf), "\"%s\": its callee %s at 0x%lx is hooked: our detour would run in "
+                              "both sides, outside what is compared", r.name, s->name,
+                              static_cast<unsigned long>(s->address));
+                *why = buf;
+                return false;
+            }
+            continue;
+        }
+        if (c.kind != CalleeKind::kOurs || !c.replaced) {
+            *why = std::string("\"") + r.name + "\": callee " + std::to_string(k) + " is neither Twice nor Ours";
+            return false;
+        }
+        const Replaced &in = *c.replaced;
+        bool listed = false;
+        for (int j = 0; j < count; ++j) {
+            listed |= list[j] == &in;
+        }
+        if (!listed) {
+            *why = std::string("\"") + r.name + "\": its callee \"" + (in.name ? in.name : "") + "\" is not a "
+                   "replaced function of this build";
+            return false;
+        }
+        if (&in == &r) {
+            *why = std::string("\"") + r.name + "\" names itself as a callee";
+            return false;
+        }
+        if (in.impl.kind == Kind::kStateful) {
+            if (r.impl.kind == Kind::kPure) {
+                *why = std::string("\"") + r.name + "\" is pure but calls \"" + in.name + "\", which writes memory";
+                return false;
+            }
+            unsigned long long missing = 0;
+            if (!Covers(r, in, &missing)) {
+                std::snprintf(buf, sizeof(buf), "\"%s\": the memory of its callee \"%s\" is not all inside its own "
+                              "(0x%llx is not)", r.name, in.name, missing);
+                *why = buf;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // The registrations themselves (every one of the build, whatever is switched on).
 bool CheckList(const Replaced *const *list, int count, std::string *why)
 {
@@ -877,6 +1199,9 @@ bool CheckList(const Replaced *const *list, int count, std::string *why)
             std::snprintf(buf, sizeof(buf), "\"%s\" at 0x%lx is hooked already", r.name,
                           static_cast<unsigned long>(r.address));
             *why = buf;
+            return false;
+        }
+        if (!CheckCalls(r, list, count, why)) {
             return false;
         }
     }
@@ -1013,8 +1338,171 @@ bool Env(const wchar_t *name, std::wstring *out)
     return true;
 }
 
+bool WriteSlot(void **slot, void *value)
+{
+    DWORD old = 0;
+    if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old)) {
+        return false;
+    }
+    *slot = value;
+    DWORD unused = 0;
+    VirtualProtect(slot, sizeof(void *), old, &unused);
+    return true;
+}
+
+// Puts every import slot back as it was.
+void RemoveTripwire()
+{
+    core::reimpl::g_ownEntry = nullptr;
+    TripRow(0);
+    for (Slot &s : g_slots) {
+        if (s.slot && s.thunk && *s.slot == s.thunk && !WriteSlot(s.slot, s.original)) {
+            core_log("reimpl: the import slot of %s could not be put back", s.name.c_str());
+        }
+    }
+    g_slots.clear();
+    g_tripCounts.reset();
+    g_tripInstalled = false;
+}
+
+bool HarmlessName(const std::string &name)
+{
+    const std::size_t bang = name.find('!');
+    if (bang == std::string::npos) {
+        return false;
+    }
+    std::string dll = name.substr(0, bang);
+    for (char &ch : dll) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    const std::string fn = name.substr(bang + 1);
+    for (std::size_t i = 0; i < sizeof(kHarmless) / sizeof(kHarmless[0]); ++i) {
+        if (fn == kHarmless[i] && dll == kHarmlessDll[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The exe's import table in this process: every slot with its "DLL!name". False with why when it cannot be read.
+bool ExeImports(std::vector<Slot> *out, std::string *why)
+{
+    auto *base = reinterpret_cast<BYTE *>(GetModuleHandleW(nullptr));
+    auto *dos = reinterpret_cast<IMAGE_DOS_HEADER *>(base);
+    if (!base || dos->e_magic != IMAGE_DOS_SIGNATURE) {
+        *why = "the exe's headers cannot be read";
+        return false;
+    }
+    auto *nt = reinterpret_cast<IMAGE_NT_HEADERS32 *>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) {
+        *why = "the exe's headers cannot be read";
+        return false;
+    }
+    const IMAGE_DATA_DIRECTORY &dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress || !dir.Size) {
+        *why = "the exe has no import table";
+        return false;
+    }
+    for (auto *d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR *>(base + dir.VirtualAddress); d->Name; ++d) {
+        const char *dll = reinterpret_cast<const char *>(base + d->Name);
+        if (!d->FirstThunk) {
+            *why = std::string("the imports of ") + dll + " have no address table";
+            return false;
+        }
+        auto *addrs = reinterpret_cast<IMAGE_THUNK_DATA32 *>(base + d->FirstThunk);
+        auto *names = d->OriginalFirstThunk ? reinterpret_cast<IMAGE_THUNK_DATA32 *>(base + d->OriginalFirstThunk)
+                                            : nullptr;
+        for (int k = 0; addrs[k].u1.Function; ++k) {
+            Slot s;
+            s.slot = reinterpret_cast<void **>(&addrs[k].u1.Function);
+            std::string fn;
+            if (!names) {
+                fn = "slot " + std::to_string(k);
+            }
+            else if (IMAGE_SNAP_BY_ORDINAL32(names[k].u1.Ordinal)) {
+                fn = "#" + std::to_string(IMAGE_ORDINAL32(names[k].u1.Ordinal));
+            }
+            else {
+                fn = reinterpret_cast<const char *>(
+                    reinterpret_cast<IMAGE_IMPORT_BY_NAME *>(base + names[k].u1.AddressOfData)->Name);
+            }
+            s.name = std::string(dll) + "!" + fn;
+            out->push_back(s);
+        }
+    }
+    return true;
+}
+
+// Every slot of the import table through an entry of ours (ImportThunk), plus the row for our DirectDraw. All or
+// nothing: "" or why it was refused (then nothing is changed).
+std::string InstallTripwire()
+{
+    std::vector<Slot> slots;
+    std::string why;
+    if (g_testSlots) {
+        for (int i = 0; i < g_testSlotCount; ++i) {
+            Slot s;
+            s.slot = &g_testSlots[i];
+            s.name = g_testNames[i];
+            slots.push_back(s);
+        }
+    }
+    else if (g_testing) {
+        // an offline test without a table of its own: only our DirectDraw's row
+    }
+    else if (!ExeImports(&slots, &why)) {
+        return "the tripwire: " + why;
+    }
+    for (Slot &s : slots) {
+        s.original = *s.slot;
+        MEMORY_BASIC_INFORMATION mbi{};
+        const DWORD exec = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (!s.original || !VirtualQuery(s.original, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+            !(mbi.Protect & exec) || (mbi.Protect & PAGE_GUARD)) {
+            return "the tripwire: the import slot of " + s.name + " does not lead to code";
+        }
+        if (g_code && static_cast<BYTE *>(s.original) >= g_code && static_cast<BYTE *>(s.original) < g_code + g_codeSize) {
+            return "the tripwire: the import slot of " + s.name + " leads to an entry of ours already";
+        }
+        s.harmless = HarmlessName(s.name);
+    }
+    Slot own;
+    own.name = kOwnDirectDraw;
+    slots.push_back(own);
+    const std::size_t n = slots.size();
+    g_tripCounts.reset(new volatile LONG[kTripRows * n]());
+    g_slots = std::move(slots);
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        g_slots[i].thunk = ImportThunk(static_cast<int>(i), static_cast<int>(n));
+        if (!g_slots[i].thunk) {
+            g_slots.clear();
+            g_tripCounts.reset();
+            return "the tripwire: no memory for the entries";
+        }
+    }
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        if (!WriteSlot(g_slots[i].slot, g_slots[i].thunk)) {
+            const std::string name = g_slots[i].name;
+            RemoveTripwire();
+            return "the tripwire: the import slot of " + name + " cannot be written";
+        }
+    }
+    g_tripInstalled = true;
+    core::reimpl::g_ownEntry = &OwnEntryCount;
+    int harmless = 0;
+    for (const Slot &s : g_slots) {
+        harmless += s.harmless;
+    }
+    core_log("reimpl: tripwire: %d import slot(s) of the exe (%d harmless) and our DirectDraw, counted during each "
+             "side of a comparison%s", static_cast<int>(n - 1), harmless,
+             g_observe ? " and inside the tick (observe:imports)" : "");
+    TripRow(IdleRow());
+    return std::string();
+}
+
 void RemoveAll()
 {
+    RemoveTripwire();
     for (auto &e : g_entries) {
         core_hook_remove(GamePtr(e->address));
     }
@@ -1055,7 +1543,7 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
     std::string why;
     std::vector<Mode> modes(count, Mode::kOriginal);
     std::vector<CountLine> lines;
-    if (reimpl && !ParseModes(*reimpl, list, count, &modes, &g_audit, &why)) {
+    if (reimpl && !ParseModes(*reimpl, list, count, &modes, &g_audit, &g_observe, &why)) {
         why = "IMPRESSIONS_REIMPL: " + why;
     }
     else if ((reimpl || countPath) && !CheckList(list, count, &why)) {
@@ -1139,6 +1627,13 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
             g_counted.pop_back();
         }
     }
+    bool anyCompare = false;
+    for (int i = 0; i < count; ++i) {
+        anyCompare |= modes[i] == Mode::kCompare;
+    }
+    if (why.empty() && (anyCompare || g_observe)) {
+        why = InstallTripwire();
+    }
     if (!why.empty()) {
         RemoveAll();
         FreeAudit();
@@ -1149,7 +1644,25 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
     }
     // The switches on, for the trace's header and the report.
     std::vector<std::string> on;
+    if (g_observe) {
+        on.push_back("imports=observe");
+    }
     for (auto &e : g_entries) {
+        for (int k = 0; k < e->r->calls.count; ++k) {
+            const Callee &c = e->r->calls.list[k];
+            if (c.kind != CalleeKind::kOurs) {
+                continue;
+            }
+            bool inOn = false;
+            for (auto &x : g_entries) {
+                inOn |= x->r == c.replaced;
+            }
+            if (!inOn) {
+                e->innerOff.push_back(c.replaced->name);
+                core_log("reimpl: %s calls %s, which is not switched on: both sides run its original (\"all ours\" "
+                         "is not compared through this call)", e->r->name, c.replaced->name);
+            }
+        }
         on.push_back(std::string(e->r->name) + "=" + ModeName(e->mode));
         core_log("reimpl: %s at 0x%lx: %s (%s, %d argument(s), eax compared 0x%08lx, %d branch mark(s), %d span(s) "
                  "of memory)", e->r->name, static_cast<unsigned long>(e->r->address), ModeName(e->mode),
@@ -1169,7 +1682,7 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
     core::diag::trace::SetDoneHook(&TraceDone);
     core_log("reimpl: %d function(s) replaced (%s), %d count-only address(es), audit %ld", static_cast<int>(g_entries.size()),
              g_switches.empty() ? "none" : g_switches.c_str(), static_cast<int>(g_counted.size()), g_audit);
-    return !g_entries.empty() || !g_counted.empty();
+    return !g_entries.empty() || !g_counted.empty() || g_tripInstalled;
 }
 
 // --- the report
@@ -1269,6 +1782,8 @@ std::string BuildReport(bool final)
     h += ",\"count_env\":" + (g_envCountSet ? Json(g_envCount) : std::string("null"));
     h += ",\"reimpl\":" + Json(g_switches) + ",\"reimpl_count\":" + Json(g_countSha);
     h += ",\"reimpl_audit\":" + Num(g_audit);
+    h += std::string(",\"tripwire\":") + (g_tripInstalled ? "true" : "false") + ",\"observe\":" +
+         (g_observe ? "true" : "false") + ",\"import_slots\":" + Num(g_slots.empty() ? 0 : g_slots.size() - 1);
     h += ",\"state\":" + Json(g_invalid.empty() ? "ok" : "INVALID") + ",\"why\":" + Json(g_invalid);
     h += std::string(",\"final\":") + (final ? "true" : "false") + ",\"verdict\":" + Json(VerdictNow());
     h += ",\"entries\":[";
@@ -1295,6 +1810,20 @@ std::string BuildReport(bool final)
              ",\"outside_original\":" + Num(c.outsideOriginal) + ",\"exceptions\":" + Num(c.exceptions) +
              ",\"convention_errors\":" + Num(c.conventionErrors) + ",\"seconds\":" +
              std::to_string(freq.QuadPart ? static_cast<double>(e.qpc) / freq.QuadPart : 0.0);
+        b += ",\"callees\":[";
+        for (int k = 0; k < e.r->calls.count; ++k) {
+            const Callee &cl = e.r->calls.list[k];
+            const bool twice = cl.kind == CalleeKind::kTwice;
+            b += (k ? "," : "") + std::string("{\"kind\":") + Json(twice ? "twice" : "ours") + ",\"name\":" +
+                 Json(twice ? cl.site->name : cl.replaced->name) + ",\"address\":" +
+                 Num(twice ? cl.site->address : cl.replaced->address) + "}";
+        }
+        b += "],\"inner_off\":[";
+        for (std::size_t k = 0; k < e.innerOff.size(); ++k) {
+            b += (k ? "," : "") + Json(e.innerOff[k]);
+        }
+        b += "],\"outside_calls\":" + Num(e.trip.outsideCalls) + ",\"outside_first\":" + Json(e.trip.first) +
+             ",\"import_count_differences\":" + Num(e.trip.countDifferences);
         b += ",\"branches\":[";
         for (std::size_t k = 0; k < c.branches.size(); ++k) {
             b += (k ? "," : "") + Num(c.branches[k]);
@@ -1328,7 +1857,8 @@ std::string BuildReport(bool final)
                      ",\"ours\":" + Json(Hex(g.ours, g.shown)) + ",\"orig\":" + Json(Hex(g.original, g.shown)) +
                      "}";
             }
-            b += "]}";
+            b += "],\"import\":" + Json(d.import) + ",\"import_calls\":[" + Num(d.importOurs) + "," +
+                 Num(d.importOriginal) + "]}";
         }
         b += "],\"outside\":[";
         for (std::size_t k = 0; k < e.outside.size(); ++k) {
@@ -1344,6 +1874,17 @@ std::string BuildReport(bool final)
         b += (i ? "," : "") + std::string("{\"address\":") + Num(c.address) + ",\"name\":" + Json(c.name) +
              ",\"calls\":[" + Num(c.counts[0]) + "," + Num(c.counts[1]) + "],\"calls_at_trace_end\":" +
              (c.atEndSet ? "[" + Num(c.atEnd[0]) + "," + Num(c.atEnd[1]) + "]" : std::string("null")) + "}";
+    }
+    b += "],\"observed\":[";
+    if (g_observe && g_tripCounts) {
+        bool firstOne = true;
+        const std::size_t n = g_slots.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const long v = g_tripCounts[3 * n + i];
+            b += (firstOne ? "" : ",") + std::string("{\"import\":") + Json(g_slots[i].name) + ",\"in_tick\":" +
+                 Num(v) + ",\"harmless\":" + (g_slots[i].harmless ? "true" : "false") + "}";
+            firstOne = false;
+        }
     }
     b += "],\"scans\":[";
     std::vector<const Scan *> scans;
@@ -1682,6 +2223,9 @@ bool Attach(const core::reimpl::Game &game)
 void SetInTick(bool on)
 {
     g_inTick = on ? 1 : 0;
+    if (g_tripInstalled && t_phase == Phase::kNone && GetCurrentThreadId() == g_mainThread) {
+        TripRow(IdleRow());
+    }
 }
 
 void GameEnded()
@@ -1752,6 +2296,38 @@ bool CountsFor(const char *name, Counts *out)
     return false;
 }
 
+bool TripwireFor(const char *name, TripwireCounts *out)
+{
+    for (auto &e : g_entries) {
+        if (std::strcmp(e->r->name, name) == 0) {
+            *out = e->trip;
+            return true;
+        }
+    }
+    return false;
+}
+
+long ObservedCalls(const char *import)
+{
+    if (!g_observe || !g_tripCounts) {
+        return -1;
+    }
+    const std::size_t n = g_slots.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        if (g_slots[i].name == import) {
+            return g_tripCounts[3 * n + i];
+        }
+    }
+    return -1;
+}
+
+void ImportTableForTest(void **slots, const char *const *names, int n)
+{
+    g_testSlots = slots;
+    g_testNames = names;
+    g_testSlotCount = slots ? n : 0;
+}
+
 bool CountOnly(DWORD address, long *outside, long *inside, long *outsideAtTraceEnd, long *insideAtTraceEnd)
 {
     for (auto &c : g_counted) {
@@ -1772,6 +2348,7 @@ std::string ReportText(bool final)
 
 bool AttachForTest(const core::reimpl::Game &game, const char *reimpl, const wchar_t *countList, const wchar_t *report)
 {
+    g_testing = true;
     return AttachWith(game, reimpl, countList, report);
 }
 
@@ -1790,7 +2367,9 @@ void ResetForTest()
     g_switches.clear();
     g_countSha.clear();
     g_audit = 0;
+    g_observe = false;
     FreeAudit();
+    g_codeUsed = 0; // every entry of ours is out of use now (the hooks are removed, the slots put back)
     g_attached = false;
     g_traceEnded = false;
     g_finalWritten = false;

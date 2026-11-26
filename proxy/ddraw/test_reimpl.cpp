@@ -24,11 +24,29 @@
 //                 during the scan: invalid
 //   branches      the marks of ours counted in the report; a probe lists the marks a test did not reach
 //   report        the file: header, final mark, verdict
+//   twice         a callee that is still the original runs once in each side: the same gives 0 differences and the
+//                 original alone's memory, with the callee run twice as often; ours calling it once less, once more,
+//                 with another argument or in an order that matters: one difference each; in an order that changes
+//                 nothing: none; its memory not declared: INVALID (range) when audited, not found otherwise; a
+//                 random state it draws, not declared: found; the callee re-entering the outer one: only the
+//                 outermost compared; a callee whose bytes do not match, hooked already, or a registration of the
+//                 build, and a pure function with such a callee: refused
+//   inner         a replaced callee switched on follows each side (a pure one in "ours" mode too, its arguments
+//                 recorded); off: its original in both, the report says so;
+//                 the outer memory not covering it, or not a registration of the build: refused
+//   tripwire      (a fake import table) an import outside the list in ours, only in the original, our DirectDraw:
+//                 INVALID (outside effect) naming it and the side, the function the original from then on, the
+//                 player told once; a harmless one called as often: nothing, more often: one difference; another
+//                 thread's calls and calls outside a comparison: not counted, the registers, flags and stack as
+//                 without the entry; the slots put back; the last error code the original reads and leaves as
+//                 without us; a slot that does not lead to code: refused, nothing changed; "ours" only: none;
+//                 observe:imports counts the game thread's calls inside the tick by import
 #include "core/diag/autorun.h"
 #include "core/diag/guard.h"
 #include "core/diag/trace.h"
 #include "core/hook/hook.h"
 #include "core/log.h"
+#include "core/reimpl/own_entry.h"
 #include "core/reimpl/reimpl.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -998,6 +1016,679 @@ void Report()
     DeleteFileW(path);
 }
 
+// --- non-leaf functions: callees that run twice, replaced callees, the tripwire
+
+// The original callee C: not commutative (the order of two calls changes the result). D: commutative.
+std::uint32_t *const kC = reinterpret_cast<std::uint32_t *>(g_data + 6000);
+BYTE *const kD = g_data + 6100;   // 4 bytes
+BYTE *const kA2 = g_data + 6200;  // the outer function's byte
+std::uint32_t *const kErrSeen = reinterpret_cast<std::uint32_t *>(g_data + 6300);
+int g_cCalls = 0;
+__attribute__((noinline, optnone)) int __cdecl OrigC(int k)
+{
+    *kC = *kC * 3 + static_cast<std::uint32_t>(k);
+    ++g_cCalls;
+    return 0;
+}
+__attribute__((noinline, optnone)) int __cdecl OrigD(int k)
+{
+    kD[k] = static_cast<BYTE>(kD[k] + 1);
+    return 0;
+}
+__attribute__((noinline, optnone)) int __cdecl OrigRandC(int k) // draws a random number, writes C with it
+{
+    *kRng = *kRng * 1103515245u + 12345u;
+    *kC = *kC + (*kRng >> 16) + static_cast<std::uint32_t>(k);
+    return 0;
+}
+using CallC = int(__cdecl *)(int);
+CallC GameC()
+{
+    return reinterpret_cast<CallC>(&OrigC); // the game's address (our implementation calls it as the game does)
+}
+__attribute__((noinline, optnone)) int __cdecl OrigOuter()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    OrigC(1);
+    OrigC(2);
+    return 5;
+}
+int __cdecl OursOuter()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    GameC()(1);
+    GameC()(2);
+    return 5;
+}
+int __cdecl OursOuterLess()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    GameC()(1);
+    return 5;
+}
+int __cdecl OursOuterMore()
+{
+    OursOuter();
+    GameC()(2);
+    return 5;
+}
+int __cdecl OursOuterArg()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    GameC()(1);
+    GameC()(3);
+    return 5;
+}
+int __cdecl OursOuterSwap()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    GameC()(2);
+    GameC()(1);
+    return 5;
+}
+__attribute__((noinline, optnone)) int __cdecl OrigOuterD()
+{
+    OrigD(1);
+    OrigD(2);
+    return 6;
+}
+int __cdecl OursOuterDSwap()
+{
+    reinterpret_cast<CallC>(&OrigD)(2);
+    reinterpret_cast<CallC>(&OrigD)(1);
+    return 6;
+}
+__attribute__((noinline, optnone)) int __cdecl OrigOuterRand()
+{
+    OrigRandC(1);
+    return 8;
+}
+int __cdecl OursOuterRand()
+{
+    reinterpret_cast<CallC>(&OrigRandC)(1);
+    return 8;
+}
+// Re-entry through a callee that runs twice: E calls the outer one again once.
+int g_eDepth = 0;
+__attribute__((noinline, optnone)) int __cdecl OrigOuterE();
+__attribute__((noinline, optnone)) int __cdecl OrigE(int)
+{
+    if (g_eDepth == 0) {
+        g_eDepth = 1;
+        OrigOuterE();
+        g_eDepth = 0;
+    }
+    return 0;
+}
+__attribute__((noinline, optnone)) int __cdecl OrigOuterE()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    OrigE(0);
+    return 4;
+}
+int __cdecl OursOuterE()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    reinterpret_cast<CallC>(&OrigE)(0);
+    return 4;
+}
+// A replaced callee: OuterB writes its byte and calls B (registered: OrigB / OursB above).
+__attribute__((noinline, optnone)) int __cdecl OrigOuterB()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    return OrigB();
+}
+int __cdecl OursOuterB()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    return reinterpret_cast<int(__cdecl *)()>(&OrigB)();
+}
+
+// A pure callee: OuterP keeps the low byte of FakeDirection's result (FakeDirection is registered, in "ours" mode,
+// with an implementation that is wrong).
+__attribute__((noinline, optnone)) int __cdecl OrigOuterP()
+{
+    kA2[1] = static_cast<BYTE>(FakeDirection(1, 2, 3, 4));
+    return 3;
+}
+int __cdecl OursOuterP()
+{
+    kA2[1] = static_cast<BYTE>(reinterpret_cast<int(__cdecl *)(int, int, int, int)>(&FakeDirection)(1, 2, 3, 4));
+    return 3;
+}
+int __cdecl OursPureWrong(int, int, int, int)
+{
+    return 0x99;
+}
+
+// The fake import table: two functions standing in for Windows (one outside the harmless list, one on it) and one
+// that returns what its registers and argument make (to see that the entry leaves them alone).
+int g_fakeTick = 0, g_fakeDebug = 0;
+int __stdcall FakeTick()
+{
+    ++g_fakeTick;
+    return 1;
+}
+int __stdcall FakeDebug()
+{
+    ++g_fakeDebug;
+    return 0;
+}
+// Returns with every register it got (eax, ecx untouched) and the flags it got in edx: an entry in front of it that
+// changed eax or the flags (or the stack) shows in what the caller gets back.
+extern "C" __attribute__((naked, noinline)) void __cdecl FakeRegs()
+{
+    __asm__ volatile(".intel_syntax noprefix\n"
+                     "pushfd\n"
+                     "pop edx\n"
+                     "ret\n"
+                     ".att_syntax prefix\n");
+}
+void *g_iat[3];
+const char *const kIatNames[] = {"KERNEL32.dll!GetTickCount", "KERNEL32.dll!OutputDebugStringA", "TEST.dll!Regs"};
+int CallIat(int i)
+{
+    return reinterpret_cast<int(__stdcall *)()>(g_iat[i])();
+}
+void FakeTable()
+{
+    g_iat[0] = reinterpret_cast<void *>(&FakeTick);
+    g_iat[1] = reinterpret_cast<void *>(&FakeDebug);
+    g_iat[2] = reinterpret_cast<void *>(&FakeRegs);
+    ri::ImportTableForTest(g_iat, kIatNames, 3);
+}
+// T: writes its byte; the variants call the fake imports.
+__attribute__((noinline, optnone)) int __cdecl OrigT()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    return 9;
+}
+__attribute__((noinline, optnone)) int __cdecl OrigTTick()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    CallIat(0);
+    return 9;
+}
+__attribute__((noinline, optnone)) int __cdecl OrigTDebug()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    CallIat(1);
+    return 9;
+}
+int __cdecl OursT() // each of ours counts in g_calledOurs
+{
+    ++g_calledOurs;
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    return 9;
+}
+int __cdecl OursTTick()
+{
+    ++g_calledOurs;
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    CallIat(0);
+    return 9;
+}
+int __cdecl OursTDebug()
+{
+    ++g_calledOurs;
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    CallIat(1);
+    return 9;
+}
+int __cdecl OursTDebugTwice()
+{
+    OursTDebug();
+    CallIat(1);
+    return 9;
+}
+int __cdecl OursTOwnEntry()
+{
+    ++g_calledOurs;
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    core::reimpl::OwnEntry(); // as a method of our DirectDraw
+    return 9;
+}
+DWORD WINAPI ThreadTick(void *)
+{
+    CallIat(0);
+    return 0;
+}
+int __cdecl OursTThread()
+{
+    ++g_calledOurs;
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    HANDLE h = CreateThread(nullptr, 0, &ThreadTick, nullptr, 0, nullptr);
+    WaitForSingleObject(h, 5000);
+    CloseHandle(h);
+    return 9;
+}
+// The last error code: the original reads what the caller left and leaves one of its own.
+__attribute__((noinline, optnone)) int __cdecl OrigErr()
+{
+    *kErrSeen = GetLastError();
+    SetLastError(0x1234);
+    return 1;
+}
+int __cdecl OursErr()
+{
+    *kErrSeen = GetLastError();
+    SetLastError(0x5678); // ours leaves another one: the game must still get the original's
+    return 1;
+}
+
+const ri::Region kOuterWrites[] = {{Addr(kA2), 1}, {Addr(kC), 4}};
+const ri::Region kOuterOnlyA[] = {{Addr(kA2), 1}};
+const ri::Region kOuterDWrites[] = {{Addr(kD), 4}};
+const ri::Region kOuterRandNoState[] = {{Addr(kC), 4}};
+const ri::Region kOuterRand[] = {{Addr(kC), 4}, {Addr(kRng), 4}};
+const ri::Region kOuterBWrites[] = {{Addr(kA2), 1}, {Addr(kB), 1}};
+const ri::Region kErrWrites[] = {{Addr(kErrSeen), 4}};
+
+core::site::Site SiteOf(const char *name, const void *fn)
+{
+    core::site::Site s{name, Addr(fn), {}};
+    Bytes(fn, s.expect);
+    return s;
+}
+
+template <typename F, std::size_t N, std::size_t M>
+ri::Replaced CallingReg(const char *name, F *orig, F *ours, const ri::Region (&w)[N], const ri::Callee (&calls)[M])
+{
+    BYTE b[8];
+    Bytes(reinterpret_cast<const void *>(orig), b);
+    return ri::Replaced(name, Addr(reinterpret_cast<const void *>(orig)), b, ri::Cdecl(0), ri::Stateful(ours, w),
+                        ri::Calls(calls), ri::Branches(0));
+}
+
+ri::TripwireCounts TripOf(const char *name)
+{
+    ri::TripwireCounts t{0, 0, ""};
+    ri::TripwireFor(name, &t);
+    return t;
+}
+
+void Twice()
+{
+    std::printf("callees that run twice\n");
+    const void *outer = reinterpret_cast<const void *>(&OrigOuter);
+    const std::vector<BYTE> alone = OriginalAlone(outer);
+    const core::site::Site siteC = SiteOf("callee_c", reinterpret_cast<const void *>(&OrigC));
+    const ri::Callee calls[] = {ri::Twice(siteC)};
+    {
+        ri::Replaced r = CallingReg("outer", &OrigOuter, &OursOuter, kOuterWrites, calls);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        g_cCalls = 0;
+        CallState(outer);
+        const int aloneCalls = g_cCalls;
+        Reset();
+        const bool on = ri::AttachForTest(MakeGame(list, 1), "compare:outer;audit:1", nullptr, nullptr);
+        g_cCalls = 0;
+        CallState(outer);
+        const ri::Counts c = CountsOf("outer");
+        Check(on && c.compared == 1 && c.differences == 0 && c.outsideOurs == 0 && c.outsideOriginal == 0 &&
+                  Starts(ri::Verdict(), "SHADOW: SAME"),
+              "the same, the callee run twice: 0 differences, nothing outside, SAME");
+        Check(SameAs(alone), "  ... the memory is what the original alone leaves");
+        Check(aloneCalls == 2 && g_cCalls == 4, "  ... the callee ran twice as often as with the original alone");
+        Check(ri::ReportText(false).find("\"callees\":[{\"kind\":\"twice\",\"name\":\"callee_c\"") != std::string::npos,
+              "  ... the report lists the callee and its kind");
+    }
+    struct Bad {
+        int (__cdecl *ours)();
+        const char *what;
+    } bads[] = {{&OursOuterLess, "ours calls the callee once less: one difference, in the callee's memory"},
+                {&OursOuterMore, "ours calls it once more: one difference"},
+                {&OursOuterArg, "ours passes another argument: one difference"},
+                {&OursOuterSwap, "ours calls it in the other order (the order matters): one difference"}};
+    for (const Bad &b : bads) {
+        ri::Replaced r = CallingReg("outer", &OrigOuter, b.ours, kOuterWrites, calls);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:outer", nullptr, nullptr);
+        CallState(outer);
+        char seg[80];
+        std::snprintf(seg, sizeof(seg), "\"address\":%lu,\"region\":1", static_cast<unsigned long>(Addr(kC)));
+        Check(CountsOf("outer").differences == 1 && ri::ReportText(false).find(seg) != std::string::npos &&
+                  SameAs(alone) && Starts(ri::Verdict(), "SHADOW: DIFFERENT"),
+              b.what);
+    }
+    {
+        const core::site::Site siteD = SiteOf("callee_d", reinterpret_cast<const void *>(&OrigD));
+        const ri::Callee callsD[] = {ri::Twice(siteD)};
+        ri::Replaced r = CallingReg("outer_d", &OrigOuterD, &OursOuterDSwap, kOuterDWrites, callsD);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:outer_d", nullptr, nullptr);
+        CallState(reinterpret_cast<const void *>(&OrigOuterD));
+        Check(CountsOf("outer_d").differences == 0 && Starts(ri::Verdict(), "SHADOW: SAME"),
+              "the other order where it changes nothing: 0 differences (the steps are not compared, the result is)");
+    }
+    {
+        ri::Replaced r = CallingReg("outer", &OrigOuter, &OursOuter, kOuterOnlyA, calls);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:outer;audit:1", nullptr, nullptr);
+        CallState(outer);
+        ri::Counts c = CountsOf("outer");
+        Check(c.outsideOurs > 0 && c.outsideOriginal > 0 && Starts(ri::Verdict(), "SHADOW: INVALID (range"),
+              "the callee's memory not declared, audited: INVALID (range), both sides listed");
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:outer", nullptr, nullptr);
+        CallState(outer);
+        c = CountsOf("outer");
+        Check(c.audits == 0 && ri::ReportText(false).find("\"audits\":0") != std::string::npos &&
+                  Starts(ri::Verdict(), "SHADOW: SAME"),
+              "the same, not audited: not found, the report shows 0 audits");
+    }
+    {
+        const core::site::Site siteR = SiteOf("callee_rand", reinterpret_cast<const void *>(&OrigRandC));
+        const ri::Callee callsR[] = {ri::Twice(siteR)};
+        const void *o = reinterpret_cast<const void *>(&OrigOuterRand);
+        const std::vector<BYTE> aloneR = OriginalAlone(o);
+        ri::Replaced r = CallingReg("outer_rand", &OrigOuterRand, &OursOuterRand, kOuterRandNoState, callsR);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:outer_rand;audit:1", nullptr, nullptr);
+        CallState(o);
+        const ri::Counts c = CountsOf("outer_rand");
+        Check(c.outsideOurs > 0 && c.outsideOriginal > 0 && !SameAs(aloneR),
+              "the callee draws a random number, its state not declared: found by the audit, the state drawn twice");
+        ri::Replaced r2 = CallingReg("outer_rand", &OrigOuterRand, &OursOuterRand, kOuterRand, callsR);
+        const ri::Replaced *list2[] = {&r2};
+        Reset();
+        ri::AttachForTest(MakeGame(list2, 1), "compare:outer_rand;audit:1", nullptr, nullptr);
+        CallState(o);
+        const ri::Counts c2 = CountsOf("outer_rand");
+        Check(c2.outsideOurs == 0 && c2.outsideOriginal == 0 && c2.differences == 0 && SameAs(aloneR),
+              "  ... declared: nothing outside, 0 differences, the state the original alone's");
+    }
+    {
+        const core::site::Site siteE = SiteOf("callee_e", reinterpret_cast<const void *>(&OrigE));
+        const ri::Callee callsE[] = {ri::Twice(siteE)};
+        const void *o = reinterpret_cast<const void *>(&OrigOuterE);
+        const std::vector<BYTE> aloneE = OriginalAlone(o);
+        ri::Replaced r = CallingReg("outer_e", &OrigOuterE, &OursOuterE, kOuterOnlyA, callsE);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:outer_e", nullptr, nullptr);
+        CallState(o);
+        const ri::Counts c = CountsOf("outer_e");
+        Check(c.compared == 1 && c.nested == 2 && c.differences == 0 && SameAs(aloneE),
+              "the callee calls the outer function again: only the outermost call compared, the state the "
+              "original alone's");
+    }
+    // the install's checks of the callees
+    {
+        BYTE wrong[8];
+        Bytes(reinterpret_cast<const void *>(&OrigC), wrong);
+        wrong[0] ^= 0xff;
+        core::site::Site bad{"callee_c", Addr(reinterpret_cast<const void *>(&OrigC)), {}};
+        std::memcpy(bad.expect, wrong, 8);
+        const ri::Callee badCalls[] = {ri::Twice(bad)};
+        ri::Replaced r = CallingReg("outer", &OrigOuter, &OursOuter, kOuterWrites, badCalls);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        const bool on = ri::AttachForTest(MakeGame(list, 1), "compare:outer", nullptr, nullptr);
+        Check(!on && !core_hook_is_installed(outer) && ri::InvalidWhy().find("callee_c") != std::string::npos,
+              "a callee whose first bytes are not the known ones: refused, nothing installed");
+    }
+    {
+        void *tramp = nullptr;
+        core_hook_install("test callee", reinterpret_cast<void *>(&OrigD), reinterpret_cast<void *>(&FakeQuiet),
+                          &tramp);
+        const core::site::Site siteD = SiteOf("callee_d", reinterpret_cast<const void *>(&OrigD));
+        const ri::Callee callsD[] = {ri::Twice(siteD)};
+        ri::Replaced r = CallingReg("outer_d", &OrigOuterD, &OursOuterDSwap, kOuterDWrites, callsD);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        const bool on = ri::AttachForTest(MakeGame(list, 1), "compare:outer_d", nullptr, nullptr);
+        Check(!on && ri::InvalidWhy().find("callee_d") != std::string::npos,
+              "a callee hooked already (a detour of ours would run in both sides): refused");
+        core_hook_remove(reinterpret_cast<void *>(&OrigD));
+    }
+    {
+        ri::Replaced rb = StateReg("inner", &OrigB, &OursB, kBRegion);
+        const core::site::Site siteB = SiteOf("callee_b", reinterpret_cast<const void *>(&OrigB));
+        const ri::Callee callsB[] = {ri::Twice(siteB)};
+        ri::Replaced r = CallingReg("outer_b", &OrigOuterB, &OursOuterB, kOuterBWrites, callsB);
+        const ri::Replaced *list[] = {&r, &rb};
+        Reset();
+        const bool on = ri::AttachForTest(MakeGame(list, 2), "compare:outer_b", nullptr, nullptr);
+        Check(!on && ri::InvalidWhy().find("Ours, not Twice") != std::string::npos,
+              "a callee named Twice that is a replaced function of the build: refused");
+        BYTE b[8];
+        Bytes(reinterpret_cast<const void *>(&FakeDirection), b);
+        const ri::Callee callsC[] = {ri::Twice(siteC)};
+        ri::Replaced pure("direction", Addr(reinterpret_cast<const void *>(&FakeDirection)), b, ri::Cdecl(4), ri::Pure(&OursDirection),
+                          ri::Calls(callsC), ri::Branches(0));
+        const ri::Replaced *listP[] = {&pure};
+        Reset();
+        Check(!ri::AttachForTest(MakeGame(listP, 1), "compare:direction", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("is pure but calls") != std::string::npos,
+              "a pure function with a callee that runs twice: refused");
+    }
+}
+
+void Inner()
+{
+    std::printf("replaced callees\n");
+    const void *o = reinterpret_cast<const void *>(&OrigOuterB);
+    const std::vector<BYTE> alone = OriginalAlone(o);
+    ri::Replaced rb = StateReg("inner", &OrigB, &OursB, kBRegion);
+    const ri::Callee calls[] = {ri::Ours(rb)};
+    ri::Replaced r = CallingReg("outer_b", &OrigOuterB, &OursOuterB, kOuterBWrites, calls);
+    const ri::Replaced *list[] = {&r, &rb};
+    Reset();
+    ri::AttachForTest(MakeGame(list, 2), "compare:all", nullptr, nullptr);
+    CallState(o);
+    const ri::Counts c = CountsOf("outer_b"), ci = CountsOf("inner");
+    Check(c.compared == 1 && c.differences == 0 && ci.nested == 2 && ci.compared == 0 && g_bOurs == 1 &&
+              g_bOriginal == 1 && SameAs(alone),
+          "a replaced callee switched on: the outer compared once, the inner follows each side (nested), the state "
+          "the original alone's");
+    Check(ri::ReportText(false).find("\"inner_off\":[]") != std::string::npos, "  ... the report: no inner one off");
+    Reset();
+    ri::AttachForTest(MakeGame(list, 2), "compare:outer_b", nullptr, nullptr);
+    CallState(o);
+    Check(CountsOf("outer_b").compared == 1 && g_bOurs == 0 && g_bOriginal == 2 && SameAs(alone) &&
+              ri::ReportText(false).find("\"inner_off\":[\"inner\"]") != std::string::npos,
+          "the replaced callee not switched on: its original in both sides, the report says it is off");
+    ri::Replaced narrow = CallingReg("outer_b", &OrigOuterB, &OursOuterB, kOuterOnlyA, calls);
+    const ri::Replaced *list2[] = {&narrow, &rb};
+    Reset();
+    Check(!ri::AttachForTest(MakeGame(list2, 2), "compare:all", nullptr, nullptr) &&
+              ri::InvalidWhy().find("not all inside its own") != std::string::npos && !core_hook_is_installed(o),
+          "the outer memory does not cover the replaced callee's: refused, nothing installed");
+    {
+        // a pure replaced callee in "ours" mode inside a comparison follows the outer side too
+        const void *op = reinterpret_cast<const void *>(&OrigOuterP);
+        const std::vector<BYTE> aloneP = OriginalAlone(op);
+        ri::Replaced inner = PureReg("inner_pure", reinterpret_cast<const void *>(&FakeDirection),
+                                     ri::Pure(&OursPureWrong));
+        const ri::Callee callsP[] = {ri::Ours(inner)};
+        const ri::Region kPWrites[] = {{Addr(kA2 + 1), 1}};
+        ri::Replaced outerP = CallingReg("outer_p", &OrigOuterP, &OursOuterP, kPWrites, callsP);
+        const ri::Replaced *listP[] = {&outerP, &inner};
+        Reset();
+        ri::AttachForTest(MakeGame(listP, 2), "compare:outer_p;ours:inner_pure", nullptr, nullptr);
+        CallState(op);
+        const ri::Counts co = CountsOf("outer_p"), cin = CountsOf("inner_pure");
+        Check(co.compared == 1 && co.differences == 1 && cin.nested == 2 && cin.argSeen && cin.argMin[0] == 1 &&
+                  cin.argMax[3] == 4 && SameAs(aloneP),
+              "a pure replaced callee in \"ours\" mode: ours inside ours (a difference), the original inside the "
+              "original (the memory the original alone's); its arguments recorded");
+    }
+    ri::Replaced stray = StateReg("stray", &OrigB, &OursB, kBRegion); // not in the build's list
+    const ri::Callee strayCalls[] = {ri::Ours(stray)};
+    ri::Replaced r3 = CallingReg("outer_b", &OrigOuterB, &OursOuterB, kOuterBWrites, strayCalls);
+    const ri::Replaced *list3[] = {&r3};
+    Reset();
+    Check(!ri::AttachForTest(MakeGame(list3, 1), "compare:all", nullptr, nullptr) &&
+              ri::InvalidWhy().find("not a replaced function of this build") != std::string::npos,
+          "a replaced callee that is not a registration of the build: refused");
+}
+
+void Tripwire()
+{
+    std::printf("tripwire\n");
+    struct Case {
+        int (__cdecl *orig)();
+        int (__cdecl *ours)();
+        const char *what;
+        const char *verdict;
+        const char *why;
+    } cases[] = {
+        {&OrigT, &OursTTick, "ours calls an import outside the list: INVALID (outside effect), the import and the side "
+                             "named",
+         "SHADOW: INVALID (outside effect: KERNEL32.dll!GetTickCount in ours", nullptr},
+        {&OrigTTick, &OursT, "only the original calls it: INVALID too (the classification was wrong)",
+         "SHADOW: INVALID (outside effect: KERNEL32.dll!GetTickCount in the original", nullptr},
+        {&OrigT, &OursTOwnEntry, "ours enters our own DirectDraw: INVALID",
+         "SHADOW: INVALID (outside effect: our DirectDraw in ours", nullptr},
+        {&OrigTDebug, &OursTDebug, "a harmless import, the same number of calls: 0 differences", "SHADOW: SAME",
+         nullptr},
+        {&OrigTDebug, &OursTDebugTwice, "a harmless import, another number of calls: one difference",
+         "SHADOW: DIFFERENT", "\"import\":\"KERNEL32.dll!OutputDebugStringA\",\"import_calls\":[2,1]"},
+        {&OrigT, &OursTThread, "another thread calls an import during the comparison: not counted", "SHADOW: SAME",
+         nullptr},
+    };
+    for (const Case &k : cases) {
+        const void *orig = reinterpret_cast<const void *>(k.orig);
+        BYTE b[8];
+        Bytes(orig, b);
+        ri::Replaced r("t", Addr(orig), b, ri::Cdecl(0), ri::Stateful(k.ours, kOuterOnlyA), ri::Branches(0));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        FakeTable();
+        g_fakeTick = g_fakeDebug = 0;
+        ri::AttachForTest(MakeGame(list, 1), "compare:t", nullptr, nullptr);
+        const bool thunked = g_iat[0] != reinterpret_cast<void *>(&FakeTick);
+        g_notes.clear();
+        CallState(orig);
+        const std::string v = ri::Verdict();
+        bool ok = thunked && Starts(v, k.verdict) && (!k.why || ri::ReportText(false).find(k.why) != std::string::npos);
+        if (Starts(k.verdict, "SHADOW: INVALID")) {
+            const int before = g_calledOurs;
+            CallState(orig); // switched back to the original
+            ok = ok && TripOf("t").outsideCalls == 1 && g_calledOurs == before && g_notes.size() == 1;
+        }
+        Check(ok, k.what);
+        if (!ok) {
+            std::printf("    (verdict: %s; notes %d)\n", v.c_str(), static_cast<int>(g_notes.size()));
+        }
+    }
+    {
+        BYTE b[8];
+        Bytes(reinterpret_cast<const void *>(&OrigT), b);
+        ri::Replaced r("t", Addr(reinterpret_cast<const void *>(&OrigT)), b, ri::Cdecl(0), ri::Stateful(&OursTTick, kOuterOnlyA), ri::Branches(0));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        FakeTable();
+        ri::AttachForTest(MakeGame(list, 1), "compare:t", nullptr, nullptr);
+        const std::string rep = ri::ReportText(false);
+        Check(rep.find("\"tripwire\":true") != std::string::npos && rep.find("\"import_slots\":3") != std::string::npos,
+              "the report: the tripwire installed over the 3 slots");
+        // not during a comparison: nothing counted; the registers, flags and stack as without the entry
+        const CoreReimplRegs direct = CallAsGame(reinterpret_cast<const void *>(&FakeRegs), {7});
+        const CoreReimplRegs through = CallAsGame(g_iat[2], {7});
+        Check(through.eax == direct.eax && through.ecx == direct.ecx && through.edx == direct.edx &&
+                  through.flags == direct.flags && through.espAfter - through.espBefore ==
+                                                       direct.espAfter - direct.espBefore,
+              "an import called outside a comparison: the registers, flags and stack as without the entry");
+        CallIat(0);
+        Check(TripOf("t").outsideCalls == 0 && ri::InvalidWhy().empty(),
+              "  ... and not counted (not in a comparison)");
+        ri::ResetForTest();
+        Check(g_iat[0] == reinterpret_cast<void *>(&FakeTick) && g_iat[2] == reinterpret_cast<void *>(&FakeRegs),
+              "removed: every slot holds what it held");
+    }
+    {
+        // the last error code
+        const void *orig = reinterpret_cast<const void *>(&OrigErr);
+        Reset();
+        SetLastError(0x777);
+        reinterpret_cast<int(__cdecl *)()>(const_cast<void *>(orig))();
+        const DWORD aloneAfter = GetLastError();
+        const std::uint32_t aloneSeen = *kErrSeen;
+        BYTE b[8];
+        Bytes(orig, b);
+        ri::Replaced r("err", Addr(orig), b, ri::Cdecl(0), ri::Stateful(&OursErr, kErrWrites), ri::Branches(0));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        FakeTable();
+        ri::AttachForTest(MakeGame(list, 1), "compare:err", nullptr, nullptr);
+        *kErrSeen = 0;
+        SetLastError(0x777);
+        reinterpret_cast<int(__cdecl *)()>(const_cast<void *>(orig))();
+        const DWORD after = GetLastError();
+        Check(aloneSeen == 0x777 && aloneAfter == 0x1234 && *kErrSeen == aloneSeen && after == aloneAfter &&
+                  CountsOf("err").differences == 0,
+              "the last error code: the original reads the caller's, the caller gets the original's (as without us)");
+    }
+    {
+        // a slot that does not lead to code: everything refused
+        ri::Replaced r = StateReg("state", &OrigState, &OursState, kWRegion);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        FakeTable();
+        g_iat[1] = g_data; // data, not code
+        const bool on = ri::AttachForTest(MakeGame(list, 1), "compare:state", nullptr, nullptr);
+        Check(!on && !core_hook_is_installed(reinterpret_cast<const void *>(&OrigState)) &&
+                  g_iat[0] == reinterpret_cast<void *>(&FakeTick) &&
+                  ri::InvalidWhy().find("does not lead to code") != std::string::npos,
+              "a slot that does not lead to code: refused, nothing installed, no slot changed");
+    }
+    {
+        // ours mode only: no tripwire
+        ri::Replaced r = StateReg("state", &OrigState, &OursState, kWRegion);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        FakeTable();
+        ri::AttachForTest(MakeGame(list, 1), "ours:state", nullptr, nullptr);
+        Check(g_iat[0] == reinterpret_cast<void *>(&FakeTick) &&
+                  ri::ReportText(false).find("\"tripwire\":false") != std::string::npos,
+              "only \"ours\" mode: no tripwire installed");
+    }
+    {
+        // observe:imports
+        Reset();
+        FakeTable();
+        g_fakeTick = 0;
+        const bool on = ri::AttachForTest(MakeGame(nullptr, 0), "observe:imports", nullptr, nullptr);
+        CallIat(0);
+        ri::SetInTick(true);
+        CallIat(0);
+        CallIat(0);
+        CallIat(1);
+        core::reimpl::OwnEntry();
+        HANDLE h = CreateThread(nullptr, 0, &ThreadTick, nullptr, 0, nullptr);
+        WaitForSingleObject(h, 5000);
+        CloseHandle(h);
+        const CoreReimplRegs direct = CallAsGame(reinterpret_cast<const void *>(&FakeRegs), {9});
+        const CoreReimplRegs through = CallAsGame(g_iat[2], {9});
+        ri::SetInTick(false);
+        CallIat(1);
+        Check(on && ri::ObservedCalls("KERNEL32.dll!GetTickCount") == 2 &&
+                  ri::ObservedCalls("KERNEL32.dll!OutputDebugStringA") == 1 && ri::ObservedCalls("TEST.dll!Regs") == 1 &&
+                  ri::ObservedCalls("our DirectDraw") == 1 && g_fakeTick == 4,
+              "observe:imports: only the game thread's calls inside the tick counted, by import (and our DirectDraw)");
+        Check(through.eax == direct.eax && through.flags == direct.flags && through.ecx == direct.ecx &&
+                  through.edx == direct.edx && through.espAfter - through.espBefore == direct.espAfter - direct.espBefore,
+              "  ... counting: the registers, flags and stack as without the entry");
+        Check(ri::Verdict().empty() && ri::ReportText(false).find("\"reimpl\":\"imports=observe\"") != std::string::npos &&
+                  ri::ReportText(false).find("{\"import\":\"KERNEL32.dll!GetTickCount\",\"in_tick\":2") !=
+                      std::string::npos,
+              "  ... no verdict; the switch in the header (the trace's too) and the counts in the report");
+        Reset();
+        Check(!ri::AttachForTest(MakeGame(nullptr, 0), "observe:all", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("observe:imports") != std::string::npos,
+              "observe with another value: refused");
+        Reset();
+        ri::ImportTableForTest(nullptr, nullptr, 0);
+    }
+}
+
 } // namespace
 
 int main()
@@ -1009,7 +1700,14 @@ int main()
                            reinterpret_cast<const void *>(&FakeDivide), reinterpret_cast<const void *>(&FakeQuiet),
                            reinterpret_cast<const void *>(&OrigState), reinterpret_cast<const void *>(&OrigOutside),
                            reinterpret_cast<const void *>(&OrigRandom), reinterpret_cast<const void *>(&OrigA),
-                           reinterpret_cast<const void *>(&OrigB), reinterpret_cast<const void *>(&OrigR)}) {
+                           reinterpret_cast<const void *>(&OrigB), reinterpret_cast<const void *>(&OrigR),
+                           reinterpret_cast<const void *>(&OrigC), reinterpret_cast<const void *>(&OrigD),
+                           reinterpret_cast<const void *>(&OrigRandC), reinterpret_cast<const void *>(&OrigOuter),
+                           reinterpret_cast<const void *>(&OrigOuterD), reinterpret_cast<const void *>(&OrigOuterRand),
+                           reinterpret_cast<const void *>(&OrigE), reinterpret_cast<const void *>(&OrigOuterE),
+                           reinterpret_cast<const void *>(&OrigOuterB), reinterpret_cast<const void *>(&OrigT),
+                           reinterpret_cast<const void *>(&OrigTTick), reinterpret_cast<const void *>(&OrigTDebug),
+                           reinterpret_cast<const void *>(&OrigErr), reinterpret_cast<const void *>(&OrigOuterP)}) {
         Remember(fn);
     }
     std::printf("test_reimpl: replaced functions on fake game functions\n");
@@ -1023,6 +1721,9 @@ int main()
     ScanTests();
     Branches();
     Report();
+    Twice();
+    Inner();
+    Tripwire();
     ri::ResetForTest();
     std::printf("RESULT: %s (%d failure(s))\n", g_failures ? "FAILED" : "PASS", g_failures);
     return g_failures ? 1 : 0;

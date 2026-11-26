@@ -15,6 +15,8 @@
 //   audit:<n>             every n-th compared call also compares the whole .data before and after each side: a byte
 //                         written outside the declared memory makes the run invalid (unattended runs only: it costs
 //                         tens of milliseconds)
+//   observe:imports       counts, inside the simulation tick on the game thread, every call through the exe's import
+//                         table and into our own DirectDraw, by name (no registration needed; it replaces nothing)
 //   "all" names every registration of this build. Anything not understood -- an unknown word or switch, a switch in two
 //   modes, a registration whose first bytes are not the exe's, a hook that cannot be installed -- refuses the whole
 //   variable: nothing is installed, the log says why and the report says INVALID.
@@ -27,13 +29,28 @@
 //
 // Our implementation runs under core/diag's Guarded: a hardware exception in it puts the declared memory back, the
 // original runs for that call and every later one, the run is marked invalid (a tick trace in progress is stopped
-// without its normal end) and the player is told once. The original never runs under a guard of ours: its own
-// exceptions go where they went without us.
+// without its normal end) and the player is told once. The registered original itself never runs under a guard of
+// ours: its own exceptions go where they went without us. The original functions our implementation calls do run
+// under it in ours' side, so a fault in one of them is taken as a fault of ours.
 //
 // Only the game's main thread compares: another thread that reaches a registered function runs the original (counted).
 // A registered function reached while another one is being compared (nested) does not open a comparison of its own:
-// a pure one is compared as usual; one that writes memory follows the outer call's side (ours while ours runs, the
-// original while the original runs), so the outer comparison is "all ours" against "all original" (counted apart).
+// a pure one in compare mode is compared as usual; one that writes memory, or one in "ours" mode, follows the outer
+// call's side (ours while ours runs, the original while the original runs), so the outer comparison is "all ours"
+// against "all original" (counted apart). Our implementation's callees run under our guard in ours' side: a fault
+// in one of them is taken as a fault of ours (the original's side is never guarded).
+//
+// The tripwire: while any function is in compare mode (or with observe:imports), every slot of the exe's import
+// table leads through a short entry of ours that, on the game thread and only during a side of a comparison (or
+// inside the tick when observing), counts the call by slot and goes on to the function the slot held: arguments,
+// registers, flags and the stack are left as they were. Our own DirectDraw's methods count the same way. A compared
+// call whose either side reached any import outside the harmless list below, or our DirectDraw, is invalid ("outside
+// effect"): that function runs the original from then on, the player is told once, a trace in progress is stopped
+// without its end. Calls of a harmless import count too: a different number in the two sides is a difference. The
+// last error code is set to the caller's before each side and left as the original's side left it. A slot that does
+// not lead to committed code, or a table that cannot be read or written, refuses everything.
+// Harmless (they change nothing of the game or the system): GetLastError, OutputDebugStringA, MultiByteToWideChar,
+// WideCharToMultiByte, LCMapStringA, LCMapStringW, GetStringTypeA, GetStringTypeW, PtInRect.
 //
 // Pure functions can also be scanned (core/diag/autorun "reimpl scan"): ours and the original called with every
 // combination of the given integer arguments, the full return register compared. Only __cdecl and __stdcall
@@ -44,6 +61,8 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+
+#include "core/hook/site.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -87,8 +106,8 @@ struct Region {
 
 enum class Kind { kPure, kStateful };
 
-// What our implementation is: pure (reads only its arguments) or stateful (writes the regions given, and calls no
-// other function of the game).
+// What our implementation is: pure (reads only its arguments) or stateful (writes the regions given). Either may call
+// functions of the game, each named in the registration's Calls (below); without Calls it calls none.
 struct Implementation {
     Kind kind;
     const void *fn;
@@ -127,6 +146,41 @@ constexpr BranchMarks Branches(int n)
     return {n};
 }
 
+struct Replaced;
+
+// A function of the game our implementation calls (through its address in the game, so that what is hooked there
+// runs as it would for the game). Two kinds:
+//   Twice(site)    still the original; everything it reaches only writes the game's .data. It runs once in each
+//                  side of a comparison; what it writes must be in the caller's declared memory (the range audit
+//                  checks), and that it touches nothing outside is checked on every compared call (the tripwire).
+//   Ours(another)  a replaced function of this build. It follows the comparison it is called in: a pure one is
+//                  compared on its own and gives back the original's result; one that writes memory runs ours
+//                  inside ours and the original inside the original. Its declared memory must lie inside the
+//                  caller's (refused at install otherwise). When it is not switched on it runs the original in both
+//                  sides (the report says so: the "all ours" pair was not compared).
+enum class CalleeKind { kTwice, kOurs };
+struct Callee {
+    CalleeKind kind;
+    const core::site::Site *site;   // kTwice
+    const Replaced *replaced;       // kOurs
+};
+inline Callee Twice(const core::site::Site &s)
+{
+    return {CalleeKind::kTwice, &s, nullptr};
+}
+inline Callee Ours(const Replaced &r)
+{
+    return {CalleeKind::kOurs, nullptr, &r};
+}
+struct CalleeList {
+    const Callee *list;
+    int count;
+};
+template <std::size_t N> CalleeList Calls(const Callee (&c)[N])
+{
+    return {c, static_cast<int>(N)};
+}
+
 // One replaced function. The first three fields are those of core::site::Site (name, address, first bytes).
 struct Replaced {
     const char *name; // the switch name: lowercase letters, digits and '_'
@@ -135,23 +189,42 @@ struct Replaced {
     Convention convention;
     Implementation impl;
     ReturnCompare compare;
+    CalleeList calls; // none: our implementation calls no function of the game
     BranchMarks branches;
 
     Replaced(const char *name_, DWORD address_, const BYTE (&expect_)[8], Convention convention_,
              Implementation impl_, BranchMarks branches_)
-        : Replaced(name_, address_, expect_, convention_, impl_, ReturnCompare{0xffffffffu}, branches_)
+        : Replaced(name_, address_, expect_, convention_, impl_, ReturnCompare{0xffffffffu}, CalleeList{nullptr, 0},
+                   branches_)
     {
     }
     Replaced(const char *name_, DWORD address_, const BYTE (&expect_)[8], Convention convention_,
              Implementation impl_, ReturnCompare compare_, BranchMarks branches_)
+        : Replaced(name_, address_, expect_, convention_, impl_, compare_, CalleeList{nullptr, 0}, branches_)
+    {
+    }
+    Replaced(const char *name_, DWORD address_, const BYTE (&expect_)[8], Convention convention_,
+             Implementation impl_, CalleeList calls_, BranchMarks branches_)
+        : Replaced(name_, address_, expect_, convention_, impl_, ReturnCompare{0xffffffffu}, calls_, branches_)
+    {
+    }
+    Replaced(const char *name_, DWORD address_, const BYTE (&expect_)[8], Convention convention_,
+             Implementation impl_, ReturnCompare compare_, CalleeList calls_, BranchMarks branches_)
         : name(name_), address(address_), expect{}, convention(convention_), impl(impl_), compare(compare_),
-          branches(branches_)
+          calls(calls_), branches(branches_)
     {
         for (int i = 0; i < 8; ++i) {
             expect[i] = expect_[i];
         }
     }
 };
+
+// Our implementation calls a replaced function of the game through its address, as the game would (so that the
+// comparison's rules for nested calls apply), never our implementation of it directly.
+template <typename F> F Function(const Replaced &r)
+{
+    return reinterpret_cast<F>(r.address + core::site::g_imageShift);
+}
 
 // What the game layer gives. Every field must be given (the constructor takes them all).
 struct Game {
@@ -259,6 +332,19 @@ struct Counts {
 };
 // The counts of a registration by its switch name (false: not attached), or of a count-only address.
 bool CountsFor(const char *name, Counts *out);
+// The calls that reached outside in a compared call of the registration (the tripwire), and the differences in the
+// number of calls of a harmless import, so far.
+struct TripwireCounts {
+    long outsideCalls;     // compared calls made invalid by an import outside the list (or our DirectDraw)
+    long countDifferences; // compared calls where a harmless import was called a different number of times
+    std::string first;     // the first outside call: "<import> in <side>"
+};
+bool TripwireFor(const char *name, TripwireCounts *out);
+// observe:imports: the calls counted so far by import ("DLL!name", or "our DirectDraw"); -1 when not observed.
+long ObservedCalls(const char *import);
+// The import table the tripwire takes in the offline tests instead of the exe's (slots and their "DLL!name"; the
+// slots must stay valid until ResetForTest). nullptr: the exe's own.
+void ImportTableForTest(void **slots, const char *const *names, int n);
 bool CountOnly(DWORD address, long *outside, long *inside, long *outsideAtTraceEnd, long *insideAtTraceEnd);
 // The report as it would be written now (header line, then the body line).
 std::string ReportText(bool final);
