@@ -106,8 +106,9 @@ struct Region {
 
 enum class Kind { kPure, kStateful };
 
-// What our implementation is: pure (reads only its arguments) or stateful (writes the regions given). Either may call
-// functions of the game, each named in the registration's Calls (below); without Calls it calls none.
+// What our implementation is: pure (writes nothing: it reads its arguments and may read the game's memory, so there is
+// nothing to put back between the two sides) or stateful (writes the regions given). Either may call functions of the
+// game, each named in the registration's Calls (below); without Calls it calls none.
 struct Implementation {
     Kind kind;
     const void *fn;

@@ -41,7 +41,7 @@ body:
       label: Your copy of the game
       options:
         - GOG (version 1.0.1.0)
-        - CD / retail, patched to 1.0.1.0
+        - CD / retail
         - Other / not sure
     validations:
       required: true
@@ -53,12 +53,13 @@ body:
       options:
         - Start-up or crash
         - City screen (layout, sidebar, top bar, information windows)
-        - Scrolling or game speed
+        - Scrolling, zoom or game speed
         - Main menu, loading screens or other full-screen pictures
-        - China map or campaign map
-        - Dialogs, including Options → Display options
+        - Empire map or campaign map
+        - Dialogs, the Options window (F6) or the Pause menu
         - Windowed mode (F5 / Alt+Enter)
         - Debug panel (Insert)
+        - Sound or music
         - Screen flicker or black blocks
         - Something else
     validations:
@@ -79,7 +80,7 @@ body:
       description: From starting the game. Mention the save or scenario if it matters.
       placeholder: |
         1. Start the game, load the save "..."
-        2. Open Options → Display options, press the up arrow twice
+        2. Open Options (F6), Video, raise the display scale twice
         3. ...
     validations:
       required: true
