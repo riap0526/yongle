@@ -18,9 +18,8 @@ CHOICES(kInfoWindow,
         {"cursor", "Beside the cursor, never past the edges of the screen.", "Beside the cursor"});
 
 CHOICES(kFullSpeed,
-        {"capped", "Always the same pace, a step above 90%: 90% runs 45 steps a second, 100% runs 62.", "Even"},
-        {"original", "The game's own 100%: as fast as your computer can draw. In a small city that is many times "
-                     "faster than 90%; in a large city on a big screen only a little faster."});
+        {"capped", "100% is one step faster than 90%.", "Steady"},
+        {"original", "As fast as your computer can go, as in the original game."});
 
 CHOICES(kWindow,
         {"fullscreen", "The game covers its monitor, without a border.", "Full screen"},
@@ -38,10 +37,10 @@ CHOICES(kScaling,
         {"sharp_bilinear", "Sharp: only the edge of each pixel is blended."});
 
 CHOICES(kPresent,
-        {"display", "A frame at every refresh of the screen."},
-        {"cap60", "At most 60 frames a second.", "60 per second"},
-        {"original", "The game's own, about 20 frames a second. This window is not available then: the game's own "
-                     "options are used.",
+        {"display", "Every time your monitor refreshes. The smoothest picture."},
+        {"cap60", "At most 60 frames per second.", "60 fps"},
+        {"original", "About 20 frames per second, as in the original game. This window is not available then: the "
+                     "game's own options are used.",
          nullptr, true});
 
 CHOICES(kRenderer,
@@ -86,11 +85,14 @@ const Text kShared[] = {
     {"ui", "minimap_picture_scale", "How large the minimap screenshot saved with its key is (see Hotkeys), in times "
                                     "the minimap in the game. It does not change the minimap beside the city.",
      kMinimapScale, N(kMinimapScale), false, "Minimap screenshot: size"},
-    {"gameplay", "keep_speed", "When a frame takes long (a large city, a high resolution), the game's steps it missed "
-                               "are made up in the next frame, so the game runs at its set speed. Off: the game's own "
-                               "pace, slower when frames are slow.",
+    {"gameplay", "keep_speed", "At a high resolution or in a large city, the original game runs slower than the speed "
+                               "you set: the months take longer. On: the game keeps the speed you set. Off: as in the "
+                               "original. On a fast computer with a small city, you may see no difference.",
      nullptr, 0},
-    {"gameplay", "full_speed", "How fast the game runs at game speed 100%.", kFullSpeed, N(kFullSpeed)},
+    {"gameplay", "full_speed", "How 100% speed behaves. In the original game, 100% is as fast as your computer can go, "
+                               "which on today's computers is often far faster than 90%. Other speeds are not "
+                               "affected.",
+     kFullSpeed, N(kFullSpeed)},
     {"gameplay", "simulate_while_scrolling", "The city goes on while the view scrolls. Off: it stands still while "
                                              "scrolling, as in the original.",
      nullptr, 0},
@@ -115,7 +117,8 @@ const Text kShared[] = {
                            "above 100%, 1024 x 768, the menus, a window. In full screen at 100% all three look the "
                            "same.",
      kScaling, N(kScaling)},
-    {"video", "present", "How often frames reach the screen. The game's own timing is the same with all three.",
+    {"video", "present", "How often the picture on your screen is redrawn. The game itself runs at the same speed "
+                         "with each choice.",
      kPresent, N(kPresent)},
     {"video", "window_lock_cursor", "In a window: the cursor cannot leave the window while you play in it. Switch "
                                       "this off, or press F5, to move or size the window.",

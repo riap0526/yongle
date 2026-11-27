@@ -55,8 +55,9 @@ int MigrateRenderer(const char *old, core::settings::Migration *out, int max)
 const char *const kWindow[] = {"fullscreen", "windowed"};
 const char *const kWindowLabels[] = {"fullscreen (covering the screen)", "windowed (move and size it freely)"};
 const char *const kPresent[] = {"original", "display", "cap60"};
-const char *const kPresentLabels[] = {"original (the game's own ~20 FPS)", "display (every screen refresh)",
-                                      "cap60 (at most 60 per second)"};
+const char *const kPresentLabels[] = {"original (about 20 frames per second, as in the original game)",
+                                      "display (every time your monitor refreshes)",
+                                      "cap60 (at most 60 frames per second)"};
 
 int Index(const char *const *list, int n, const char *v)
 {
@@ -163,8 +164,9 @@ void RegisterCoreItems()
                          Type::Choice, "sharp_bilinear", Effect::Live, true, true, 0, 0, 0, nullptr, kScaling,
                          kScalingLabels, 3});
     g_present = Add(Item{"video", "present", "Frame output",
-                         "How often frames reach the screen. display: every screen refresh; cap60: at most 60 per "
-                         "second. The game's timing is the same with both. (original, the game's own ~20 per second, "
+                         "How often the picture on your screen is redrawn. display: every time your monitor "
+                         "refreshes, the smoothest picture; cap60: at most 60 frames per second. The game itself runs "
+                         "at the same speed with both. (original, about 20 frames per second as in the original game, "
                          "is only for troubleshooting and only in {ini}: this panel and the options "
                          "window are not available with it.)",
                          Type::Choice, "display", Effect::Live, true, true, 0, 0, 0, nullptr, kPresent, kPresentLabels,

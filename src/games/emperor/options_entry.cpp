@@ -2,6 +2,7 @@
 
 #include "core/log.h"
 #include "core/options/game_options.h"
+#include "core/ui/dropdown_hit.h"
 #include "core/ui/game_menu_layout.h"
 #include "games/emperor/city_picture.h"
 #include "games/emperor/game_menu.h"
@@ -27,6 +28,14 @@ const Site kLangString{"lang_get_string", 0x5278b0, {0x8b, 0x44, 0x24, 0x04, 0x8
 // menu_width(group) 0x535c70 (__cdecl; ret): the drop-down's width in 16-pixel tiles, measured once at start-up from
 // the group's own texts (0x535bc0); the drop-down's drawing 0x449840 and its hit test 0x44a690 read it.
 const Site kMenuWidth{"menu_width", 0x535c70, {0x8b, 0x44, 0x24, 0x04, 0x8b, 0x04, 0x85, 0x18}};
+// dropdown_item_at(items, count, x, y) 0x44a690 (__cdecl; ret; its one caller 0x44a547 adds 0x10): the item under the
+// cursor. Fixed in place by core/ui/dropdown_hit: its call of menu_width with the item's text number (push eax; call at
+// 0x44a6c2) and the row's 15 pixels (add edi, 0x0f at 0x44a6e3). The open drop-down's Menu: 0xa59a48 (read by the
+// drawing 0x449861 and the hit test's caller 0x44a530).
+const Site kDropdownItemAt{"dropdown_item_at", 0x44a690, {0x8b, 0x44, 0x24, 0x08, 0x53, 0x55, 0xbd, 0x01}};
+const Site kDropdownWidthCall{"dropdown_item_at_width_call", 0x44a6c2, {0x50, 0xe8, 0xa8, 0xb5, 0x0e, 0x00, 0x8b, 0x0d}};
+const Site kDropdownRowHeight{"dropdown_item_at_row_height", 0x44a6e3, {0x83, 0xc7, 0x0f, 0x3b, 0xf8, 0x7f, 0x13, 0x8b}};
+const Var<DWORD> kDropdownMenu{0xa59a48};
 // main_menu_click 0x4ec2b0, "Visit Website" (button 3): ShowWindow(game, SW_MINIMIZE) at 0x4ec336 and
 // ShellExecuteA(game, "open", lang(9, 10), ...) at 0x4ec35b, both call dword ptr [import]; the rest (the result, the
 // menu object's 0x5034b0) is the same for every button and stays.
@@ -439,6 +448,9 @@ const char *MenuTextForTest(int index, const char *(__cdecl *original)(int group
 
 bool Attach()
 {
+    // The game's own fault, fixed whether our menus are in or not.
+    core::ui::dropdown_hit::Install(core::ui::dropdown_hit::DropdownGame{
+        "menus", kDropdownItemAt, kDropdownWidthCall, kDropdownRowHeight, kMenuWidth, kDropdownMenu});
     for (const Site *site : {&kLangString, &kMenuWidth}) {
         if (!Matches(*site)) {
             core_log("menus: %s at 0x%lx does not match; the game's menus stay as they are", site->name, site->address);

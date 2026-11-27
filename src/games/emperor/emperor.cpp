@@ -73,6 +73,7 @@
 #include "games/emperor/site.h"
 #include "games/emperor/smoke.h"
 #include "games/emperor/scroll_arrows.h"
+#include "games/emperor/message_box.h"
 #include "games/emperor/ui_fixes.h"
 #include "ini_template.h" // generated from src/games/emperor/emperor_engine.ini (CMakeLists.txt)
 
@@ -604,6 +605,7 @@ extern "C" void emperor_attach(void)
     }
     emperor::ui_fixes::Attach();
     emperor::scroll_arrows::Attach(); // held scroll arrows at the original pace (as in Pericles)
+    emperor::message_box::Attach();   // the side panel's messages: as many as fit, each clicked on its own
     emperor::notice::Attach(); // our messages in the game's notice boxes (0.2.0)
     emperor::sound::Attach(); // [sound] background_sound, ambient_sounds; pan within 0..127
     emperor::options_original::Attach(); // the game's own options; a new player's starting speeds

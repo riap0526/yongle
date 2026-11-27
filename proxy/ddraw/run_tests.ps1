@@ -79,6 +79,10 @@
 #   test_notice core/ui/notice: our messages' queue for the game's notice boxes on a fake game layer (no DLL)
 #   test_pause_menu core/options/pause_menu: the pause menu on a fake game layer (no DLL)
 #   test_scroll_repeat core/ui/scroll_repeat: held scroll arrows at the original pace (no DLL)
+#   test_dropdown_hit core/ui/dropdown_hit: the drop-down hit test fixed in place, on code of our own (no DLL;
+#               writes test_dropdown_hit.log)
+#   test_message_rows core/ui/message_rows: a side panel's messages one under another (wrapping, fitting, the
+#               message under a row) (no DLL)
 #   test_present_mode core/diag/present_mode: mode changes, errors counted, giving up, the once-a-second line, the
 #               not-Direct3D-11 path (no DLL; writes test_present_mode.log)
 #   test_affinity core/platform/affinity: scenarios on one processor in child processes, the last one
@@ -172,6 +176,8 @@ Run 'test_reimpl' 'emulated' @()
 Run 'test_notice' 'emulated' @()
 Run 'test_pause_menu' 'emulated' @()
 Run 'test_scroll_repeat' 'emulated' @()
+Run 'test_dropdown_hit' 'emulated' @()
+Run 'test_message_rows' 'emulated' @()
 Run 'test_present_mode' 'emulated' @()
 Run 'test_affinity' 'emulated' @()
 Run 'test_screenshot' 'emulated' @()

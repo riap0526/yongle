@@ -23,12 +23,14 @@
 #include "core/display/logical_size.h"
 #include "core/display/map_screen.h"
 #include "core/ui/notice.h"
+#include "core/ui/message_rows.h"
 #include "core/log.h"
 #include "core/options/game_options.h"
 #include "core/options/window.h"
 #include "core/settings/settings.h"
 #include "games/emperor/china_map.h"
 #include "games/emperor/keys.h"
+#include "games/emperor/message_box.h"
 #include "games/emperor/emperor.h"
 #include "games/emperor/fullscreen.h"
 #include "games/emperor/notice.h"
@@ -2577,6 +2579,318 @@ void KeyPage()
     Check(keys == core::input::keys::ActionCount() + 5, "key page: every action and our five keys");
 }
 
+// games/emperor/message_box: the side panel's messages, as many as fit, on fakes of the game's message list
+// functions (sidebar_list_draw's loop as the game has it, calling whatever its call at 0x4490c0 names).
+constexpr DWORD aMsgList = 0xa59758, aMsgCount = 0x1192b30, aMsgNumbers = 0x1192b88, aMsgWrap = 0x10c73d4,
+                aMsgLineHeight = 0x10c72c8, aMsgRedraw = 0x10de036, aMsgBoxMode = 0x115f58c, aMsgPressed = 0x10de06f,
+                aMsgMouseX = 0x10de0a0, aMsgMouseY = 0x10de09c, aMsgWidth = 0x10de01c;
+constexpr int kMsgLineH = 11, kMsgMax = 12;
+
+struct MsgFake {
+    const char *text[kMsgMax];
+    bool hidden[kMsgMax];   // message_display_mode answers 0
+    int drawn;              // text_draw_wrapped calls
+    int drawnY[16];
+    char drawnText[16];
+    int listDraw, listInput;
+    int calls;              // the game loop's calls at 0x4490c0
+    int handle, handleResult, handleX, handleY;
+    DWORD handleTable;
+    int open, openIndex;
+} g_msg;
+
+int MsgIndexOf(void *m)
+{
+    return static_cast<int>((reinterpret_cast<DWORD>(m) - (aMsgNumbers + g_imageShift)) / 0x40);
+}
+int __fastcall FakeDisplayMode(void *, void *, void *m)
+{
+    return g_msg.hidden[MsgIndexOf(m)] ? 0 : 1;
+}
+int __cdecl FakeTextId(int number)
+{
+    return number == 99 ? -1 : number;
+}
+int __cdecl FakeCharWidth(int, int font)
+{
+    if (Fires("char_width")) {
+        Fault();
+    }
+    return font == 0x1e16 ? 6 : 1;
+}
+int MsgSix(unsigned char, void *)
+{
+    return 6;
+}
+void __cdecl FakeWrapped(const char *text, int, int y, int w, int, int)
+{
+    const int k = g_msg.drawn++ & 15;
+    g_msg.drawnY[k] = y;
+    g_msg.drawnText[k] = text[0];
+    At<int>(aMsgLineHeight) = kMsgLineH;
+    const int lines = core::ui::message_rows::WrapLines(reinterpret_cast<const unsigned char *>(text), w, &MsgSix,
+                                                        nullptr);
+    At<int>(aMsgWrap) = At<int>(aMsgWrap) + lines * (5 + kMsgLineH);
+}
+int __cdecl FakeHandle(int x, int y, void *table, int)
+{
+    ++g_msg.handle;
+    g_msg.handleX = x;
+    g_msg.handleY = y;
+    g_msg.handleTable = reinterpret_cast<DWORD>(table) - g_imageShift;
+    return g_msg.handleResult;
+}
+void __cdecl FakeOpen(int index)
+{
+    ++g_msg.open;
+    g_msg.openIndex = index;
+}
+// sidebar_list_draw as the game has it (without the date and the arrows): from the first shown on, each message
+// that passes its two checks is drawn by the call at 0x4490c0, until +0x14 have been drawn.
+void __fastcall FakeListDraw(void *p, void *)
+{
+    ++g_msg.listDraw;
+    volatile int *list = static_cast<volatile int *>(p);
+    using Wrapped = void(__cdecl *)(const char *, int, int, int, int, int);
+    const DWORD call = 0x4490c0 + g_imageShift;
+    const Wrapped target = reinterpret_cast<Wrapped>(call + 5 + *reinterpret_cast<const int *>(call + 1));
+    At<int>(aMsgWrap) = 0;
+    int seen = 0, drawn = 0;
+    for (int i = 0; i < At<int>(aMsgCount); ++i) {
+        void *m = const_cast<BYTE *>(&At<BYTE>(aMsgNumbers + i * 0x40));
+        const int number = *static_cast<short *>(m);
+        if (FakeDisplayMode(nullptr, nullptr, m) == 0 || number < 0 || FakeTextId(number) < 0 || ++seen <= list[6]) {
+            continue;
+        }
+        ++g_msg.calls;
+        target(g_msg.text[i], list[0] + 5, list[1] + 5 + At<int>(aMsgWrap), list[2], 0x1e16, 0);
+        if (++drawn >= list[5]) {
+            break;
+        }
+    }
+}
+void __fastcall FakeListInput(void *, void *)
+{
+    ++g_msg.listInput;
+}
+
+void MsgList(int x, int y, int w, int h, int canShow, int first)
+{
+    volatile int *l = &At<int>(aMsgList);
+    l[0] = x;
+    l[1] = y;
+    l[2] = w;
+    l[3] = h;
+    l[4] = canShow;
+    l[5] = 1; // as sidebar_list_layout leaves it
+    l[6] = first;
+    At<BYTE>(aMsgList + 0x1c) = 0;
+}
+
+void MsgSet(int count)
+{
+    At<int>(aMsgCount) = count;
+    for (int i = 0; i < count; ++i) {
+        At<short>(aMsgNumbers + i * 0x40) = static_cast<short>(i == 4 ? 99 : 10 + i); // message 4: no text
+    }
+}
+
+void MsgReset()
+{
+    g_msg.drawn = 0;
+    g_msg.listDraw = g_msg.listInput = g_msg.handle = g_msg.open = g_msg.calls = 0;
+    g_msg.openIndex = -1;
+    At<BYTE>(aMsgRedraw) = 0;
+}
+
+void MsgClick(int x, int y)
+{
+    At<int>(aMsgMouseX) = x;
+    At<int>(aMsgMouseY) = y;
+    At<char>(aMsgPressed) = 1;
+}
+
+void SidePanelMessages()
+{
+    using List = void(__fastcall *)(void *, void *);
+    int n = 0;
+    const emperor::Detour *d = emperor::message_box::Detours(&n);
+    const List draw = DetourOf<List>(d, n, "sidebar_list_draw");
+    const List input = DetourOf<List>(d, n, "sidebar_list_input");
+    void *list = const_cast<int *>(&At<int>(aMsgList));
+
+    // The sites as the game has them; message_open's first bytes wrong first: nothing may change.
+    Plant(0x448f40, {0xa1, 0x30, 0x2b, 0x19, 0x01, 0x81, 0xec, 0x28});
+    Plant(0x449160, {0x53, 0x55, 0x56, 0x8b, 0xf1, 0xbb, 0x01, 0x00});
+    Plant(0x4490c0, {0xe8, 0x7b, 0xfc, 0x0d, 0x00, 0x8b, 0x44, 0x24});
+    Plant(0x528d40, {0x51, 0x53, 0x8b, 0x5c, 0x24, 0x14, 0x55, 0x8b});
+    Plant(0x527b90, {0x8b, 0x44, 0x24, 0x04, 0x84, 0xc0, 0x75, 0x03});
+    Plant(0x44a170, {0x53, 0x55, 0x8b, 0x6c, 0x24, 0x18, 0x33, 0xdb});
+    Plant(0x546da0, {0x53, 0x55, 0x56, 0x57, 0x8b, 0x7c, 0x24, 0x14});
+    Plant(0x4a5960, {0x8b, 0x44, 0x24, 0x04, 0x3d, 0xe6, 0x07, 0x00});
+    Plant(0x5476b0, {0x8b, 0x44, 0x24, 0x04, 0x8b, 0x0d, 0x30, 0x2c});
+    Check(!emperor::message_box::AttachForTest() && At<BYTE>(0x4490c1) == 0x7b && At<BYTE>(0x4490c4) == 0x00 &&
+              !emperor::message_box::ActiveForTest() && LogContains("message_open at 0x5476b0 does not match"),
+          "a site not as expected: nothing changed, the game's own box");
+    Plant(0x5476b0, {0x8b, 0x44, 0x24, 0x04, 0x8b, 0x0d, 0x30, 0x2b});
+    Check(emperor::message_box::AttachForTest() && emperor::message_box::ActiveForTest() &&
+              At<BYTE>(0x4490c0) == 0xe8 && At<BYTE>(0x4490c5) == 0x8b &&
+              !(At<BYTE>(0x4490c1) == 0x7b && At<BYTE>(0x4490c2) == 0xfc),
+          "attached: the call at 0x4490c0 is ours, the next instruction untouched");
+    Thunk(0x448f40, reinterpret_cast<void *>(&FakeListDraw));
+    Thunk(0x449160, reinterpret_cast<void *>(&FakeListInput));
+    Thunk(0x528d40, reinterpret_cast<void *>(&FakeWrapped));
+    Thunk(0x527b90, reinterpret_cast<void *>(&FakeCharWidth));
+    Thunk(0x44a170, reinterpret_cast<void *>(&FakeHandle));
+    Thunk(0x546da0, reinterpret_cast<void *>(&FakeDisplayMode));
+    Thunk(0x4a5960, reinterpret_cast<void *>(&FakeTextId));
+    Thunk(0x5476b0, reinterpret_cast<void *>(&FakeOpen));
+
+    // Ten messages of two lines each at 180 px (6 px a letter): 32 rows, 38 with the gap. The box at 1024: (814, 462)
+    // 180 x 270; text from row 467, the last row a message may take 462 + 270 - 5 = 727.
+    static const char kTwo[] = "aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd";
+    static char texts[kMsgMax][64];
+    for (int i = 0; i < kMsgMax; ++i) {
+        std::snprintf(texts[i], sizeof(texts[i]), "%c%s", 'A' + i, kTwo);
+        g_msg.text[i] = texts[i];
+        g_msg.hidden[i] = false;
+    }
+    Check(core::ui::message_rows::WrapLines(reinterpret_cast<const unsigned char *>(texts[0]), 180, &MsgSix,
+                                            nullptr) == 2,
+          "(the test's messages take two lines)");
+    At<int>(aMsgWidth) = 1024;
+    At<int>(aMsgBoxMode) = 0;
+    MsgSet(10);
+    MsgList(814, 462, 180, 270, 10, 0);
+    MsgReset();
+    draw(list, nullptr);
+    Check(g_msg.listDraw == 1 && g_msg.drawn == 7, "1024: seven messages of two lines fit (the eighth does not)");
+    Check(g_msg.calls == 7, "the box full after the seventh: the game's loop ends there (not one call per message)");
+    Check(g_msg.drawnY[0] == 467 && g_msg.drawnY[1] == 467 + 38 && g_msg.drawnY[6] == 467 + 6 * 38 &&
+              g_msg.drawnText[0] == 'A' && g_msg.drawnText[3] == 'D',
+          "one under another, 6 rows apart, in the game's order");
+    Check(At<int>(aMsgList + 0x14) == 1, "the game's count shown at a time is back after the drawing");
+
+    // Messages the game leaves out of the list: 2 (its display mode answers 0), 4 (no text).
+    g_msg.hidden[2] = true;
+    MsgReset();
+    draw(list, nullptr);
+    Check(g_msg.drawn == 7 && g_msg.drawnText[2] == 'D' && g_msg.drawnText[3] == 'F',
+          "the messages the game leaves out are not drawn (its own loop picks them)");
+    Check(At<BYTE>(aMsgRedraw) == 1, "the list changed since the last drawing: the screen drawn again");
+    MsgReset();
+    draw(list, nullptr);
+    Check(At<BYTE>(aMsgRedraw) == 0, "the same list again: no redraw");
+
+    // Clicks: the rows drawn are A, B, D, F, G, H, I (indices 0, 1, 3, 5, 6, 7, 8).
+    MsgReset();
+    MsgClick(900, 467 + 2 * 38 + 10);
+    input(list, nullptr);
+    Check(g_msg.open == 1 && g_msg.openIndex == 3 && At<BYTE>(aMsgList + 0x1c) == 1,
+          "a click on the third message opens it (index 3, two left out before it)");
+    MsgReset();
+    MsgClick(900, 467 + 32 + 2);
+    input(list, nullptr);
+    Check(g_msg.open == 0 && At<BYTE>(aMsgList + 0x1c) == 1, "a click between two messages opens nothing");
+    MsgReset();
+    MsgClick(900, 730);
+    input(list, nullptr);
+    Check(g_msg.open == 0 && At<BYTE>(aMsgList + 0x1c) == 1, "a click below the last message opens nothing");
+    MsgReset();
+    MsgClick(814 + 181, 470);
+    input(list, nullptr);
+    Check(g_msg.open == 0 && At<BYTE>(aMsgList + 0x1c) == 0, "outside the box: not hovered, nothing opened");
+    MsgReset();
+    g_msg.handleResult = 1;
+    MsgClick(900, 470);
+    input(list, nullptr);
+    Check(g_msg.handle == 1 && g_msg.handleX == 814 + 180 && g_msg.handleY == 462 && g_msg.handleTable == 0x81b6d0 &&
+              g_msg.open == 0,
+          "an arrow acted: nothing else (the game's arrows at x + width, its 1024 table)");
+    g_msg.handleResult = 0;
+    MsgReset();
+    At<char>(aMsgPressed) = 0;
+    At<int>(aMsgMouseY) = 470;
+    input(list, nullptr);
+    Check(g_msg.open == 0 && At<BYTE>(aMsgList + 0x1c) == 1, "over a message without a press: hovered only");
+
+    // Scrolled: the first shown is the third the game picks (D, index 3).
+    MsgList(814, 462, 180, 270, 8, 2);
+    MsgReset();
+    draw(list, nullptr);
+    Check(g_msg.drawn == 6 && g_msg.drawnText[0] == 'D' && g_msg.drawnText[5] == 'J', "scrolled by two: from D on");
+    MsgReset();
+    MsgClick(900, 467 + 10);
+    input(list, nullptr);
+    Check(g_msg.open == 1 && g_msg.openIndex == 3, "scrolled: the first row opens D (index 3)");
+    At<int>(aMsgList + 0x18) = 3; // scrolled by an arrow since the last drawing
+    MsgReset();
+    MsgClick(900, 467 + 10);
+    input(list, nullptr);
+    Check(g_msg.open == 0, "scrolled after the drawing: no click on the old rows");
+
+    // 800 x 600: the box 104 rows high (the last row 561), the 800 table.
+    At<int>(aMsgWidth) = 800;
+    MsgList(558 + 0x10, 462, 180, 104, 8, 0);
+    MsgReset();
+    draw(list, nullptr);
+    Check(g_msg.drawn == 2, "800: two messages of two lines fit in 104 rows");
+    Check(g_msg.calls == 3, "800: the third does not fit and the game's loop ends with it");
+    MsgReset();
+    MsgClick(600, 600);
+    input(list, nullptr);
+    Check(g_msg.handleTable == 0x81b698, "800: the game's 800 table for the arrows");
+    At<int>(aMsgWidth) = 1024;
+
+    // A first message taller than the box is drawn (as the game draws it); nothing after it.
+    static char tall[400];
+    std::memset(tall, 0, sizeof(tall));
+    for (int i = 0; i < 20; ++i) {
+        std::strcat(tall, "aaaaaaaaaaaaaaaaaaaaaaaaa ");
+    }
+    g_msg.text[0] = tall;
+    MsgList(814, 462, 180, 270, 8, 0);
+    MsgReset();
+    draw(list, nullptr);
+    Check(g_msg.drawn == 1 && g_msg.drawnText[0] == 'a' && g_msg.calls == 1,
+          "a first message taller than the box: only it, and the game's loop ends");
+    g_msg.text[0] = texts[0];
+
+    // The box shows the minimap: the game's own input.
+    At<int>(aMsgBoxMode) = 1;
+    MsgReset();
+    MsgClick(900, 470);
+    input(list, nullptr);
+    Check(g_msg.listInput == 1 && g_msg.open == 0, "the box shows the minimap: the game's own input");
+    At<int>(aMsgBoxMode) = 0;
+    MsgReset();
+    MsgClick(900, 470);
+    input(list, nullptr);
+    Check(g_msg.open == 0 && g_msg.listInput == 0,
+          "back to the messages before their next drawing: the rows drawn before are not clicked");
+    MsgReset();
+    draw(list, nullptr);
+    MsgClick(900, 470);
+    input(list, nullptr);
+    Check(g_msg.open == 1 && g_msg.openIndex == 0, "drawn again: the first row opens its message");
+
+    // A fault while measuring: off, the game's call back, its count back; the game finishes with one message.
+    MsgReset();
+    g_fault = "char_width";
+    draw(list, nullptr);
+    Check(!emperor::message_box::ActiveForTest() && At<BYTE>(0x4490c1) == 0x7b && At<BYTE>(0x4490c2) == 0xfc &&
+              At<int>(aMsgList + 0x14) == 1 && g_msg.drawn == 1,
+          "a fault: the game's call and count back, one message drawn as the game draws it");
+    Check(LogContains("message box: off after an error"), "the fallback is logged");
+    MsgReset();
+    draw(list, nullptr);
+    Check(g_msg.listDraw == 1 && g_msg.drawn == 1, "afterwards: the game's own box, one message");
+    MsgReset();
+    MsgClick(900, 467 + 2 * 38 + 10);
+    input(list, nullptr);
+    Check(g_msg.listInput == 1 && g_msg.open == 0, "afterwards: the game's own input");
+}
+
 struct Scenario {
     const char *name;
     void (*run)();
@@ -2602,6 +2916,7 @@ const Scenario kScenarios[] = {
     {"notice_boxes", &NoticeBoxes},
     {"difficulty_options", &DifficultyOptions},
     {"key_page", &KeyPage},
+    {"side_panel_messages", &SidePanelMessages},
 };
 
 } // namespace

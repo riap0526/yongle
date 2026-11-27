@@ -146,7 +146,7 @@ void OwedBody(void *p)
 }
 
 const char *const kFullSpeed[] = {"capped", "original"};
-const char *const kFullSpeedLabels[] = {"capped (steady, a step above 90%)", "original (as fast as the computer can)"};
+const char *const kFullSpeedLabels[] = {"capped (one step faster than 90%)", "original (as fast as the computer can)"};
 
 } // namespace
 
@@ -158,10 +158,10 @@ void RegisterSettings()
     using core::settings::Item;
     using core::settings::Type;
     int i = core::settings::Register(Item{
-        "gameplay", "keep_speed", "Keep the game speed",
-        "on: ticks owed because a frame took long (large city, high resolution) are made up in the next frame, as "
-        "Augustus does, so the game runs at its set speed at any resolution; off: the game's own pace (one tick per "
-        "frame at most, slower when frames are slow).",
+        "gameplay", "keep_speed", "Steady game speed",
+        "At a high resolution or in a large city, the original game runs slower than the speed you set: the months "
+        "take longer. on (default): the game keeps the speed you set. off: as in the original. On a fast computer "
+        "with a small city, you may see no difference.",
         Type::Bool, "on", Effect::Live, true, true, 0, 0, 0, nullptr, nullptr, nullptr, 0});
     core::settings::OnChange(i, [](int, const char *v, bool) {
         g_keepSpeed = std::strcmp(v, "on") == 0;
@@ -169,10 +169,9 @@ void RegisterSettings()
     });
     i = core::settings::Register(Item{
         "gameplay", "full_speed", "Game speed behavior",
-        "Only matters at game speed 100%. capped (default): always the same pace, a step above 90% (90% runs 45 "
-        "steps a second, 100% 62; Augustus does the same). original: the game's own 100% -- it runs as fast as your "
-        "computer can draw, so it changes with the city and the resolution: in a small city many times faster "
-        "than 90%, in a large city on a big screen only a little faster.",
+        "How 100% speed behaves. In the original game, 100% is as fast as your computer can go, which on today's "
+        "computers is often far faster than 90%. capped (default): 100% is one step faster than 90%. original: as "
+        "fast as your computer can go, as in the original game. Other speeds are not affected.",
         Type::Choice, "capped", Effect::Live, true, true, 0, 0, 0, nullptr, kFullSpeed, kFullSpeedLabels, 2});
     core::settings::OnChange(i, [](int, const char *v, bool) {
         g_fullSpeedCapped = std::strcmp(v, "capped") == 0;

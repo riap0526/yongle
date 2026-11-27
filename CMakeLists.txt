@@ -142,6 +142,8 @@ set(CORE_SOURCES
     src/core/options/hotkeys_page.cpp
     src/core/options/options_host.cpp
     src/core/ui/scroll_repeat.cpp
+    src/core/ui/dropdown_hit.cpp
+    src/core/ui/message_rows.cpp
     src/core/ui/settings_view.cpp
     src/core/ui/perf_view.cpp
     src/core/settings/settings.cpp
@@ -493,6 +495,19 @@ target_link_options(test_hotkeys_page PRIVATE -static)
 add_executable(test_scroll_repeat proxy/ddraw/test_scroll_repeat.cpp src/core/ui/scroll_repeat.cpp)
 target_include_directories(test_scroll_repeat PRIVATE src)
 target_link_options(test_scroll_repeat PRIVATE -static)
+
+# Offline test of core/ui/dropdown_hit: the drop-down hit test fixed in place, on executable code of our own laid out as
+# the games' sites (refused sites, the redirected call, the open menu's group, a fault putting the game's bytes back).
+add_executable(test_dropdown_hit proxy/ddraw/test_dropdown_hit.cpp src/core/ui/dropdown_hit.cpp
+    src/core/diag/guard.cpp src/core/log.cpp)
+target_include_directories(test_dropdown_hit PRIVATE src)
+target_link_options(test_dropdown_hit PRIVATE -static)
+
+# Offline test of core/ui/message_rows: the games' wrapping of a message, whether it fits above the box's bottom, the
+# message under a row (no game, no DLL).
+add_executable(test_message_rows proxy/ddraw/test_message_rows.cpp src/core/ui/message_rows.cpp)
+target_include_directories(test_message_rows PRIVATE src)
+target_link_options(test_message_rows PRIVATE -static)
 
 # The chosen game's own offline tests (game_add_tests in its game.cmake).
 game_add_tests()
