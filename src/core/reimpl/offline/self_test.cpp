@@ -23,7 +23,10 @@ using u32 = std::uint32_t;
 // The fake image: headers at 0x400000, code at +0x1000, the import table at +0x2000, data from +0x3000.
 constexpr DWORD kBase = 0x400000, kSize = 0x20000;
 constexpr DWORD kCode = kBase + 0x1000, kImports = kBase + 0x2000, kData = kBase + 0x3000;
-constexpr DWORD kIat = kImports + 0x100; // two slots: fake.dll!alpha, fake.dll!beta
+// The import slots: fake.dll!alpha, fake.dll!beta (no size known: they end a call), fake.dll!_gamma@8 (its size in
+// its name), then KERNEL32.dll!HeapAlloc and HeapFree (their sizes from the build's table).
+constexpr DWORD kIat = kImports + 0x100, kIatGamma = kIat + 8, kIatAlloc = kImports + 0x110;
+constexpr DWORD kImageBranch = kCode + 0x30; // image_branch (below)
 constexpr DWORD kOtherPage = kData + 0x4000; // a page with nothing declared in it
 
 volatile u32 *D()
@@ -44,7 +47,14 @@ void Put32(std::vector<u8> &f, size_t at, u32 v)
 // A PE image of three sections, its code hand-assembled:
 //   +0x1000 image_add (__cdecl, 2): mov eax, [esp+4]; add eax, [esp+8]; ret
 //   +0x1010 image_call (__cdecl, 1): mov eax, [esp+4]; test eax, eax; jnz +6; call [alpha]; ret
-std::vector<u8> FakeExe()
+//   +0x1030 image_branch (__cdecl, 1), five straight runs:
+//           +0x30 mov eax, [esp+4]; cmp eax, 100; jl +0x3f
+//           +0x39 mov eax, 1; ret                           (100 and more)
+//           +0x3f test eax, eax; jnz +0x46
+//           +0x43 mov eax, [eax]; ret                       (0: reads address 0, a fault)
+//           +0x46 mov eax, 2; ret
+// conflicting: HeapFree is imported as "_HeapFree@8" (the table says 12 bytes).
+std::vector<u8> FakeExe(bool conflicting = false)
 {
     std::vector<u8> f(0x800, 0);
     f[0] = 'M';
@@ -83,18 +93,39 @@ std::vector<u8> FakeExe()
     const u32 slot = kIat;
     std::memcpy(call + 10, &slot, 4);
     std::memcpy(&f[0x210], call, sizeof(call));
-    // .rdata: one descriptor (lookup +0x80, name +0x60, slots +0x100), then the names.
+    const u8 branch[] = {0x8b, 0x44, 0x24, 0x04, 0x83, 0xf8, 0x64, 0x7c, 0x06, 0xb8, 0x01, 0x00, 0x00, 0x00,
+                         0xc3, 0x85, 0xc0, 0x75, 0x03, 0x8b, 0x00, 0xc3, 0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3};
+    std::memcpy(&f[0x230], branch, sizeof(branch));
+    // .rdata: two descriptors (fake.dll: lookup +0x80, name +0x60, slots +0x100; KERNEL32.dll: lookup +0x90, name
+    // +0x70, slots +0x110), then the names.
     const size_t r = 0x400;
     Put32(f, r + 0, 0x2080);
     Put32(f, r + 12, 0x2060);
     Put32(f, r + 16, 0x2100);
+    Put32(f, r + 20, 0x2090);
+    Put32(f, r + 32, 0x2070);
+    Put32(f, r + 36, 0x2110);
     std::memcpy(&f[r + 0x60], "fake.dll", 8);
-    Put32(f, r + 0x80, 0x20a0);
-    Put32(f, r + 0x84, 0x20b0);
+    std::memcpy(&f[r + 0x70], "KERNEL32.dll", 12);
+    const u32 fake[] = {0x20a0, 0x20b0, 0x20c0}, kernel[] = {0x20d0, 0x20e0};
+    for (int i = 0; i < 3; ++i) {
+        Put32(f, r + 0x80 + 4 * i, fake[i]);
+        Put32(f, r + 0x100 + 4 * i, fake[i]);
+    }
+    for (int i = 0; i < 2; ++i) {
+        Put32(f, r + 0x90 + 4 * i, kernel[i]);
+        Put32(f, r + 0x110 + 4 * i, kernel[i]);
+    }
     std::memcpy(&f[r + 0xa2], "alpha", 5);
     std::memcpy(&f[r + 0xb2], "beta", 4);
-    Put32(f, r + 0x100, 0x20a0);
-    Put32(f, r + 0x104, 0x20b0);
+    std::memcpy(&f[r + 0xc2], "_gamma@8", 8);
+    std::memcpy(&f[r + 0xd2], "HeapAlloc", 9);
+    if (conflicting) {
+        std::memcpy(&f[r + 0xe2], "_HeapFree@8", 11);
+    }
+    else {
+        std::memcpy(&f[r + 0xe2], "HeapFree", 8);
+    }
     return f;
 }
 
@@ -288,6 +319,256 @@ int __cdecl ImportOtherOurs(int a)
     return a;
 }
 
+
+// --- the calls a function makes: a callee that is still the original (inner), entered through its address
+
+__attribute__((noinline)) int __cdecl Inner(int a, int b)
+{
+    volatile int x = a * 3 + b;
+    return x;
+}
+using InnerFn = int(__cdecl *)(int, int);
+volatile InnerFn g_inner = &Inner;
+int __cdecl OuterOrig(int a)
+{
+    int r = g_inner(a, 1);
+    r += g_inner(a, 2);
+    return r;
+}
+int __cdecl OuterOurs(int a)
+{
+    Branch(0);
+    int r = g_inner(a, 1);
+    r += g_inner(a, 2);
+    return r;
+}
+// The same result with one more call (its result not used), with the two calls in the other order, and with other
+// arguments (3a + 0 + 3a + 3 is 3a + 1 + 3a + 2).
+int __cdecl OuterOursExtraCall(int a)
+{
+    Branch(0);
+    int r = g_inner(a, 1);
+    r += g_inner(a, 2);
+    if (a == 7) {
+        g_inner(a, 9);
+    }
+    return r;
+}
+int __cdecl OuterOursSwapped(int a)
+{
+    Branch(0);
+    const int second = g_inner(a, 2);
+    return g_inner(a, 1) + second;
+}
+int __cdecl OuterOursOtherArgs(int a)
+{
+    Branch(0);
+    int r = g_inner(a, 0);
+    r += g_inner(a, 3);
+    return r;
+}
+int g_innerCalls = 2;
+int __cdecl OuterMany(int a)
+{
+    int r = 0;
+    for (int i = 0; i < g_innerCalls; ++i) {
+        r += g_inner(a, i);
+    }
+    return r;
+}
+int __cdecl OuterManyOurs(int a)
+{
+    Branch(0);
+    return OuterMany(a);
+}
+int __cdecl OuterNoCall(int a)
+{
+    return a;
+}
+int __cdecl OuterNoCallOurs(int a)
+{
+    Branch(0);
+    return a;
+}
+// The callee in the image (image_add): its entry patch is in the image, where putting the image back can lose it.
+volatile InnerFn g_imageAdd = reinterpret_cast<InnerFn>(static_cast<std::uintptr_t>(kCode));
+int __cdecl OuterImage(int a)
+{
+    return g_imageAdd(a, 1);
+}
+int __cdecl OuterImageOurs(int a)
+{
+    Branch(0);
+    return g_imageAdd(a, 1);
+}
+// A callee that is a registration itself (its original InnerR; ours right, ours wrong for 5, ours with marks of its own).
+__attribute__((noinline)) int __cdecl InnerR(int a, int b)
+{
+    volatile int x = a * 5 + b;
+    return x;
+}
+__attribute__((noinline)) int __cdecl InnerROurs(int a, int b)
+{
+    volatile int x = a * 5 + b;
+    return x;
+}
+__attribute__((noinline)) int __cdecl InnerROursWrong(int a, int b)
+{
+    volatile int x = a * 5 + b + (a == 5 ? 1 : 0);
+    return x;
+}
+__attribute__((noinline)) int __cdecl InnerROursMarks(int a, int b)
+{
+    Branch(1);
+    Branch(2);
+    volatile int x = a * 5 + b;
+    return x;
+}
+volatile InnerFn g_innerR = &InnerR;
+int __cdecl OuterR(int a)
+{
+    return g_innerR(a, 1) + 1;
+}
+int __cdecl OuterROurs(int a)
+{
+    Branch(0);
+    return g_innerR(a, 1) + 1;
+}
+
+// --- imports a call goes on from
+
+using Gamma = int(__stdcall *)(int, int);
+using AllocFn = void *(__stdcall *)(void *, DWORD, DWORD);
+Gamma GammaSlot()
+{
+    return reinterpret_cast<Gamma>(*reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kIatGamma)));
+}
+AllocFn AllocSlot()
+{
+    return reinterpret_cast<AllocFn>(*reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kIatAlloc)));
+}
+int __cdecl UsesGamma(int a)
+{
+    return a + GammaSlot()(a, 5);
+}
+int __cdecl UsesGammaOurs(int a)
+{
+    Branch(0);
+    return a + GammaSlot()(a, 5);
+}
+int __cdecl UsesGammaOtherArg(int a)
+{
+    Branch(0);
+    return a + GammaSlot()(a, a == 6 ? 4 : 5);
+}
+int __cdecl Allocates(int a)
+{
+    volatile int *p = static_cast<volatile int *>(AllocSlot()(nullptr, 0, 32));
+    p[0] = a;
+    return static_cast<int>(reinterpret_cast<std::uintptr_t>(p));
+}
+int __cdecl AllocatesOurs(int a)
+{
+    Branch(0);
+    volatile int *p = static_cast<volatile int *>(AllocSlot()(nullptr, 0, 32));
+    p[0] = a;
+    return static_cast<int>(reinterpret_cast<std::uintptr_t>(p));
+}
+int __cdecl AllocatesWrong(int a)
+{
+    Branch(0);
+    volatile int *p = static_cast<volatile int *>(AllocSlot()(nullptr, 0, 32));
+    p[0] = a + (a == 3 ? 1 : 0);
+    return static_cast<int>(reinterpret_cast<std::uintptr_t>(p));
+}
+// Writes into the memory after the image where nobody was handed a block.
+void __cdecl WArena(int a)
+{
+    *reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(ArenaBase(kBase, kSize) + kArenaScratch + 0x8000)) =
+        static_cast<u32>(a);
+}
+void __cdecl WArenaOurs(int a)
+{
+    Branch(0);
+    WArena(a);
+}
+
+// --- a pointer argument: the function writes where its first argument points
+
+void __cdecl Fills(int *out, int b)
+{
+    out[0] = b * 2;
+    out[1] = b + 1;
+}
+void __cdecl FillsOurs(int *out, int b)
+{
+    Branch(0);
+    out[0] = b * 2;
+    out[1] = b + 1;
+}
+void __cdecl FillsWrong(int *out, int b)
+{
+    Branch(0);
+    out[0] = b * 2;
+    out[1] = b + (b == 9 ? 2 : 1);
+}
+
+// --- the edges: just past the image's end, the tool's own memory, a far argument
+
+void __cdecl WPastEnd(int a)
+{
+    if (a == 0) {
+        *reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kBase + kSize)) = 1;
+    }
+}
+void __cdecl WPastEndOurs(int a)
+{
+    Branch(0);
+    WPastEnd(a);
+}
+void __cdecl WToolState(int a)
+{
+    if (a == 3) {
+        *reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(ToolStateForTest())) = 7;
+    }
+}
+void __cdecl WToolStateOurs(int a)
+{
+    Branch(0);
+    WToolState(a);
+}
+// A slow original (about two thirds of the self-test's time limit) and ours a little over the limit.
+int Spin(DWORD ms, int a)
+{
+    const DWORD until = GetTickCount() + ms;
+    volatile int x = a;
+    while (static_cast<int>(GetTickCount() - until) < 0) {
+        x = x + 1;
+    }
+    return a;
+}
+int __cdecl Slow(int a)
+{
+    return Spin(200, a);
+}
+int __cdecl SlowerOurs(int a)
+{
+    Branch(0);
+    return Spin(380, a);
+}
+int __cdecl FarProbe(int a)
+{
+    return a > 100000 || a < -100000 ? ReadAt(0x20) : a;
+}
+int __cdecl FarProbeOurs(int a)
+{
+    if (a > 100000 || a < -100000) {
+        return ReadAt(0x20);
+    }
+    Branch(0);
+    return a;
+}
+
 } // namespace
 } // namespace core::reimpl::offline
 
@@ -348,6 +629,37 @@ std::vector<Region> Declared()
     return {Region{kData, 64}};
 }
 
+// A registration whose Calls name callees: sites that are still the original, and other registrations.
+std::deque<core::site::Site> g_sites;
+std::deque<std::vector<Callee>> g_calleeLists;
+const core::site::Site &SiteAt(const char *name, DWORD address)
+{
+    core::site::Site s{name, address, {}};
+    std::memcpy(s.expect, reinterpret_cast<const void *>(static_cast<std::uintptr_t>(address)), 8);
+    g_sites.push_back(s);
+    return g_sites.back();
+}
+template <typename F> const Replaced *RegCalls(const char *name, F *original, const void *ours, Kind kind, int marks,
+                                               std::vector<Callee> callees)
+{
+    BYTE expect[8];
+    std::memcpy(expect, reinterpret_cast<const void *>(original), 8);
+    g_calleeLists.push_back(std::move(callees));
+    const std::vector<Callee> &c = g_calleeLists.back();
+    const Implementation im{kind, ours, nullptr, 0};
+    g_regs.emplace_back(name, static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(original)), expect, Cdecl(1), im,
+                        ReturnCompare{0xffffffffu}, CalleeList{c.data(), static_cast<int>(c.size())}, Branches(marks));
+    return &g_regs.back();
+}
+const void *V(int(__cdecl *f)(int))
+{
+    return reinterpret_cast<const void *>(f);
+}
+DWORD A(int(__cdecl *f)(int, int))
+{
+    return static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(f));
+}
+
 // --- generators
 
 int g_count = 200;
@@ -402,6 +714,61 @@ void GenSmall(Feed &f)
         Input in;
         in.args[0] = i % 100;
         in.args[1] = 0;
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+
+// Arguments 1 .. 50 (never 0), and 1 .. 200.
+void GenFrom1(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = 1 + i % 50;
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+void GenTo200(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = 1 + i;
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// A pointer argument: 64 bytes of scratch memory, handed to the function as its own for the call (or not: then the
+// function's writes there are outside its declared memory).
+bool g_declareBuffer = true, g_bufferInImage = false;
+void GenBuffer(Feed &f)
+{
+    const DWORD at = f.Scratch(64);
+    if (!at) {
+        return;
+    }
+    for (int i = 0; i < 64; ++i) {
+        f.At<u8>(at)[i] = static_cast<u8>(i);
+    }
+    f.Commit(at, 64);
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = static_cast<std::int32_t>(at);
+        in.args[1] = i % 50;
+        if (g_bufferInImage) {
+            in.args[0] = static_cast<std::int32_t>(kOtherPage);
+            in.buffers[0].address = kOtherPage;
+            in.buffers[0].size = 64;
+            in.bufferCount = 1;
+        }
+        else if (g_declareBuffer) {
+            in.buffers[0].address = at;
+            in.buffers[0].size = 64;
+            in.bufferCount = 1;
+        }
         if (!f.Compare(in)) {
             return;
         }
@@ -477,10 +844,20 @@ int SelfTest()
                    &why) &&
             Has(why, "SHA-256"),
         why + "\n");
+    {
+        // An import whose two sources of its arguments' size disagree: refused.
+        const std::vector<u8> bad = FakeExe(true);
+        char badHex[65];
+        core::exe::Sha256(bad.data(), bad.size(), badHex);
+        Row("an import whose name says 8 bytes of arguments and the build's table 12: the exe is refused",
+            !LoadImage(bad, badHex, &base, &size, &names, &why) && Has(why, "_HeapFree@8 takes 8 bytes by its name and 12"),
+            why + "\n");
+    }
     const bool loaded = LoadImage(exe, hex, &base, &size, &names, &why);
-    Row("the fake image is placed at its base from its headers, its two import slots named",
-        loaded && base == kBase && size == kSize && names.size() == 2 && names[0] == "fake.dll!alpha" &&
-            names[1] == "fake.dll!beta",
+    Row("the fake image is placed at its base from its headers, its five import slots named",
+        loaded && base == kBase && size == kSize && names.size() == 5 && names[0] == "fake.dll!alpha" &&
+            names[1] == "fake.dll!beta" && names[2] == "fake.dll!_gamma@8" && names[3] == "KERNEL32.dll!HeapAlloc" &&
+            names[4] == "KERNEL32.dll!HeapFree",
         why + "\n");
     if (!loaded) {
         std::printf("SELF-TEST: FAILED (the fake image could not be placed)\n");
@@ -766,6 +1143,275 @@ int SelfTest()
     Row("the two reach different imports: DIFFERENT", v.kind == Verdict::kDifferent &&
                                                           Has(t, "both reach an import, different ones"),
         t);
+    // ---- the calls a function makes
+    const auto inner = [&] { return Twice(SiteAt("inner", A(&Inner))); };
+    const auto text = [&](const char *a) { return Has(t, a); };
+    {
+        TestOptions o;
+        o.calleeArgs = {{"inner", 2}};
+        v = Run({{RegCalls("calls_same", &OuterOrig, V(&OuterOurs), Kind::kPure, 1, {inner()}), GenAB}}, &t, o);
+        Row("the two sides enter the same callee with the same arguments in the same order: SAME, the entries counted",
+            v.kind == Verdict::kSame &&
+                text("calls_same: callees entered in compared calls: inner 400 (with 2 arguments)") &&
+                text("calls_same: every registration ours: 200 compared calls, 0 differences"),
+            t);
+        v = Run({{RegCalls("calls_more", &OuterOrig, V(&OuterOursExtraCall), Kind::kPure, 1, {inner()}), GenAB}}, &t,
+                o);
+        Row("ours enters a callee once more, the result the same: DIFFERENT, by the record of the calls alone",
+            v.kind == Verdict::kDifferent &&
+                text("the calls made differ, the result is the same (the original made 2 call(s), ours 3; the first "
+                     "one only ours made: inner(7, 9))") &&
+                text("THE CALLS MADE DIFFER WHILE THE RESULT IS THE SAME in 8 call(s)") && !text("eax differs") &&
+                !text("the memory written differs"),
+            t);
+        v = Run({{RegCalls("calls_order", &OuterOrig, V(&OuterOursSwapped), Kind::kPure, 1, {inner()}), GenAB}}, &t,
+                o);
+        Row("ours enters the callees in another order, the result the same: DIFFERENT, by the record alone",
+            v.kind == Verdict::kDifferent && text("(call 1: the original inner(0, 1), ours inner(0, 2))") &&
+                !text("eax differs") && !text("the memory written differs"),
+            t);
+        v = Run({{RegCalls("calls_args", &OuterOrig, V(&OuterOursOtherArgs), Kind::kPure, 1, {inner()}), GenAB}}, &t,
+                o);
+        Row("ours gives a callee other arguments, the result the same: DIFFERENT, by the record alone",
+            v.kind == Verdict::kDifferent && text("(call 1: the original inner(0, 1), ours inner(0, 0))") &&
+                !text("eax differs") && !text("the memory written differs"),
+            t);
+        v = Run({{RegCalls("calls_args_unknown", &OuterOrig, V(&OuterOursOtherArgs), Kind::kPure, 1, {inner()}),
+                  GenAB}},
+                &t);
+        Row("the same without the callee's argument count: not seen (SAME), the line says only order and number",
+            v.kind == Verdict::kSame && text("inner 400 (order and number only)"), t);
+        v = Run({{RegCalls("calls_never", &OuterNoCall, V(&OuterNoCallOurs), Kind::kPure, 1, {inner()}), GenAB}}, &t,
+                o);
+        Row("a callee of the registration that no compared call entered: INCOMPLETE",
+            v.kind == Verdict::kIncomplete && Has(v.line, "calls_never callees"), t);
+        TestOptions drop = o;
+        drop.calleeArgs = {{"image_add", 2}};
+        v = Run({{RegCalls("patch_kept", &OuterImage, V(&OuterImageOurs), Kind::kPure, 1,
+                           {Twice(SiteAt("image_add", kCode))}),
+                  GenAB}},
+                &t, drop);
+        Row("a callee in the image: its entry patch outlives the image being put back (SAME, the entries counted)",
+            v.kind == Verdict::kSame && text("image_add 200 (with 2 arguments)"), t);
+        drop.dropPatches = true;
+        v = Run({{RegCalls("patch_lost", &OuterImage, V(&OuterImageOurs), Kind::kPure, 1,
+                           {Twice(SiteAt("image_add", kCode))}),
+                  GenAB}},
+                &t, drop);
+        Row("the entry patch lost when the image is put back (a test switch): INVALID, not two empty records",
+            v.kind == Verdict::kInvalid && Has(v.line, "the entry patch of image_add is not in place"), t);
+    }
+    // ---- every registration ours
+    {
+        const Replaced *innerWrong = Reg("inner_r", &InnerR, reinterpret_cast<const void *>(&InnerROursWrong),
+                                         Cdecl(2), Kind::kPure, {}, 0xffffffffu, 0);
+        TestOptions o;
+        o.alsoRegistered = {innerWrong};
+        o.noAllOurs = true;
+        v = Run({{RegCalls("outer_alone", &OuterR, V(&OuterROurs), Kind::kPure, 1, {Ours(*innerWrong)}), GenAB}}, &t,
+                o);
+        const bool aloneSame = v.kind == Verdict::kIncomplete && Has(v.line, "every registration ours not run") &&
+                               Column(t, "outer_alone", 6) == 0;
+        o.noAllOurs = false;
+        v = Run({{RegCalls("outer_all", &OuterR, V(&OuterROurs), Kind::kPure, 1, {Ours(*innerWrong)}), GenAB}}, &t, o);
+        Row("the inner one's ours is wrong, the outer one's right: no difference with only the outer ours (INCOMPLETE: "
+            "the second pass not run), DIFFERENT with every registration ours",
+            aloneSame && v.kind == Verdict::kDifferent && Has(v.line, "outer_all with every registration ours 4") &&
+                text("every registration ours, seed") && Column(t, "outer_all", 6) == 0,
+            t);
+        const Replaced *innerMarks = Reg("inner_marks", &InnerR, reinterpret_cast<const void *>(&InnerROursMarks),
+                                         Cdecl(2), Kind::kPure, {}, 0xffffffffu, 3);
+        TestOptions m;
+        m.alsoRegistered = {innerMarks};
+        v = Run({{RegCalls("outer_marks", &OuterR, V(&OuterROurs), Kind::kPure, 3, {Ours(*innerMarks)}), GenAB}}, &t,
+                m);
+        Row("the inner one's marks are not counted as the outer one's when every registration is ours: INCOMPLETE",
+            v.kind == Verdict::kIncomplete && text("outer_marks: marks not reached in a compared call: 1 2\n"), t);
+    }
+    {
+        // The callee is a registration the build does not have: the second pass could not make it ours.
+        const Replaced *stray = Reg("inner_stray", &InnerR, reinterpret_cast<const void *>(&InnerROurs), Cdecl(2),
+                                    Kind::kPure, {}, 0xffffffffu, 0);
+        v = Run({{RegCalls("outer_stray", &OuterR, V(&OuterROurs), Kind::kPure, 1, {Ours(*stray)}), GenAB}}, &t);
+        Row("a callee named as a registration that the build does not have: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "is not one of the build's registrations"), t);
+        TestOptions typo;
+        typo.calleeArgs = {{"iner", 2}};
+        v = Run({{RegCalls("args_typo", &OuterOrig, V(&OuterOurs), Kind::kPure, 1, {inner()}), GenAB}}, &t, typo);
+        Row("an argument count for a callee nobody calls (a mistyped name): INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "an argument count is given for iner"), t);
+        g_innerCalls = 5000;
+        TestOptions many;
+        many.calleeArgs = {{"inner", 2}};
+        v = Run({{RegCalls("calls_many", &OuterMany, V(&OuterManyOurs), Kind::kPure, 1, {inner()}), GenFew}}, &t,
+                many);
+        g_innerCalls = 2;
+        Row("a call that enters its callee more often than the record holds: INVALID, not compared by the count",
+            v.kind == Verdict::kInvalid && Has(v.line, "more calls than the record holds"), t);
+    }
+    // ---- imports a call goes on from, the allocation model, memory handed in
+    {
+        TestOptions o;
+        o.models = {{ImportModel::kValue, "fake!_gamma@8", 0x1234}};
+        v = Run({{Reg("import_goes_on", &UsesGamma, reinterpret_cast<const void *>(&UsesGammaOurs), Cdecl(1),
+                      Kind::kPure, {}, 0xffffffffu, 1),
+                  GenAB}},
+                &t, o);
+        Row("an import with a model: the call goes on with its value, its arguments off the stack (SAME, counted)",
+            v.kind == Verdict::kSame && text("import_goes_on: imports the calls went on from: 200") &&
+                Column(t, "import_goes_on", 8) == 0,
+            t);
+        v = Run({{Reg("import_args", &UsesGamma, reinterpret_cast<const void *>(&UsesGammaOtherArg), Cdecl(1),
+                      Kind::kPure, {}, 0xffffffffu, 1),
+                  GenAB}},
+                &t, o);
+        Row("ours gives an import another argument, the result the same: DIFFERENT, by the record alone",
+            v.kind == Verdict::kDifferent &&
+                text("(call 1: the original fake.dll!_gamma@8(6, 5), ours fake.dll!_gamma@8(6, 4))") &&
+                !text("eax differs"),
+            t);
+        v = Run({{Reg("import_no_model", &UsesGamma, reinterpret_cast<const void *>(&UsesGammaOurs), Cdecl(1),
+                      Kind::kPure, {}, 0xffffffffu, 1),
+                  GenAB}},
+                &t);
+        Row("the same import without a model ends the call: nothing compared, INVALID",
+            v.kind == Verdict::kInvalid && Column(t, "import_no_model", 8) == 200, t);
+        v = Run({{Reg("allocates", &Allocates, reinterpret_cast<const void *>(&AllocatesOurs), Cdecl(1),
+                      Kind::kStateful, Declared(), 0xffffffffu, 1),
+                  GenAB}},
+                &t);
+        Row("both allocate and write the block: the same address in both sides, the block is the call's own (SAME)",
+            v.kind == Verdict::kSame && text("allocates: imports the calls went on from: 200"), t);
+        v = Run({{Reg("allocates_wrong", &Allocates, reinterpret_cast<const void *>(&AllocatesWrong), Cdecl(1),
+                      Kind::kStateful, Declared(), 0xffffffffu, 1),
+                  GenAB}},
+                &t);
+        Row("ours writes another value into the block it allocated: DIFFERENT at the block",
+            v.kind == Verdict::kDifferent && text("the memory written differs") && text("byte 0x00530000"), t);
+        TestOptions skew;
+        skew.skewAllocation = true;
+        v = Run({{Reg("allocation_skew", &Allocates, reinterpret_cast<const void *>(&AllocatesOurs), Cdecl(1),
+                      Kind::kStateful, Declared(), 0xffffffffu, 1),
+                  GenAB}},
+                &t, skew);
+        Row("the allocation model gives the two sides different addresses (a test switch): INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "gave the two sides different values"), t);
+        v = Run({{Reg("arena_unowned", &WArena, reinterpret_cast<const void *>(&WArenaOurs), Cdecl(1),
+                      Kind::kStateful, Declared(), 0u, 1),
+                  GenAB}},
+                &t);
+        Row("both write memory after the image that nobody was handed: INVALID (range)",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:"), t);
+        v = Run({{Reg("fills_buffer", &Fills, reinterpret_cast<const void *>(&FillsOurs), Cdecl(2), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  GenBuffer}},
+                &t);
+        Row("a pointer argument: both fill the memory handed in (SAME, the memory as it was afterwards)",
+            v.kind == Verdict::kSame && Column(t, "fills_buffer", 3) == 200, t);
+        v = Run({{Reg("fills_wrong", &Fills, reinterpret_cast<const void *>(&FillsWrong), Cdecl(2), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  GenBuffer}},
+                &t);
+        Row("ours fills it with one wrong value: DIFFERENT at that byte",
+            v.kind == Verdict::kDifferent && text("byte 0x00430004"), t);
+        g_declareBuffer = false;
+        v = Run({{Reg("fills_undeclared", &Fills, reinterpret_cast<const void *>(&FillsOurs), Cdecl(2),
+                      Kind::kStateful, Declared(), 0u, 1),
+                  GenBuffer}},
+                &t);
+        g_declareBuffer = true;
+        Row("the same memory not handed in as the call's own: INVALID (range)",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:"), t);
+        g_bufferInImage = true;
+        v = Run({{Reg("buffer_in_image", &Fills, reinterpret_cast<const void *>(&FillsOurs), Cdecl(2),
+                      Kind::kStateful, Declared(), 0u, 1),
+                  GenBuffer}},
+                &t);
+        g_bufferInImage = false;
+        Row("an input that hands in memory of the image as the call's own: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "not scratch memory"), t);
+    }
+    // ---- the edges
+    v = Run({{Reg("past_the_end", &WPastEnd, reinterpret_cast<const void *>(&WPastEndOurs), Cdecl(1),
+                  Kind::kStateful, Declared(), 0u, 1),
+              GenAB}},
+            &t);
+    Row("a write just past the image's end faults in both sides (it does not reach the memory after it)",
+        v.kind == Verdict::kSame && Column(t, "past_the_end", 7) == 4, t);
+    v = Run({{Reg("tool_state", &WToolState, reinterpret_cast<const void *>(&WToolStateOurs), Cdecl(1),
+                  Kind::kStateful, Declared(), 0u, 1),
+              GenAB}},
+            &t);
+    Row("both sides write into the tool's own memory: INVALID, the run ends",
+        v.kind == Verdict::kInvalid && Has(v.line, "sentinel"), t);
+    v = Run({{Reg("slow_both", &Slow, reinterpret_cast<const void *>(&SlowerOurs), Cdecl(1), Kind::kPure, {},
+                  0xffffffffu, 1),
+              GenFew}},
+            &t);
+    Row("the original needs most of the time limit and ours a little more than the limit: not \"ours is stuck\" (SAME)",
+        v.kind == Verdict::kSame && Column(t, "slow_both", 3) == 4, t);
+    {
+        g_count = 2000;
+        const DWORD t0 = GetTickCount();
+        v = Run({{Reg("mostly_stuck", &Forever, reinterpret_cast<const void *>(&Forever), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 0),
+                  GenAB}},
+                &t);
+        const DWORD took = GetTickCount() - t0;
+        g_count = 200;
+        Row("2000 inputs on which the original never returns: INVALID after a few time limits, not after 2000",
+            v.kind == Verdict::kInvalid && Has(v.line, "stuck in more than 1%") && took < 20000 &&
+                Column(t, "mostly_stuck", 9) == 8,
+            t);
+    }
+    {
+        TestOptions o;
+        o.generic = true;
+        v = Run({{Reg("generic_pure", &FarProbe, reinterpret_cast<const void *>(&FarProbeOurs), Cdecl(1), Kind::kPure,
+                      {}, 0xffffffffu, 1),
+                  GenAB},
+                 {Reg("generic_writes", &FarProbe, reinterpret_cast<const void *>(&FarProbeOurs), Cdecl(1),
+                      Kind::kStateful, Declared(), 0xffffffffu, 1),
+                  GenAB}},
+                &t, o);
+        Row("the generic inputs: far arguments for a function that writes nothing, none for one that writes memory",
+            Column(t, "generic_pure", 7) > 1000 && Column(t, "generic_writes", 7) == 0 &&
+                Column(t, "generic_writes", 3) == 20000,
+            t);
+    }
+    // ---- the original's code measured
+    {
+        TestOptions o;
+        o.coverage = true;
+        v = Run({{RegAt("cover", kImageBranch, reinterpret_cast<const void *>(&NoFaultOurs), Cdecl(1), Kind::kPure, 1),
+                  GenFrom1}},
+                &t, o);
+        Row("coverage, arguments 1 .. 50: three of the five straight runs reached, the two others named",
+            v.kind == Verdict::kSame && Has(v.line, "COVERAGE: MEASURED (3 of 5 ") &&
+                text("cover: never reached: 0x401039+6 0x401043+3"),
+            t);
+        v = Run({{RegAt("cover", kImageBranch, reinterpret_cast<const void *>(&NoFaultOurs), Cdecl(1), Kind::kPure, 1),
+                  GenAB}},
+                &t, o);
+        Row("coverage, arguments 0 .. 49: the run that faults is reached only in calls that did not return",
+            v.kind == Verdict::kSame && Has(v.line, "COVERAGE: MEASURED (3 of 5 ") &&
+                text("cover: never reached: 0x401039+6\n") &&
+                text("cover: reached only in calls that did not return: 0x401043+3"),
+            t);
+        v = Run({{RegAt("cover", kImageBranch, reinterpret_cast<const void *>(&NoFaultOurs), Cdecl(1), Kind::kPure, 1),
+                  GenTo200}},
+                &t, o);
+        Row("coverage, arguments 1 .. 200: four of five, the image as it was afterwards",
+            v.kind == Verdict::kSame && Has(v.line, "COVERAGE: MEASURED (4 of 5 ") &&
+                text("cover: never reached: 0x401043+3\n"),
+            t);
+        v = Run({{Reg("cover_elsewhere", &PAdd, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2), Kind::kPure, {},
+                      0xffffffffu, 2),
+                  GenAB}},
+                &t, o);
+        Row("coverage of code that is not in the image: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "COVERAGE: INVALID"), t);
+    }
     std::printf("SELF-TEST: %s (%d of %d rows gave their result)\n", g_failed ? "FAILED" : "PASSED", g_rows - g_failed,
                 g_rows);
     std::printf("RESULT: %s (%d failure(s))\n", g_failed ? "FAIL" : "PASS", g_failed);

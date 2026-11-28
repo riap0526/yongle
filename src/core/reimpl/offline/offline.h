@@ -38,12 +38,21 @@
 
 namespace core::reimpl::offline {
 
+// Memory an input hands to the function to write into (a caller's local the function fills through a pointer
+// argument): for that call it counts as declared memory.
+struct Buffer {
+    DWORD address = 0, size = 0;
+};
+constexpr int kMaxBuffers = 4;
+
 // One input of a function: its stack arguments, this (__thiscall), and whether it lies in the domain its declared
 // memory was worked out for (outside it the two sides are still compared; only the declared-memory check is not made).
 struct Input {
     std::int32_t args[kMaxArgs] = {};
     std::uint32_t self = 0;
     bool inDomain = true;
+    Buffer buffers[kMaxBuffers] = {};
+    int bufferCount = 0;
 };
 
 class Session;
@@ -70,6 +79,28 @@ public:
     bool Compare(const Input &in);
     // The image as it was loaded (the exe's own initial data), for a generator that starts again from it.
     void Reset();
+    // size bytes at a fixed address outside the image, watched and compared as the image is, for what a pointer
+    // argument points to (the same address in every run; given back when the function's inputs are done). 0 when
+    // there is no room left. The generator fills it and calls Commit for it, as for the image.
+    DWORD Scratch(DWORD size);
+    // The image's range (a generator that takes addresses from the code rather than from a list of its own).
+    DWORD ImageBase() const;
+    DWORD ImageSize() const;
+    // True for an address in a section of the image the exe itself may write (its data, not its code or imports).
+    bool Writable(DWORD address) const;
+    // The image's bytes as they were loaded, from its base (the image itself may have entry patches in it).
+    const unsigned char *LoadedImage() const;
+    // The function the inputs are for.
+    const Replaced *Registration() const;
+    // How many of the function's marks the last comparison reached for the first time (a generator that keeps the
+    // inputs that led somewhere new).
+    int NewMarks() const;
+    // True in a run that may give inputs reaching outside the image (its result need not repeat to the letter).
+    bool Far() const;
+    // True when the generic generator gives far arguments also to a function that writes memory (a diagnosis run).
+    bool WideArguments() const;
+    // A line for the run's output ("note: ...").
+    void Note(const std::string &text);
 
     explicit Feed(Session *s) : s_(s) {}
 
@@ -88,6 +119,14 @@ struct Inputs {
     Generate real;
 };
 
+// How many 4-byte stack arguments a callee that is still the original takes (a Twice(site) of a registration's
+// Calls: its Site has no convention). With it the callee's arguments are recorded and compared; without it only
+// that it was called, and in which order.
+struct CalleeArgs {
+    const char *name; // the Site's name
+    int args;
+};
+
 // What the game layer gives.
 struct Game {
     const char *name;            // e.g. "zeus"
@@ -96,6 +135,8 @@ struct Game {
     int count;
     const Inputs *inputs;
     int inputCount;
+    const CalleeArgs *calleeArgs;
+    int calleeArgCount;
 };
 
 // The program's main: parses the command line (see the usage it prints), starts itself again with the image's range
@@ -116,12 +157,28 @@ struct TestFunction {
     Generate synthetic;
 };
 
+// What an import does when the code reaches it. Only an import with a model goes on (its arguments taken off the
+// stack as its convention says); every other one ends the call there.
+struct ImportModel {
+    enum Kind { kValue, kAllocate, kFree } kind;
+    const char *name;    // "dll!function", the dll in lower case without ".dll"
+    std::uint32_t value; // kValue: what eax is; kAllocate: which stack argument (from 0) is the size
+};
+
 struct TestOptions {
     std::vector<TestFunction> functions;
     std::string gameRanges;       // report-file text as the game writes it (two JSON lines), or ""
     bool skipRestoreOnce = false; // put back one page less after one call (the periodic check must see it)
     bool breakSentinel = false;   // overwrite a sentinel of the tool's own state
     DWORD timeoutMs = 300;
+    std::vector<CalleeArgs> calleeArgs;
+    std::vector<const Replaced *> alsoRegistered; // registrations of the build that are not compared in this run
+    std::vector<ImportModel> models; // besides the program's own
+    bool dropPatches = false;     // lose the callees' entry patches when the image is put back (must be seen)
+    bool skewAllocation = false;  // ours' allocations start elsewhere (must be seen)
+    bool coverage = false;        // measure the original's code instead of comparing
+    bool generic = false;         // the generic generator's inputs whatever the row gives
+    bool noAllOurs = false;       // leave out the second pass (a row that shows what the first alone sees)
 };
 
 // Runs a comparison of the functions on the image at [base, base + size) (already loaded by the caller) and returns
@@ -138,6 +195,19 @@ bool LoadImage(const std::vector<std::uint8_t> &file, const char *expectSha256, 
 
 // A free range this process reserved as no-access below its image (for the self-test's write into it); 0 when none.
 DWORD ReservedNoAccess();
+
+// The memory after the image for what is not the image's (scratch for pointer arguments, then what the allocation
+// model hands out): its place for an image at [base, base + size), after a gap that stays no-access so that a write
+// just past the image's end still faults.
+constexpr DWORD kArenaGap = 0x10000, kArenaSize = 0x400000, kArenaScratch = 0x100000;
+constexpr DWORD ArenaBase(DWORD base, DWORD size)
+{
+    return (base + size + 0xffffu) / 0x10000u * 0x10000u + kArenaGap;
+}
+
+// The address of a sentinel of the tool's own state while a run is on (0 otherwise): for the self-test's fake
+// function that writes into the tool's memory.
+DWORD ToolStateForTest();
 
 // Runs the self-test rows (self_test.cpp); 0 when every row gave its result.
 int SelfTest();

@@ -3,7 +3,9 @@
 #include "core/reimpl/offline/offline.h"
 
 #include "core/platform/exe_identity.h"
+#include "core/reimpl/offline/code_map.h"
 
+#include <MinHook.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -120,12 +122,132 @@ FaultInfo g_fault{};
 DWORD g_workerThread = 0;
 DWORD g_ownBase = 0, g_ownEnd = 0;
 
+// --- what a call does besides its result: the callees it enters and the imports it reaches, in order
+
+constexpr int kEventArgs = kMaxArgs;
+constexpr size_t kMaxEvents = 4096;
+struct Event {
+    u8 kind;  // 0: a callee entered; 1: an import reached
+    u8 count; // the arguments recorded
+    u16 id;   // the callee's entry patch, or the import slot
+    u32 args[kEventArgs];
+    u32 result; // an import with a model: what it gave back
+};
+struct EventLog {
+    size_t n = 0, dropped = 0;
+    Event e[kMaxEvents];
+};
+EventLog *g_log = nullptr; // the running side's (null: nothing is recorded)
+
+// An entry of the image's code patched to pass through a stub of ours: a callee whose calls are recorded, and every
+// registration (so that, in the pass where everything is ours, the game's address leads to our implementation).
+constexpr int kMaxPatches = 256;
+struct Patch {
+    DWORD address = 0;
+    std::string name;
+    int args = -1;         // stack arguments recorded (-1: only that it was entered)
+    bool thiscall = false; // ecx is recorded after them
+    const void *ours = nullptr; // a registration's implementation
+    void *trampoline = nullptr;
+    bool record = false; // a callee of the function being compared
+    u8 patched[8] = {};  // the entry's bytes with the patch in
+};
+std::vector<Patch> g_patches;
+long g_ledToOurs = 0; // entries that went on into our implementation (the pass where everything is ours)
+void *g_patchTarget[kMaxPatches]; // where each stub goes on: the trampoline (the original), or ours
+u8 *g_patchCode = nullptr;
+
+// The imports of the image, by slot.
+struct Import {
+    std::string name;  // "DLL!function" as the image has it
+    int bytes = -1;    // its stack arguments in bytes (-1: no source; it can only end the call)
+    int model = -1;    // into g_models (-1: it ends the call)
+};
+struct Model {
+    ImportModel::Kind kind;
+    std::string name;
+    u32 value;
+};
+std::vector<Import> g_imports;
+std::vector<Model> g_models;
+volatile u32 g_importReturn = 0;
+
+// The allocation model: blocks handed out one after the other from the same start in each side.
+constexpr int kMaxBlocks = 256;
+struct Heap {
+    DWORD low = 0, end = 0, next = 0;
+    int n = 0;
+    Buffer blocks[kMaxBlocks];
+};
+Heap g_heap;
+
+DWORD Allocate(u32 size)
+{
+    const u32 want = (std::max<u32>(size, 1) + 15u) & ~15u;
+    if (!g_heap.low || want > g_heap.end - g_heap.next || g_heap.n >= kMaxBlocks || want < size) {
+        return 0;
+    }
+    const DWORD a = g_heap.next;
+    g_heap.next += want + 16; // 16 bytes nobody was given between two blocks
+    g_heap.blocks[g_heap.n].address = a;
+    g_heap.blocks[g_heap.n].size = want;
+    ++g_heap.n;
+    return a;
+}
+
+// The original's code measured (a coverage run): a breakpoint at the start of every straight run, taken out when
+// it is first reached.
+struct CoverBlock {
+    DWORD start = 0, size = 0;
+    int row = 0;       // which line of the table
+    u8 original = 0;   // the byte the breakpoint replaced
+    int state = 0;     // 0 never reached; 1 only in calls that did not return; 2 in a call that returned
+    bool armed = false;
+};
+std::vector<CoverBlock> g_cover; // by address
+std::vector<int> g_coverHits;    // reached in the running call
+u8 *g_coverShadow = nullptr;     // the committed state's copy of the image (the breakpoint is taken out of both)
+DWORD g_coverBase = 0;
+
+bool CoverageHit(DWORD address)
+{
+    size_t lo = 0, hi = g_cover.size();
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (g_cover[mid].start < address) {
+            lo = mid + 1;
+        }
+        else {
+            hi = mid;
+        }
+    }
+    if (lo >= g_cover.size() || g_cover[lo].start != address || !g_cover[lo].armed) {
+        return false;
+    }
+    CoverBlock &b = g_cover[lo];
+    b.armed = false;
+    *reinterpret_cast<u8 *>(static_cast<std::uintptr_t>(address)) = b.original;
+    g_coverShadow[address - g_coverBase] = b.original;
+    if (g_coverHits.size() < g_coverHits.capacity()) {
+        g_coverHits.push_back(static_cast<int>(lo));
+    }
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(static_cast<std::uintptr_t>(address)), 1);
+    return true;
+}
+
 LONG CALLBACK Handler(EXCEPTION_POINTERS *e)
 {
     if (!g_offlineInCall || GetCurrentThreadId() != g_workerThread) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     const EXCEPTION_RECORD *r = e->ExceptionRecord;
+    if (r->ExceptionCode == EXCEPTION_BREAKPOINT && !g_cover.empty()) {
+        const DWORD at = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(r->ExceptionAddress));
+        if (CoverageHit(at)) {
+            e->ContextRecord->Eip = at; // the instruction itself now
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+    }
     g_fault.code = r->ExceptionCode;
     g_fault.access = r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2
                          ? static_cast<DWORD>(r->ExceptionInformation[0])
@@ -139,10 +261,92 @@ LONG CALLBACK Handler(EXCEPTION_POINTERS *e)
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
+// From a patched entry's stub, with everything the callee was entered with saved and put back around it. frame:
+// the eight registers as pushad leaves them (edi first, ecx at [6]), the flags, the return address, the arguments.
+__attribute__((force_align_arg_pointer)) void __cdecl CalleeEntered(u32 i, const u32 *frame)
+{
+    const Patch &p = g_patches[i];
+    EventLog *l = g_log;
+    if (p.ours && g_patchTarget[i] == p.ours) {
+        ++g_ledToOurs;
+    }
+    if (!p.record || !l) {
+        return;
+    }
+    if (l->n >= kMaxEvents) {
+        ++l->dropped;
+        return;
+    }
+    Event &e = l->e[l->n];
+    e.kind = 0;
+    e.id = static_cast<u16>(i);
+    int n = 0;
+    for (; n < p.args && n < kEventArgs - 1; ++n) {
+        e.args[n] = frame[10 + n];
+    }
+    if (p.thiscall) {
+        e.args[n++] = frame[6];
+    }
+    e.count = static_cast<u8>(n);
+    e.result = 0;
+    ++l->n;
+}
+
+// From an import slot's stub. 1: the import has a model, g_importReturn is what it gives back and the stub returns
+// to the caller taking the arguments off the stack; 0: the call ends here.
+__attribute__((force_align_arg_pointer)) int __cdecl ImportEntered(u32 slot, const u32 *frame)
+{
+    const Import &im = g_imports[slot];
+    Event *e = nullptr;
+    if (EventLog *l = g_log) {
+        if (l->n >= kMaxEvents) {
+            ++l->dropped;
+        }
+        else {
+            e = &l->e[l->n++];
+            e->kind = 1;
+            e->id = static_cast<u16>(slot);
+            int n = 0;
+            for (; im.bytes > 0 && n < im.bytes / 4 && n < kEventArgs; ++n) {
+                e->args[n] = frame[10 + n];
+            }
+            e->count = static_cast<u8>(n);
+            e->result = 0;
+        }
+    }
+    if (im.bytes < 0 || im.model < 0) {
+        return 0;
+    }
+    const Model &m = g_models[static_cast<size_t>(im.model)];
+    u32 value = m.value;
+    if (m.kind == ImportModel::kAllocate) {
+        if (static_cast<int>(m.value) >= im.bytes / 4) {
+            return 0;
+        }
+        value = Allocate(frame[10 + m.value]);
+        if (!value) {
+            return 0; // no room: not something the model can stand for
+        }
+        if (m.value >= 1 && (frame[10 + m.value - 1] & 8u)) { // HEAP_ZERO_MEMORY, the argument before the size
+            std::memset(reinterpret_cast<void *>(static_cast<std::uintptr_t>(value)), 0,
+                        (std::max<u32>(frame[10 + m.value], 1) + 15u) & ~15u);
+        }
+    }
+    else if (m.kind == ImportModel::kFree) {
+        value = 1;
+    }
+    g_importReturn = value;
+    if (e) {
+        e->result = value;
+    }
+    return 1;
+}
+
 // The watchdog: a call that runs longer than the limit is ended (moved to the landing) from the controlling thread.
 volatile LONG g_callSeq = 0;
 volatile LONGLONG g_callStart = 0;
 DWORD g_timeoutMs = 2000;
+volatile LONG g_callLimitMs = 2000; // the running call's own limit
 
 LONGLONG Now()
 {
@@ -189,7 +393,7 @@ void RunWatched(const std::function<void()> &work)
             continue;
         }
         const LONGLONG start = InterlockedCompareExchange64(&g_callStart, 0, 0); // one read of all 64 bits
-        if ((Now() - start) * 1000 / Freq() < static_cast<LONGLONG>(g_timeoutMs)) {
+        if ((Now() - start) * 1000 / Freq() < static_cast<LONGLONG>(g_callLimitMs)) {
             continue;
         }
         if (SuspendThread(t) == static_cast<DWORD>(-1)) {
@@ -257,6 +461,99 @@ bool Geometry(const std::vector<u8> &f, DWORD *base, DWORD *size, std::string *w
         return false;
     }
     return true;
+}
+
+// "KERNEL32.dll!HeapAlloc" -> "kernel32!HeapAlloc".
+std::string ImportKey(const std::string &name)
+{
+    const size_t bang = name.find('!');
+    std::string dll = name.substr(0, bang == std::string::npos ? 0 : bang);
+    for (char &c : dll) {
+        c = static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+    }
+    if (dll.size() > 4 && dll.compare(dll.size() - 4, 4, ".dll") == 0) {
+        dll.resize(dll.size() - 4);
+    }
+    return dll + (bang == std::string::npos ? "!" + name : name.substr(bang));
+}
+
+// The bytes of arguments in a decorated __stdcall name ("_name@12"); -1 when the name has none.
+int BytesInName(const std::string &name)
+{
+    const size_t at = name.rfind('@');
+    if (at == std::string::npos || at + 1 >= name.size() || name.find('!') > at) {
+        return -1;
+    }
+    int v = 0;
+    for (size_t i = at + 1; i < name.size(); ++i) {
+        if (name[i] < '0' || name[i] > '9' || v > 4096) {
+            return -1;
+        }
+        v = v * 10 + (name[i] - '0');
+    }
+    return v % 4 == 0 ? v : -1;
+}
+
+// The table the build made from the toolchain's 32-bit import libraries: "dll!function" and the N of the library's
+// "_function@N" symbol, sorted by name.
+struct ImportArgs {
+    const char *name;
+    int bytes;
+};
+const ImportArgs kImportArgs[] = {
+#include "import_args.inc"
+};
+
+int BytesInTable(const std::string &key)
+{
+    size_t lo = 0, hi = sizeof kImportArgs / sizeof kImportArgs[0];
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        const int c = std::strcmp(kImportArgs[mid].name, key.c_str());
+        if (c == 0) {
+            return kImportArgs[mid].bytes;
+        }
+        if (c < 0) {
+            lo = mid + 1;
+        }
+        else {
+            hi = mid;
+        }
+    }
+    return -1;
+}
+
+// The imports this program lets a call go on from, and why each is safe to stand for: what the real one gives back
+// is either fixed here or does not depend on anything outside the call.
+//   HeapAlloc    a block of the size asked, from the allocation model (the same address in both sides)
+//   HeapFree     success; the block is not handed out again
+//   GetTickCount, timeGetTime   one fixed time: both sides read the same clock
+//   GetLastError 0: no import here ever fails
+// Every other import ends the call where it is reached.
+const ImportModel kOwnModels[] = {
+    {ImportModel::kAllocate, "kernel32!HeapAlloc", 2}, {ImportModel::kFree, "kernel32!HeapFree", 0},
+    {ImportModel::kValue, "kernel32!GetTickCount", 0x00a00000u},
+    {ImportModel::kValue, "winmm!timeGetTime", 0x00a00000u}, {ImportModel::kValue, "kernel32!GetLastError", 0},
+};
+
+void ResolveModels(const std::vector<ImportModel> &extra)
+{
+    g_models.clear();
+    for (const ImportModel &m : kOwnModels) {
+        g_models.push_back({m.kind, m.name, m.value});
+    }
+    for (const ImportModel &m : extra) {
+        g_models.push_back({m.kind, m.name, m.value});
+    }
+    for (Import &im : g_imports) {
+        im.model = -1;
+        const std::string key = ImportKey(im.name);
+        for (size_t k = 0; k < g_models.size(); ++k) {
+            if (g_models[k].name == key) {
+                im.model = static_cast<int>(k);
+            }
+        }
+    }
 }
 
 } // namespace
@@ -345,28 +642,75 @@ bool LoadImage(const std::vector<std::uint8_t> &f, const char *expectSha256, DWO
             slots.push_back(*base + desc[4] + 4 * i);
         }
     }
-    if (!g_stubCode || slots.size() > 4096) {
-        if (!g_stubCode) {
-            g_stubCode = static_cast<u8 *>(VirtualAlloc(nullptr, 4096 * 10, MEM_RESERVE | MEM_COMMIT,
-                                                        PAGE_EXECUTE_READWRITE));
+    constexpr size_t kStub = 64, kMaxSlots = 4096;
+    if (!g_stubCode) {
+        g_stubCode = static_cast<u8 *>(VirtualAlloc(nullptr, kMaxSlots * kStub, MEM_RESERVE | MEM_COMMIT,
+                                                    PAGE_EXECUTE_READWRITE));
+    }
+    if (!g_stubCode || slots.size() > kMaxSlots) {
+        *why = "no memory for the import stubs";
+        return false;
+    }
+    // How many bytes of arguments each import takes off the stack: from its own name when that ends in "@N", and
+    // from the toolchain's import libraries (the table the build made). Where both say, they must agree.
+    g_imports.assign(slots.size(), Import{});
+    for (size_t i = 0; i < slots.size(); ++i) {
+        Import &im = g_imports[i];
+        im.name = (*names)[i];
+        // (A decorated name is looked up by its plain name: "_HeapFree@8" as "HeapFree".)
+        const int own = BytesInName(im.name);
+        std::string key = ImportKey(im.name);
+        if (own >= 0) {
+            const size_t bang = key.find('!'), at = key.rfind('@');
+            key = key.substr(0, bang + 1) + key.substr(bang + 1 + (key[bang + 1] == '_' ? 1 : 0),
+                                                       at - bang - 1 - (key[bang + 1] == '_' ? 1 : 0));
         }
-        if (!g_stubCode || slots.size() > 4096) {
-            *why = "no memory for the import stubs";
+        const int listed = BytesInTable(key);
+        if (own >= 0 && listed >= 0 && own != listed) {
+            *why = "the import " + im.name + " takes " + std::to_string(own) + " bytes by its name and " +
+                   std::to_string(listed) + " by the import library";
             return false;
         }
+        im.bytes = own >= 0 ? own : listed;
     }
+    ResolveModels({});
+    // Each slot to its own stub: everything saved, the import recorded (ImportEntered), everything put back; then,
+    // for an import with a model, eax its value, ecx and edx fixed (a real one leaves them undefined) and a return
+    // that takes the arguments off the stack; for any other, the call ends there (OfflineImportHit).
     for (size_t i = 0; i < slots.size(); ++i) {
-        u8 *s = g_stubCode + 10 * i;
-        s[0] = 0xb8;
-        const u32 slot = static_cast<u32>(i);
-        std::memcpy(s + 1, &slot, 4);
-        s[5] = 0xe9;
-        const u32 rel = reinterpret_cast<u32>(&OfflineImportHit) - (reinterpret_cast<u32>(s) + 10);
-        std::memcpy(s + 6, &rel, 4);
+        u8 *s = g_stubCode + kStub * i;
+        u8 *p = s;
+        const auto b = [&](std::initializer_list<int> bytes) {
+            for (int x : bytes) {
+                *p++ = static_cast<u8>(x);
+            }
+        };
+        const auto d = [&](u32 v) {
+            std::memcpy(p, &v, 4);
+            p += 4;
+        };
+        const auto relTo = [&](const void *target) { d(reinterpret_cast<u32>(target) - (reinterpret_cast<u32>(p) + 4)); };
+        b({0x9c, 0x60, 0xfc, 0x54, 0x68}); // pushfd; pushad; cld; push esp; push slot
+        d(static_cast<u32>(i));
+        b({0xe8});
+        relTo(reinterpret_cast<const void *>(&ImportEntered));
+        b({0x83, 0xc4, 0x08, 0x85, 0xc0, 0x74, 20}); // add esp, 8; test eax, eax; jz over the next 20 bytes
+        b({0x61, 0x9d, 0xa1});                       // popad; popfd; mov eax, [g_importReturn]
+        d(reinterpret_cast<u32>(&g_importReturn));
+        b({0xb9});
+        d(0xc1c10001u);
+        b({0xba});
+        d(0xd2d20002u);
+        const int bytes = g_imports[i].bytes < 0 ? 0 : g_imports[i].bytes;
+        b({0xc2, bytes & 0xff, (bytes >> 8) & 0xff}); // ret N
+        b({0x61, 0x9d, 0xb8});                        // popad; popfd; mov eax, slot
+        d(static_cast<u32>(i));
+        b({0xe9});
+        relTo(reinterpret_cast<const void *>(&OfflineImportHit));
         const u32 target = reinterpret_cast<u32>(s);
         std::memcpy(reinterpret_cast<void *>(static_cast<std::uintptr_t>(slots[i])), &target, 4);
     }
-    FlushInstructionCache(GetCurrentProcess(), g_stubCode, 4096 * 10);
+    FlushInstructionCache(GetCurrentProcess(), g_stubCode, kMaxSlots * kStub);
     return true;
 }
 
@@ -430,6 +774,9 @@ struct Side {
     CallBlock call;
     FaultInfo fault;
     std::vector<u32> pages; // page indices (from the image's base)
+    EventLog log;           // the callees entered and the imports reached
+    int blockCount = 0;     // what the allocation model handed out in this side
+    Buffer blocks[kMaxBlocks];
 };
 
 struct Diff {
@@ -450,13 +797,29 @@ struct Stats {
     std::vector<long> comparedByPhase, diffsByPhase; // phase 0: synthetic, k: snapshot k
     std::vector<std::string> rangeErrors;
     double seconds = 0;
+    // The calls a call makes: how often each callee of the registration's Calls was entered in compared calls
+    // without a difference, how many calls went on past an import, and how many calls differed in nothing but the
+    // calls they made.
+    std::vector<long> calleeEntered;
+    long importsPassed = 0, callsOnlyDifferences = 0, ledToOurs = 0;
+    // A coverage run: the calls of the original, by how they ended.
+    long coverCalls = 0, coverReturned = 0;
     u32 tailSentinel = kSentinel;
+};
+
+struct CalleeInfo {
+    int patch = -1; // its entry patch
+    std::string name;
+    int args = -1; // the stack arguments recorded (-1: only that it was entered)
 };
 
 struct Fn {
     const Replaced *reg;
     Generate synthetic, real;
     Stats st;
+    Stats all;                 // the pass where every registration is ours in ours' side
+    std::vector<CalleeInfo> callees; // each callee of reg->calls
+    int ownPatch = -1;               // the patch at its own entry, when the run patches entries
 };
 
 struct GameRange {
@@ -498,6 +861,28 @@ public:
     long reproSeq = -1;
     std::wstring reproSave;
     bool reproDone = false;
+    // The memory after the image (offline.h: scratch, then the allocation model's): arena 0 when there is none.
+    // span: from the image's base to the arena's end; the committed state and the loaded state cover all of it (the
+    // gap between the two is never read).
+    DWORD arena = 0, arenaSize = 0, span = 0, scratchNext = 0;
+    // Bytes of the image that are not the exe's while the run is on: the callees' entry patches and a coverage
+    // run's breakpoints. They are part of the committed state and come back whenever the image is put back whole.
+    struct OverlayByte {
+        DWORD address;
+        u8 value;
+    };
+    std::vector<OverlayByte> overlay;
+    bool dropPatches = false, skewAllocation = false, noAllOurs = false;
+    bool allOurs = false;  // the pass being run
+    bool coverage = false; // a coverage run: only the original runs
+    bool farInputs = false;
+    int inputMode = 0;     // 0: the game layer's generators; 1: the generic one; 2: the one that reads the code
+    long stopAfter = 0;    // a function's inputs end after this many differences (0: never)
+    int newMarks = 0;
+    std::vector<CodeMap> coverMaps; // a coverage run: the code of each row
+    std::vector<std::string> coverRows;
+    std::vector<int> coverRowFn;
+    std::vector<DWORD> coverEntries;
     u32 tailSentinel = kSentinel;
 
     static constexpr size_t kGuard = 64;
@@ -507,12 +892,100 @@ public:
         base = base_;
         size = size_;
         img = reinterpret_cast<u8 *>(static_cast<std::uintptr_t>(base));
-        shadowStore.assign(size + 2 * kGuard, 0xa5);
+        span = size;
+        // The arena, when the parent reserved it: its second part filled with a pattern (memory a real allocation
+        // would hand out is not zero; a field one side forgets to set then shows).
+        const DWORD at = ArenaBase(base, size);
+        MEMORY_BASIC_INFORMATION m{};
+        std::vector<void *> probe(4);
+        ULONG_PTR pn = probe.size();
+        DWORD gran = 0;
+        if (VirtualQuery(reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)), &m, sizeof(m)) &&
+            m.AllocationBase == reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)) && m.State == MEM_COMMIT &&
+            m.RegionSize >= kArenaSize && GapClosed(at) &&
+            GetWriteWatch(0, reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)), kArenaSize, probe.data(), &pn,
+                          &gran) == 0) {
+            arena = at;
+            arenaSize = kArenaSize;
+            span = at + kArenaSize - base;
+            std::memset(reinterpret_cast<void *>(static_cast<std::uintptr_t>(arena)), 0, kArenaScratch);
+            std::memset(reinterpret_cast<void *>(static_cast<std::uintptr_t>(arena + kArenaScratch)), 0xcd,
+                        kArenaSize - kArenaScratch);
+            g_heap.low = arena + kArenaScratch;
+            g_heap.end = arena + kArenaSize;
+        }
+        else {
+            g_heap = Heap{};
+        }
+        scratchNext = arena;
+        shadowStore.assign(span + 2 * kGuard, 0xa5);
         shadow = shadowStore.data() + kGuard;
-        std::memcpy(shadow, img, size);
-        initial.assign(img, img + size);
-        watchBuf.resize(size / kPage + 1);
+        initial.assign(span, 0);
+        ForRegions([&](DWORD off, DWORD n) {
+            std::memcpy(shadow + off, img + off, n);
+            std::memcpy(initial.data() + off, img + off, n);
+        });
+        watchBuf.resize(span / kPage + 1);
         return true;
+    }
+
+    // Nothing committed in the gap before the arena (a write past the image's end must fault).
+    static bool GapClosed(DWORD arenaAt)
+    {
+        for (DWORD a = arenaAt - kArenaGap; a < arenaAt;) {
+            MEMORY_BASIC_INFORMATION g{};
+            if (!VirtualQuery(reinterpret_cast<void *>(static_cast<std::uintptr_t>(a)), &g, sizeof(g)) ||
+                g.State == MEM_COMMIT) {
+                return false;
+            }
+            a = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(g.BaseAddress) + g.RegionSize);
+        }
+        return true;
+    }
+
+    // The two ranges this run owns, as offsets from the image's base: the image, and the arena.
+    template <typename F> void ForRegions(F f) const
+    {
+        f(0, size);
+        if (arena) {
+            f(arena - base, arenaSize);
+        }
+    }
+
+    // The section of the image an address lies in, from the headers the image was loaded with.
+    bool SectionOf(DWORD address, DWORD *lo, DWORD *hi, DWORD *characteristics) const
+    {
+        if (initial.size() < 0x400 || address < base || address >= base + size) {
+            return false;
+        }
+        const auto get32 = [&](size_t at) {
+            u32 v = 0;
+            if (at + 4 <= size) {
+                std::memcpy(&v, initial.data() + at, 4);
+            }
+            return v;
+        };
+        const auto get16 = [&](size_t at) { return static_cast<u16>(get32(at) & 0xffffu); };
+        const u32 pe = get32(0x3c);
+        const u16 nsec = get16(pe + 6), opt = get16(pe + 20);
+        for (u32 i = 0, s = pe + 24 + opt; i < nsec && s + 40 <= size; ++i, s += 40) {
+            const u32 vsize = get32(s + 8), va = get32(s + 12), rsize = get32(s + 16);
+            const u32 n = vsize ? vsize : rsize;
+            if (address - base >= va && address - base < va + n) {
+                *lo = base + va;
+                *hi = base + va + n;
+                *characteristics = get32(s + 36);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool Owned(DWORD address, DWORD n) const
+    {
+        const DWORD end = address + n;
+        return end >= address && ((address >= base && end <= base + size) ||
+                                  (arena && address >= arena && end <= arena + arenaSize));
     }
 
     bool SentinelsOk() const
@@ -521,16 +994,45 @@ public:
             return false;
         }
         for (size_t i = 0; i < kGuard; ++i) {
-            if (shadowStore[i] != 0xa5 || shadowStore[kGuard + size + i] != 0xa5) {
+            if (shadowStore[i] != 0xa5 || shadowStore[kGuard + span + i] != 0xa5) {
                 return false;
             }
         }
         for (const Fn &f : fns) {
-            if (f.st.headSentinel != kSentinel || f.st.tailSentinel != kSentinel) {
+            if (f.st.headSentinel != kSentinel || f.st.tailSentinel != kSentinel ||
+                f.all.headSentinel != kSentinel || f.all.tailSentinel != kSentinel) {
                 return false;
             }
         }
         return true;
+    }
+
+    // The overlay's bytes into the image and the committed state.
+    void ApplyOverlay()
+    {
+        for (const OverlayByte &o : overlay) {
+            img[o.address - base] = o.value;
+            shadow[o.address - base] = o.value;
+        }
+        for (const CoverBlock &b : g_cover) {
+            if (b.armed) {
+                img[b.start - base] = 0xcc;
+                shadow[b.start - base] = 0xcc;
+            }
+        }
+    }
+
+    // Every entry patch is in the image (a patch lost when the image was put back would leave both sides' records
+    // of the calls empty, and empty records are equal).
+    void CheckPatches()
+    {
+        for (const Patch &p : g_patches) {
+            if (std::memcmp(reinterpret_cast<const void *>(static_cast<std::uintptr_t>(p.address)), p.patched, 8) !=
+                0) {
+                Fail("the entry patch of " + p.name + " is not in place");
+                return;
+            }
+        }
     }
 
     void Fail(const std::string &why)
@@ -544,22 +1046,27 @@ public:
     void Check()
     {
         sinceCheck = 0;
-        if (std::memcmp(img, shadow, size) != 0) {
-            for (DWORD i = 0; i < size; ++i) {
-                if (img[i] != shadow[i]) {
-                    Fail("the image was not put back (first at " + Hex(base + i) + ")");
-                    break;
+        ForRegions([&](DWORD off, DWORD n) {
+            if (std::memcmp(img + off, shadow + off, n) != 0) {
+                for (DWORD i = off; i < off + n; ++i) {
+                    if (img[i] != shadow[i]) {
+                        Fail("the image was not put back (first at " + Hex(base + i) + ")");
+                        break;
+                    }
                 }
             }
-        }
+        });
         if (!SentinelsOk()) {
             Fail("a sentinel of the tool's own state was overwritten");
+        }
+        if (!g_patches.empty() && cur) {
+            CheckPatches();
         }
     }
 
     void Commit(DWORD address, DWORD n)
     {
-        if (address < base || address + n > base + size || address + n < address) {
+        if (!Owned(address, n)) {
             Fail("a generator committed memory outside the image (" + Hex(address) + ")");
             return;
         }
@@ -568,22 +1075,34 @@ public:
 
     void Reset()
     {
-        std::memcpy(img, initial.data(), size);
-        std::memcpy(shadow, initial.data(), size);
+        ForRegions([&](DWORD off, DWORD n) {
+            std::memcpy(img + off, initial.data() + off, n);
+            std::memcpy(shadow + off, initial.data() + off, n);
+        });
+        if (!dropPatches) {
+            ApplyOverlay();
+        }
     }
 
     void Pages(std::vector<u32> *out)
     {
-        ULONG_PTR n = watchBuf.size();
-        DWORD gran = 0;
         out->clear();
-        if (GetWriteWatch(0, img, size, watchBuf.data(), &n, &gran) != 0) {
-            Fail("the write watch cannot be read");
-            return;
-        }
-        for (ULONG_PTR i = 0; i < n; ++i) {
-            out->push_back((reinterpret_cast<u32>(watchBuf[i]) - base) / kPage);
-        }
+        ForRegions([&](DWORD off, DWORD len) {
+            ULONG_PTR n = watchBuf.size();
+            DWORD gran = 0;
+            if (GetWriteWatch(0, img + off, len, watchBuf.data(), &n, &gran) != 0) {
+                Fail("the write watch cannot be read");
+                return;
+            }
+            for (ULONG_PTR i = 0; i < n; ++i) {
+                out->push_back((reinterpret_cast<u32>(watchBuf[i]) - base) / kPage);
+            }
+        });
+    }
+
+    void ResetWatch()
+    {
+        ForRegions([&](DWORD off, DWORD len) { ResetWriteWatch(img + off, len); });
     }
 
     void RestorePages(const std::vector<u32> &pages)
@@ -614,23 +1133,92 @@ public:
         c.outcome = kNormal;
         g_fault = {};
         BranchCounters bc{};
-        if (ours) {
+        if (ours && !allOurs) {
+            // (In the pass where every registration is ours, an inner one's marks would be counted as this
+            // function's: that pass counts no marks.)
             std::fill(perCall->begin(), perCall->end(), 0);
             bc = {perCall->data(), static_cast<int>(perCall->size()), oor};
             t_branches = &bc;
         }
-        ResetWriteWatch(img, size);
-        InterlockedExchange64(&g_callStart, Now());
+        // Each side starts with nothing allocated and nothing recorded; in the pass where everything is ours, the
+        // game's address of every registration leads to our implementation while ours runs.
+        g_heap.next = g_heap.low + (ours && skewAllocation ? 32u : 0u);
+        g_heap.n = 0;
+        side->log.n = 0;
+        side->log.dropped = 0;
+        g_log = &side->log;
+        g_coverHits.clear();
+        g_ledToOurs = 0;
+        if (ours && allOurs) {
+            for (size_t i = 0; i < g_patches.size(); ++i) {
+                if (g_patches[i].ours) {
+                    g_patchTarget[i] = const_cast<void *>(g_patches[i].ours);
+                }
+            }
+        }
+        // The time limit. Ours is given four times what the original took on top of it: an original that needed
+        // nearly the whole limit must not make ours "stuck" for being a little slower.
+        InterlockedExchange(&g_callLimitMs, static_cast<LONG>(g_timeoutMs) + (ours ? 4 * originalMs : 0));
+        ResetWatch();
+        const LONGLONG began = Now();
+        InterlockedExchange64(&g_callStart, began);
         InterlockedIncrement(&g_callSeq);
         OfflineCall();
+        if (!ours) {
+            originalMs = static_cast<LONG>((Now() - began) * 1000 / Freq());
+        }
         t_branches = nullptr;
+        g_log = nullptr;
+        for (size_t i = 0; i < g_patches.size(); ++i) {
+            g_patchTarget[i] = g_patches[i].trampoline;
+        }
         side->call = c;
         side->fault = g_fault;
+        side->blockCount = g_heap.n;
+        std::memcpy(side->blocks, g_heap.blocks, sizeof(Buffer) * static_cast<size_t>(g_heap.n));
         Pages(&side->pages);
+    }
+
+    // Memory that is the call's own besides the registration's: what the input handed in, and what the allocation
+    // model gave this side during the call.
+    const Input *curInput = nullptr;
+    const Side *curSide = nullptr;
+    LONG originalMs = 0; // how long the original took on the running input
+    bool InExtra(DWORD a) const
+    {
+        for (int i = 0; curInput && i < curInput->bufferCount; ++i) {
+            if (a >= curInput->buffers[i].address && a - curInput->buffers[i].address < curInput->buffers[i].size) {
+                return true;
+            }
+        }
+        for (int i = 0; curSide && i < curSide->blockCount; ++i) {
+            if (a >= curSide->blocks[i].address && a - curSide->blocks[i].address < curSide->blocks[i].size) {
+                return true;
+            }
+        }
+        return false;
+    }
+    bool PageHasExtra(u32 p) const
+    {
+        const DWORD lo = base + p * kPage, hi = lo + kPage;
+        for (int i = 0; curInput && i < curInput->bufferCount; ++i) {
+            if (curInput->buffers[i].address < hi && curInput->buffers[i].address + curInput->buffers[i].size > lo) {
+                return true;
+            }
+        }
+        for (int i = 0; curSide && i < curSide->blockCount; ++i) {
+            if (curSide->blocks[i].address < hi && curSide->blocks[i].address + curSide->blocks[i].size > lo) {
+                return true;
+            }
+        }
+        return false;
     }
 
     bool InDeclared(DWORD a) const
     {
+        if (InExtra(a)) {
+            return true;
+        }
         const Implementation &im = cur->reg->impl;
         for (int i = 0; i < im.writeCount; ++i) {
             const Region &r = im.writes[i];
@@ -647,6 +1235,9 @@ public:
 
     bool PageHasDeclared(u32 p) const
     {
+        if (PageHasExtra(p)) {
+            return true;
+        }
         const Implementation &im = cur->reg->impl;
         const DWORD lo = base + p * kPage, hi = lo + kPage;
         for (int i = 0; i < im.writeCount; ++i) {
@@ -750,9 +1341,50 @@ public:
         return "";
     }
 
+    Stats &CurStats()
+    {
+        return allOurs ? cur->all : cur->st;
+    }
+
+    std::string EventText(const Event &e) const
+    {
+        std::string t = e.kind == 0 ? (e.id < g_patches.size() ? g_patches[e.id].name : "?")
+                                    : (e.id < g_imports.size() ? g_imports[e.id].name : "?");
+        t += "(";
+        for (int i = 0; i < e.count; ++i) {
+            t += (i ? ", " : "") + std::to_string(static_cast<s32>(e.args[i]));
+        }
+        return t + ")";
+    }
+
+    // "" when the two sides entered the same callees and reached the same imports, in the same order with the same
+    // arguments; otherwise what differs first.
+    std::string EventsDiffer(const EventLog &o, const EventLog &n) const
+    {
+        const size_t common = std::min(o.n, n.n);
+        for (size_t i = 0; i < common; ++i) {
+            const Event &a = o.e[i], &b = n.e[i];
+            if (a.kind != b.kind || a.id != b.id || a.count != b.count ||
+                std::memcmp(a.args, b.args, sizeof(u32) * a.count) != 0) {
+                return "call " + std::to_string(i + 1) + ": the original " + EventText(a) + ", ours " + EventText(b);
+            }
+        }
+        if (o.n != n.n || o.dropped != n.dropped) {
+            std::string t = "the original made " + std::to_string(o.n + o.dropped) + " call(s), ours " +
+                            std::to_string(n.n + n.dropped);
+            if (o.n != n.n) {
+                const EventLog &more = o.n > n.n ? o : n;
+                t += std::string("; the first one only ") + (o.n > n.n ? "the original" : "ours") + " made: " +
+                     EventText(more.e[common]);
+            }
+            return t;
+        }
+        return "";
+    }
+
     void Record(const Input &in, const char *what, const Side &so, const Side &sn, DWORD addr)
     {
-        Stats &st = cur->st;
+        Stats &st = CurStats();
         ++st.differences;
         if (st.diffsByPhase.size() <= static_cast<size_t>(phaseIndex)) {
             st.diffsByPhase.resize(static_cast<size_t>(phaseIndex) + 1, 0);
@@ -773,7 +1405,8 @@ public:
         if (addr) {
             t += "; first different byte " + Hex(addr);
         }
-        t += "; " + phase + ", seed " + std::to_string(seed) + ", input " + std::to_string(seq);
+        t += "; " + phase + (allOurs ? ", every registration ours" : "") + ", seed " + std::to_string(seed) +
+             ", input " + std::to_string(seq - 1);
         st.diffs.push_back({t});
     }
 
@@ -799,10 +1432,14 @@ public:
         if (!invalid.empty() || reproDone) {
             return false;
         }
-        Stats &st = cur->st;
+        Stats &st = CurStats();
+        newMarks = 0;
+        if (stopAfter > 0 && st.differences >= stopAfter) {
+            return false;
+        }
         const long mySeq = seq++;
         const bool repro = !reproName.empty();
-        if (repro && (reproName != cur->reg->name || reproPhase != phaseIndex || reproSeq != mySeq)) {
+        if (repro && (allOurs || reproName != cur->reg->name || reproPhase != phaseIndex || reproSeq != mySeq)) {
             return true;
         }
         if (repro && !reproSave.empty()) {
@@ -824,7 +1461,53 @@ public:
         static std::vector<long> perCall;
         perCall.assign(static_cast<size_t>(nm), 0);
         long oor = 0;
-        RunSide(cur->reg->address, in, &so, false, nullptr, nullptr);
+        curInput = &in;
+        // The original: at its address; when its entry is patched (for the other functions' calls of it), past the
+        // patch, so that nothing of ours runs on the stack the original is about to use.
+        const DWORD original =
+            cur->ownPatch >= 0 ? reinterpret_cast<DWORD>(g_patches[static_cast<size_t>(cur->ownPatch)].trampoline)
+                               : cur->reg->address;
+        RunSide(original, in, &so, false, nullptr, nullptr);
+        if (coverage) {
+            // Only the original runs. A run of code counts as reached when the call it was reached in returned; one
+            // reached only in calls that did not gets its breakpoint back.
+            ++st.coverCalls;
+            st.coverReturned += so.call.outcome == kNormal;
+            for (int i : g_coverHits) {
+                CoverBlock &b = g_cover[static_cast<size_t>(i)];
+                if (so.call.outcome == kNormal) {
+                    b.state = 2;
+                }
+                else if (b.state < 2) {
+                    b.state = 1;
+                    b.armed = true;
+                    img[b.start - base] = 0xcc;
+                    shadow[b.start - base] = 0xcc;
+                }
+            }
+            RestorePages(so.pages);
+            if (so.call.outcome == kTimeout) {
+                ++st.voided;
+            }
+            if (st.voided >= 8 && st.voided * 100 > st.coverCalls) {
+                Fail(std::string(cur->reg->name) + ": the original was stuck in more than 1% of the calls");
+            }
+            if (++sinceCheck >= kCheckEvery) {
+                Check();
+            }
+            return invalid.empty();
+        }
+        if (so.call.outcome == kTimeout) {
+            // A stuck original: the input is void, ours is not run for it. When this is more than the odd input the
+            // function's inputs are not ones it can be compared on, and going on would take the time limit for
+            // every one of them: the run ends here.
+            RestorePages(so.pages);
+            ++st.voided;
+            if (st.voided >= 8 && st.voided * 100 > st.calls) {
+                Fail(std::string(cur->reg->name) + ": the original was stuck in more than 1% of the calls");
+            }
+            return invalid.empty();
+        }
         saved.resize(so.pages.size() * kPage);
         for (size_t i = 0; i < so.pages.size(); ++i) {
             std::memcpy(&saved[i * kPage], img + so.pages[i] * kPage, kPage);
@@ -866,8 +1549,38 @@ public:
             nc[i] = img + sn.pages[i] * kPage;
         }
         long sameO = 0, sameN = 0;
+        curSide = &so;
         const DWORD outO = OutsideDeclared(so.pages, oc.data(), &sameO);
+        curSide = &sn;
         const DWORD outN = OutsideDeclared(sn.pages, nc.data(), &sameN);
+        curSide = nullptr;
+        // The allocation model must have given the two sides the same block for the same request: anything else is
+        // the model's error, and what the sides wrote through those addresses was not compared.
+        for (size_t i = 0; i < so.log.n && i < sn.log.n; ++i) {
+            const Event &a = so.log.e[i], &b = sn.log.e[i];
+            if (a.kind != b.kind || a.id != b.id || a.count != b.count ||
+                std::memcmp(a.args, b.args, sizeof(u32) * a.count) != 0) {
+                break;
+            }
+            if (a.kind == 1 && a.result != b.result) {
+                Fail("the import model of " + g_imports[a.id].name + " gave the two sides different values (" +
+                     Hex(a.result) + ", " + Hex(b.result) + ")");
+                break;
+            }
+        }
+        if (so.log.dropped || sn.log.dropped) {
+            Fail(std::string(cur->reg->name) + ": a call made more calls than the record holds (" +
+                 std::to_string(kMaxEvents) + "): they were not compared");
+        }
+        // The memory an input hands in must be scratch memory this function's inputs were given.
+        for (int i = 0; i < in.bufferCount; ++i) {
+            const Buffer &b = in.buffers[i];
+            if (!arena || b.address < arena || b.address + b.size > scratchNext || b.address + b.size < b.address) {
+                Fail(std::string(cur->reg->name) + ": an input hands in memory that is not scratch memory (" +
+                     Hex(b.address) + ")");
+            }
+        }
+        const std::string eventsDiffer = EventsDiffer(so.log, sn.log);
         st.sameValuePages += sameO;
         st.pagesWritten += static_cast<long>(so.pages.size());
         if (skipRestoreOnce && !sn.pages.empty() &&
@@ -943,6 +1656,12 @@ public:
             st.edxDiffs += so.call.edxOut != sn.call.edxOut;
             st.flagsDiffs += ((so.call.flagsOut ^ sn.call.flagsOut) & 0xcd5u) != 0; // OF DF SF ZF AF PF CF
         }
+        if (!differs && !eventsDiffer.empty()) {
+            // Everything the call left is the same, and yet the two sides did not make the same calls.
+            Record(in, ("the calls made differ, the result is the same (" + eventsDiffer + ")").c_str(), so, sn, 0);
+            ++st.callsOnlyDifferences;
+            differs = true;
+        }
         if (oo != kTimeout && outN && !outO && !differs) {
             // Ours wrote outside its declared memory where the original did not write (the same value).
             if (in.inDomain) {
@@ -972,6 +1691,7 @@ public:
             }
             ++st.comparedByPhase[static_cast<size_t>(phaseIndex)];
             ++(in.inDomain ? st.comparedInDomain : st.comparedOutOfDomain);
+            st.ledToOurs += g_ledToOurs; // (of ours' side, which ran last; also when the call differs)
             const int na = std::min(cur->reg->convention.args, kMaxArgs);
             for (int i = 0; i < na; ++i) {
                 if (!st.argSeen || in.args[i] < st.argMin[i]) {
@@ -984,7 +1704,20 @@ public:
             st.argSeen = st.argSeen || na > 0;
             if (!differs) {
                 for (int k = 0; k < nm; ++k) {
+                    newMarks += perCall[static_cast<size_t>(k)] && !st.marks[static_cast<size_t>(k)];
                     st.marks[static_cast<size_t>(k)] += perCall[static_cast<size_t>(k)];
+                }
+                for (size_t i = 0; i < so.log.n; ++i) {
+                    const Event &e = so.log.e[i];
+                    if (e.kind == 1) {
+                        ++st.importsPassed;
+                        continue;
+                    }
+                    for (size_t k = 0; k < cur->callees.size(); ++k) {
+                        if (cur->callees[k].patch == e.id) {
+                            ++st.calleeEntered[k];
+                        }
+                    }
                 }
             }
         }
@@ -1041,27 +1774,185 @@ void Feed::Reset()
 {
     s_->Reset();
 }
+DWORD Feed::Scratch(DWORD size)
+{
+    const DWORD want = (std::max<DWORD>(size, 1) + 15u) & ~15u;
+    if (!s_->arena || want < size || want > s_->arena + kArenaScratch - s_->scratchNext) {
+        return 0;
+    }
+    const DWORD a = s_->scratchNext;
+    s_->scratchNext += want + 16;
+    return a;
+}
+DWORD Feed::ImageBase() const
+{
+    return s_->base;
+}
+DWORD Feed::ImageSize() const
+{
+    return s_->size;
+}
+const Replaced *Feed::Registration() const
+{
+    return s_->cur->reg;
+}
+int Feed::NewMarks() const
+{
+    return s_->newMarks;
+}
+bool Feed::Far() const
+{
+    return s_->farInputs;
+}
+void Feed::Note(const std::string &text)
+{
+    s_->notes.push_back(text);
+}
+bool Feed::WideArguments() const
+{
+    return s_->inputMode == 3;
+}
+const unsigned char *Feed::LoadedImage() const
+{
+    return s_->initial.data();
+}
+bool Feed::Writable(DWORD address) const
+{
+    DWORD lo = 0, hi = 0, characteristics = 0;
+    return s_->SectionOf(address, &lo, &hi, &characteristics) && (characteristics & 0x80000000u) != 0;
+}
 
 namespace {
+
+// One argument from fixed classes. A function that writes memory gets no argument that could be an address far
+// away (an index it multiplies would lead its writes anywhere, also into this program's own memory, which nothing
+// here can watch).
+s32 GenericArgument(Feed &f, bool writes)
+{
+    switch (f.Rnd(0, 9)) {
+    case 0: return f.Rnd(-1, 1);
+    case 1: return writes ? f.Rnd(-2, 2) : (f.Rnd(0, 1) ? 0x7fffffff : static_cast<s32>(0x80000000u));
+    case 2: return writes ? f.Rnd(-300, 300) : static_cast<s32>(f.Bits());
+    case 3: return f.Rnd(3990, 4010);
+    case 4: return f.Rnd(-300, 300);
+    default: return f.Rnd(0, 255);
+    }
+}
 
 // The generic generator: every argument from fixed classes, the state as it is.
 void Generic(Feed &f)
 {
     const int n = 20000 * f.Scale();
+    const bool writes = f.Registration()->impl.kind != Kind::kPure && !f.WideArguments();
     for (int i = 0; i < n; ++i) {
         Input in;
         for (int a = 0; a < kMaxArgs; ++a) {
-            switch (f.Rnd(0, 9)) {
-            case 0: in.args[a] = f.Rnd(-1, 1); break;
-            case 1: in.args[a] = f.Rnd(0, 1) ? 0x7fffffff : static_cast<s32>(0x80000000u); break;
-            case 2: in.args[a] = static_cast<s32>(f.Bits()); break;
-            case 3: in.args[a] = f.Rnd(3990, 4010); break;
-            case 4: in.args[a] = f.Rnd(-300, 300); break;
-            default: in.args[a] = f.Rnd(0, 255); break;
-            }
+            in.args[a] = GenericArgument(f, writes);
         }
         in.inDomain = false; // a generic input is not known to be in any domain
         if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+
+// The generator that reads the code: the absolute addresses the original's instructions name (its own and those of
+// the functions it calls directly, two levels down) are where it reads its state from. Each round changes a few bytes
+// at or after one of them and compares one generic input; a change that led to a mark not reached before is kept, the
+// others are taken back most of the time. Nothing it gives is known to be in a domain.
+void FromCode(Feed &f)
+{
+    const Replaced *reg = f.Registration();
+    const DWORD low = f.ImageBase(), high = low + f.ImageSize();
+    std::vector<CodeRef> refs;
+    std::vector<DWORD> todo{reg->address}, seen;
+    for (int depth = 0; depth < 3 && !todo.empty(); ++depth) {
+        std::vector<DWORD> next;
+        for (DWORD fn : todo) {
+            if (std::find(seen.begin(), seen.end(), fn) != seen.end() || fn < low || fn >= high) {
+                continue;
+            }
+            seen.push_back(fn);
+            const CodeMap m = MapFunction(fn, low, high, f.LoadedImage()); // (the image itself may have patches)
+            refs.insert(refs.end(), m.refs.begin(), m.refs.end());
+            next.insert(next.end(), m.calls.begin(), m.calls.end());
+        }
+        todo = next;
+    }
+    // Only addresses in the image that are not code of the functions read (their own bytes are not state).
+    std::vector<CodeRef> use;
+    for (const CodeRef &r : refs) {
+        if (r.address < high - 0x100 && f.Writable(r.address)) {
+            use.push_back(r);
+        }
+    }
+    const bool writes = reg->impl.kind != Kind::kPure;
+    const int n = 20000 * f.Scale();
+    struct Undo {
+        DWORD address;
+        u8 old[8];
+    };
+    std::vector<CodeRef> arrays;
+    for (const CodeRef &r : use) {
+        if (r.indexed) {
+            arrays.push_back(r);
+        }
+    }
+    f.Note(std::string(reg->name) + ": inputs from the code: " + std::to_string(use.size()) +
+           " address(es) its code and its callees' name in the exe's data, " + std::to_string(arrays.size()) +
+           " of them an array's base; " + std::to_string(seen.size()) + " function(s) read");
+    for (int i = 0; i < n; ++i) {
+        // Now and then a whole stretch after an array's base gets values of one kind (a grid or a table of records
+        // filled, rather than one cell of it): kept, whatever it leads to.
+        if (!arrays.empty() && i % 250 == 0) {
+            const CodeRef &r = arrays[static_cast<size_t>(f.Rnd(0, static_cast<int>(arrays.size()) - 1))];
+            const DWORD room = std::min<DWORD>(high - 0x100 - r.address, 0x40000);
+            const int width = 1 << f.Rnd(0, 2);
+            const int kind = f.Rnd(0, 4);
+            u8 *p = f.At<u8>(r.address);
+            for (DWORD k = 0; k + 4 <= room; k += static_cast<DWORD>(width)) {
+                const s32 v = kind == 0 ? f.Rnd(0, 3)
+                                        : kind == 1 ? f.Rnd(0, 40)
+                                                    : kind == 2 ? f.Rnd(-2, 600) : kind == 3 ? f.Rnd(0, 255) : 0;
+                std::memcpy(p + k, &v, static_cast<size_t>(width));
+            }
+            f.Commit(r.address, room);
+        }
+        std::vector<Undo> undo;
+        const int changes = use.empty() ? 0 : f.Rnd(0, 3);
+        for (int c = 0; c < changes; ++c) {
+            const CodeRef &r = use[static_cast<size_t>(f.Rnd(0, static_cast<int>(use.size()) - 1))];
+            // One variable: the dword itself. An array's base: a few bytes somewhere in its first part.
+            DWORD at = r.address;
+            if (r.indexed) {
+                const DWORD room = std::min<DWORD>(high - 0x100 - r.address, 0x120000);
+                at += f.Bits() % room;
+            }
+            Undo u{at, {}};
+            u8 *p = f.At<u8>(at);
+            std::memcpy(u.old, p, 8);
+            undo.push_back(u);
+            const s32 v = GenericArgument(f, true);
+            switch (f.Rnd(0, 3)) {
+            case 0: p[0] = static_cast<u8>(v); break;
+            case 1: std::memcpy(p, &v, 2); break;
+            default: std::memcpy(p, &v, 4); break;
+            }
+            f.Commit(at, 8);
+        }
+        Input in;
+        for (int a = 0; a < kMaxArgs; ++a) {
+            in.args[a] = GenericArgument(f, writes);
+        }
+        in.inDomain = false;
+        const bool go = f.Compare(in);
+        if (!f.NewMarks() && f.Rnd(0, 9)) {
+            for (size_t k = undo.size(); k-- > 0;) {
+                std::memcpy(f.At<u8>(undo[k].address), undo[k].old, 8);
+                f.Commit(undo[k].address, 8);
+            }
+        }
+        if (!go) {
             return;
         }
     }
@@ -1154,6 +2045,8 @@ struct RunConfig {
     std::string exeSha;
     std::vector<std::string> importNames;
     std::string reserved;
+    std::vector<CalleeArgs> calleeArgs;
+    std::vector<const Replaced *> registrations; // every registration of the build (also those not compared now)
 };
 
 Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string *json)
@@ -1164,7 +2057,8 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                   "calls", "compared", "in-domain", "outside", "diffs", "b-fault", "trunc", "void", "marks",
                   "same-pg");
     out += line;
-    long totalMarks = 0, reachedMarks = 0, totalCompared = 0, totalDiffs = 0;
+    long totalMarks = 0, reachedMarks = 0, totalCompared = 0, totalDiffs = 0, allOursCompared = 0;
+    int allOursFunctions = 0;
     std::vector<std::string> incomplete, details;
     for (const Fn &f : s.fns) {
         const Stats &st = f.st;
@@ -1200,7 +2094,10 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             details.push_back(std::string("  ") + f.reg->name + ": no compared call in the domain");
             incomplete.push_back(std::string(f.reg->name) + " domain");
         }
-        if (st.compared == 0) {
+        // (A run that ends a function's inputs at its first differences has, for a function with a difference,
+        // compared little on purpose: the checks that something was compared at all are not for it.)
+        const bool cutShort = s.stopAfter > 0 && (st.differences || f.all.differences);
+        if (st.compared == 0 && !cutShort) {
             s.Fail(std::string(f.reg->name) + " was compared 0 times");
         }
         if (st.markOutOfRange) {
@@ -1225,6 +2122,69 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                           "  %s: counted apart: eax outside the mask %ld, ecx %ld, edx %ld, flags %ld\n", f.reg->name,
                           st.eaxOutsideMask, st.ecxDiffs, st.edxDiffs, st.flagsDiffs);
             details.push_back(std::string(line, std::strlen(line) - 1));
+        }
+        // The calls: each callee of the registration must have been entered in a compared call (a callee never
+        // entered was not compared at all), and the pass where every registration is ours must have compared.
+        if (f.reg->calls.count) {
+            std::string c = std::string("  ") + f.reg->name + ": callees entered in compared calls:";
+            for (size_t k = 0; k < f.callees.size(); ++k) {
+                const CalleeInfo &p = f.callees[k];
+                c += " " + p.name + " " + std::to_string(st.calleeEntered[k]) +
+                     (p.args < 0 ? " (order and number only)" : " (with " + std::to_string(p.args) + " arguments)");
+                if (!st.calleeEntered[k]) {
+                    incomplete.push_back(std::string(f.reg->name) + " callees");
+                }
+            }
+            details.push_back(c);
+            if (s.noAllOurs) {
+                details.push_back(std::string("  ") + f.reg->name +
+                                  ": the pass with every registration ours was not run");
+                incomplete.push_back(std::string(f.reg->name) + " every registration ours not run");
+            }
+            else {
+                std::snprintf(line, sizeof(line),
+                              "  %s: every registration ours: %ld compared calls, %ld differences; entries of "
+                              "registrations that led to our implementations: %ld",
+                              f.reg->name, f.all.compared, f.all.differences, f.all.ledToOurs);
+                details.push_back(line);
+                if (f.all.compared == 0 && !cutShort) {
+                    s.Fail(std::string(f.reg->name) + " was compared 0 times with every registration ours");
+                }
+                // A callee that is a registration must have been entered as ours in that pass: otherwise the pass
+                // ran the original inside and compared nothing new.
+                bool oursCallee = false;
+                for (int k = 0; k < f.reg->calls.count; ++k) {
+                    oursCallee = oursCallee || f.reg->calls.list[k].kind == CalleeKind::kOurs;
+                }
+                if (oursCallee && f.all.ledToOurs == 0 && !cutShort) {
+                    s.Fail(std::string(f.reg->name) +
+                           ": with every registration ours, no entry led to our implementation of a callee");
+                }
+                for (const Diff &d : f.all.diffs) {
+                    details.push_back(std::string("  ") + f.reg->name + ": " + d.text);
+                }
+                totalDiffs += f.all.differences;
+                allOursCompared += f.all.compared;
+                ++allOursFunctions;
+            }
+        }
+        if (st.importsPassed) {
+            details.push_back(std::string("  ") + f.reg->name + ": imports the calls went on from: " +
+                              std::to_string(st.importsPassed));
+        }
+        if (st.voided || f.all.voided) {
+            // An input the original was stuck on was not compared at all.
+            details.push_back(std::string("  ") + f.reg->name + ": inputs on which the original was stuck, not " +
+                              "compared: " + std::to_string(st.voided + f.all.voided));
+            incomplete.push_back(std::string(f.reg->name) + " stuck inputs");
+        }
+        if (f.all.calls && f.all.voided * 100 > f.all.calls) {
+            s.Fail(std::string(f.reg->name) + ": the original was stuck in more than 1% of the calls");
+        }
+        if (st.callsOnlyDifferences || f.all.callsOnlyDifferences) {
+            details.push_back(std::string("  ") + f.reg->name +
+                              ": THE CALLS MADE DIFFER WHILE THE RESULT IS THE SAME in " +
+                              std::to_string(st.callsOnlyDifferences + f.all.callsOnlyDifferences) + " call(s)");
         }
         // The game's argument ranges and marks: what the game's reports gave, all of them together, against what was
         // compared here.
@@ -1353,10 +2313,19 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
     for (const std::string &n : s.notes) {
         out += "  note: " + n + "\n";
     }
+    if (s.farInputs) {
+        incomplete.push_back("inputs that may reach outside the image (a run that need not repeat)");
+    }
     s.Check();
     std::snprintf(line, sizeof(line), "marks: %ld of %ld reached in compared calls (%zu functions)\n", reachedMarks,
                   totalMarks, s.fns.size());
     out += line;
+    if (allOursFunctions) {
+        std::snprintf(line, sizeof(line),
+                      "every registration ours: %d function(s) that call others, %ld compared calls\n",
+                      allOursFunctions, allOursCompared);
+        out += line;
+    }
     Verdict v;
     if (!s.invalid.empty()) {
         v.kind = Verdict::kInvalid;
@@ -1368,6 +2337,10 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
         for (const Fn &f : s.fns) {
             if (f.st.differences) {
                 fs += (fs.empty() ? "" : ", ") + std::string(f.reg->name) + " " + std::to_string(f.st.differences);
+            }
+            if (f.all.differences) {
+                fs += (fs.empty() ? "" : ", ") + std::string(f.reg->name) + " with every registration ours " +
+                      std::to_string(f.all.differences);
             }
         }
         v.line = "OFFLINE: DIFFERENT (" + std::to_string(totalDiffs) + " differences in " +
@@ -1416,6 +2389,18 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             j += ",\"compared_in_domain\":" + std::to_string(st.comparedInDomain);
             j += ",\"compared_outside_domain\":" + std::to_string(st.comparedOutOfDomain);
             j += ",\"differences\":" + std::to_string(st.differences);
+            j += ",\"all_ours_compared\":" + std::to_string(f.all.compared) +
+                 ",\"all_ours_differences\":" + std::to_string(f.all.differences);
+            j += ",\"calls_only_differences\":" +
+                 std::to_string(st.callsOnlyDifferences + f.all.callsOnlyDifferences);
+            j += ",\"imports_passed\":" + std::to_string(st.importsPassed);
+            j += ",\"callees\":[";
+            for (size_t k = 0; k < f.callees.size(); ++k) {
+                const CalleeInfo &p = f.callees[k];
+                j += std::string(k ? "," : "") + "{\"name\":" + JsonString(p.name) + ",\"entered\":" +
+                     std::to_string(st.calleeEntered[k]) + ",\"arguments\":" + std::to_string(p.args) + "}";
+            }
+            j += "]";
             j += ",\"both_fault\":" + std::to_string(st.bothFault) + ",\"truncated\":" + std::to_string(st.truncated);
             j += ",\"voided\":" + std::to_string(st.voided);
             j += ",\"eax_outside_mask\":" + std::to_string(st.eaxOutsideMask) +
@@ -1450,11 +2435,250 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
     return v;
 }
 
+// The stub of entry patch i: everything saved, the entry recorded (CalleeEntered), everything put back, then on to
+// where the patch leads now (g_patchTarget[i]: the original past the patch, or our implementation).
+void WritePatchStub(u8 *s, int i)
+{
+    u8 *p = s;
+    const auto b = [&](std::initializer_list<int> bytes) {
+        for (int x : bytes) {
+            *p++ = static_cast<u8>(x);
+        }
+    };
+    const auto d = [&](u32 v) {
+        std::memcpy(p, &v, 4);
+        p += 4;
+    };
+    b({0x9c, 0x60, 0xfc, 0x54, 0x68}); // pushfd; pushad; cld; push esp; push i
+    d(static_cast<u32>(i));
+    b({0xe8});
+    d(reinterpret_cast<u32>(&CalleeEntered) - (reinterpret_cast<u32>(p) + 4));
+    b({0x83, 0xc4, 0x08, 0x61, 0x9d, 0xff, 0x25}); // add esp, 8; popad; popfd; jmp [g_patchTarget + 4 i]
+    d(reinterpret_cast<u32>(&g_patchTarget[i]));
+}
+
+// Patches the entry of every callee named in a registration's Calls, and of every registration, when any function
+// of the run calls others. The patches become part of the committed state (the overlay).
+void InstallPatches(Session &s, const RunConfig &cfg)
+{
+    g_patches.clear();
+    bool any = false;
+    for (const Fn &f : s.fns) {
+        any = any || f.reg->calls.count > 0;
+    }
+    if (!any || s.coverage) {
+        return;
+    }
+    const auto add = [&](DWORD address, const char *name, int args, bool thiscall, const void *ours) {
+        for (size_t i = 0; i < g_patches.size(); ++i) {
+            if (g_patches[i].address == address) {
+                if (ours) {
+                    g_patches[i].ours = ours;
+                }
+                if (args >= 0) {
+                    g_patches[i].args = args;
+                    g_patches[i].thiscall = thiscall;
+                }
+                return static_cast<int>(i);
+            }
+        }
+        Patch p;
+        p.address = address;
+        p.name = name;
+        p.args = args;
+        p.thiscall = thiscall;
+        p.ours = ours;
+        g_patches.push_back(p);
+        return static_cast<int>(g_patches.size()) - 1;
+    };
+    const auto bytesMatch = [&](const char *name, DWORD address, const BYTE *expect) {
+        if (std::memcmp(reinterpret_cast<const void *>(static_cast<std::uintptr_t>(address)), expect, 8) != 0) {
+            s.Fail(std::string(name) + ": the first bytes at " + Hex(address) + " are not the registration's");
+        }
+    };
+    for (Fn &f : s.fns) {
+        f.callees.clear();
+        for (int k = 0; k < f.reg->calls.count; ++k) {
+            const Callee &c = f.reg->calls.list[k];
+            CalleeInfo info;
+            if (c.kind == CalleeKind::kOurs) {
+                const Replaced *r = c.replaced;
+                bytesMatch(r->name, r->address, r->expect);
+                info.name = r->name;
+                info.args = r->convention.args;
+                info.patch = add(r->address, r->name, info.args, r->convention.conv == Conv::kThiscall, nullptr);
+                bool known = false;
+                for (const Replaced *all : cfg.registrations) {
+                    known = known || all == r;
+                }
+                if (!known) {
+                    s.Fail(std::string(f.reg->name) + ": its callee " + r->name +
+                           " is not one of the build's registrations (it could not be made ours)");
+                }
+            }
+            else {
+                bytesMatch(c.site->name, c.site->address, c.site->expect);
+                info.name = c.site->name;
+                for (const CalleeArgs &a : cfg.calleeArgs) {
+                    if (info.name == a.name) {
+                        info.args = a.args;
+                    }
+                }
+                info.patch = add(c.site->address, c.site->name, info.args, false, nullptr);
+            }
+            f.callees.push_back(info);
+        }
+    }
+    for (const Replaced *r : cfg.registrations) {
+        bytesMatch(r->name, r->address, r->expect);
+        add(r->address, r->name, -1, false, r->impl.fn);
+    }
+    // An argument count given for a callee no registration names is a mistake (a mistyped name would otherwise
+    // leave that callee's arguments uncompared without a word).
+    for (const CalleeArgs &a : cfg.calleeArgs) {
+        bool named = false;
+        const auto look = [&](const Replaced *r) {
+            for (int k = 0; k < r->calls.count; ++k) {
+                const Callee &c = r->calls.list[k];
+                named = named || (c.kind == CalleeKind::kTwice && std::strcmp(c.site->name, a.name) == 0);
+            }
+        };
+        for (const Replaced *r : cfg.registrations) {
+            look(r);
+        }
+        for (const Fn &f : s.fns) {
+            look(f.reg);
+        }
+        if (!named) {
+            s.Fail(std::string("an argument count is given for ") + a.name + ", which no registration calls");
+        }
+    }
+    for (Fn &f : s.fns) { // (a run of some of the build's functions: they are registrations too)
+        f.ownPatch = add(f.reg->address, f.reg->name, -1, false, f.reg->impl.fn);
+    }
+    const auto giveUp = [&] {
+        g_patches.clear();
+        for (Fn &f : s.fns) {
+            f.ownPatch = -1;
+        }
+    };
+    if (!s.invalid.empty()) {
+        giveUp();
+        return;
+    }
+    if (!g_patchCode) {
+        g_patchCode = static_cast<u8 *>(VirtualAlloc(nullptr, kMaxPatches * 32, MEM_RESERVE | MEM_COMMIT,
+                                                     PAGE_EXECUTE_READWRITE));
+    }
+    const MH_STATUS init = MH_Initialize();
+    if (!g_patchCode || g_patches.size() > static_cast<size_t>(kMaxPatches) ||
+        (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED)) {
+        s.Fail("the entry patches could not be set up");
+        giveUp();
+        return;
+    }
+    const std::vector<u8> before(s.img, s.img + s.size);
+    for (size_t i = 0; i < g_patches.size(); ++i) {
+        Patch &p = g_patches[i];
+        u8 *stub = g_patchCode + 32 * i;
+        WritePatchStub(stub, static_cast<int>(i));
+        void *target = reinterpret_cast<void *>(static_cast<std::uintptr_t>(p.address));
+        if (MH_CreateHook(target, stub, &p.trampoline) != MH_OK || MH_EnableHook(target) != MH_OK) {
+            s.Fail("the entry of " + p.name + " at " + Hex(p.address) + " could not be patched");
+            break;
+        }
+        g_patchTarget[i] = p.trampoline;
+        std::memcpy(p.patched, target, 8);
+        if (*static_cast<const u8 *>(target) != 0xe9 && *static_cast<const u8 *>(target) != 0xeb) {
+            s.Fail("the entry of " + p.name + " does not start with the patch's jump");
+            break;
+        }
+    }
+    FlushInstructionCache(GetCurrentProcess(), g_patchCode, kMaxPatches * 32);
+    for (DWORD k = 0; k < s.size; ++k) {
+        if (s.img[k] != before[k]) {
+            s.overlay.push_back({s.base + k, s.img[k]});
+        }
+    }
+    s.ApplyOverlay();
+    s.CheckPatches();
+}
+
+void RemovePatches(Session &s)
+{
+    for (const Patch &p : g_patches) {
+        void *target = reinterpret_cast<void *>(static_cast<std::uintptr_t>(p.address));
+        MH_DisableHook(target);
+        MH_RemoveHook(target);
+    }
+    g_patches.clear();
+    for (Fn &f : s.fns) {
+        f.ownPatch = -1;
+    }
+    s.overlay.clear();
+}
+
+// A coverage run: the straight runs of each registration's code, and of each of its callees that is still the
+// original, each with a breakpoint while that function's inputs run.
+void MapCoverage(Session &s)
+{
+    g_cover.clear();
+    s.coverMaps.clear();
+    s.coverRows.clear();
+    s.coverEntries.clear();
+    s.coverRowFn.clear();
+    const auto addRow = [&](const std::string &name, DWORD entry, int fn) {
+        DWORD lo = 0, hi = 0, characteristics = 0;
+        if (!s.SectionOf(entry, &lo, &hi, &characteristics)) {
+            s.Fail(name + ": its code is not in the image (coverage needs the image's code)");
+            return;
+        }
+        const int row = static_cast<int>(s.coverRows.size());
+        s.coverRows.push_back(name);
+        s.coverEntries.push_back(entry);
+        s.coverRowFn.push_back(fn);
+        s.coverMaps.push_back(MapFunction(entry, lo, hi));
+        for (const CodeBlock &b : s.coverMaps.back().blocks) {
+            bool known = false;
+            for (const CoverBlock &c : g_cover) {
+                known = known || c.start == b.start;
+            }
+            if (known) {
+                continue; // code two rows share is measured in the first
+            }
+            CoverBlock c;
+            c.start = b.start;
+            c.size = b.size;
+            c.row = row;
+            c.original = s.initial[b.start - s.base];
+            g_cover.push_back(c);
+        }
+    };
+    for (size_t i = 0; i < s.fns.size(); ++i) {
+        const Replaced *r = s.fns[i].reg;
+        addRow(r->name, r->address, static_cast<int>(i));
+        for (int k = 0; k < r->calls.count; ++k) {
+            const Callee &c = r->calls.list[k];
+            if (c.kind == CalleeKind::kTwice) {
+                addRow(std::string(r->name) + " > " + c.site->name, c.site->address, static_cast<int>(i));
+            }
+        }
+    }
+    std::sort(g_cover.begin(), g_cover.end(),
+              [](const CoverBlock &a, const CoverBlock &b) { return a.start < b.start; });
+    g_coverHits.reserve(g_cover.size() + 1);
+    g_coverShadow = s.shadow;
+    g_coverBase = s.base;
+}
+
 void RunFunctions(Session &s, const RunConfig &cfg)
 {
     for (Fn &f : s.fns) {
-        f.st.marks.assign(static_cast<size_t>(f.reg->branches.count), 0);
-        f.st.marksAny.assign(static_cast<size_t>(f.reg->branches.count), 0);
+        for (Stats *st : {&f.st, &f.all}) {
+            st->marks.assign(static_cast<size_t>(f.reg->branches.count), 0);
+            st->marksAny.assign(static_cast<size_t>(f.reg->branches.count), 0);
+            st->calleeEntered.assign(static_cast<size_t>(f.reg->calls.count), 0);
+        }
     }
     // The first bytes of every registration, before anything runs.
     for (Fn &f : s.fns) {
@@ -1467,44 +2691,192 @@ void RunFunctions(Session &s, const RunConfig &cfg)
     if (!s.invalid.empty()) {
         return;
     }
+    InstallPatches(s, cfg);
+    g_cover.clear();
+    if (s.coverage) {
+        MapCoverage(s);
+    }
     Feed feed(&s);
-    auto runPhase = [&](Fn &f, Generate g, int phaseIndex, const std::string &phase) {
-        s.cur = &f;
-        s.phase = phase;
-        s.phaseIndex = phaseIndex;
-        s.seq = 0;
-        s.rng.seed(s.seed ^ Fnv(f.reg->name) ^ (static_cast<u32>(phaseIndex) * 0x9e3779b9u));
-        const LONGLONG t0 = Now();
-        (g ? g : Generic)(feed);
-        f.st.seconds += static_cast<double>(Now() - t0) / static_cast<double>(Freq());
-        s.Check();
+    // The state a function's inputs start from: the image as loaded (with the overlay), a snapshot over it.
+    const auto prepare = [&](int phaseIndex) {
+        s.snapshot = phaseIndex > 0;
+        s.Reset();
+        if (phaseIndex > 0) {
+            const Snapshot &sn = cfg.snapshots[static_cast<size_t>(phaseIndex) - 1];
+            std::memcpy(s.img + (sn.address - s.base), sn.bytes.data(), sn.size);
+            s.Commit(sn.address, sn.size);
+        }
+        s.scratchNext = s.arena;
+    };
+    const auto runPhase = [&](Fn &f, Generate g, int phaseIndex, const std::string &phase) {
+        // Once with only this function ours; then, for a function that calls others, once more with every
+        // registration ours in ours' side (the same inputs: the same seed).
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 1 && (!f.reg->calls.count || s.noAllOurs || s.coverage || g_patches.empty())) {
+                break;
+            }
+            if (!s.invalid.empty() || s.reproDone) {
+                break;
+            }
+            prepare(phaseIndex);
+            s.allOurs = pass == 1;
+            s.cur = &f;
+            s.phase = phase;
+            s.phaseIndex = phaseIndex;
+            s.seq = 0;
+            s.rng.seed(s.seed ^ Fnv(f.reg->name) ^ (static_cast<u32>(phaseIndex) * 0x9e3779b9u));
+            for (Patch &p : g_patches) {
+                p.record = false;
+            }
+            for (const CalleeInfo &c : f.callees) {
+                g_patches[static_cast<size_t>(c.patch)].record = true;
+            }
+            if (!g_patches.empty()) {
+                s.CheckPatches();
+            }
+            for (CoverBlock &b : g_cover) {
+                b.armed = b.state < 2 && &s.fns[static_cast<size_t>(s.coverRowFn[static_cast<size_t>(b.row)])] == &f;
+            }
+            if (!s.dropPatches) {
+                s.ApplyOverlay();
+            }
+            Generate run = g ? g : Generic;
+            if (s.inputMode == 1 || s.inputMode == 3) {
+                run = Generic;
+            }
+            else if (s.inputMode == 2) {
+                run = phaseIndex == 0 ? FromCode : Generic;
+            }
+            const LONGLONG t0 = Now();
+            if (s.invalid.empty()) {
+                run(feed);
+            }
+            (s.allOurs ? f.all : f.st).seconds += static_cast<double>(Now() - t0) / static_cast<double>(Freq());
+            for (CoverBlock &b : g_cover) {
+                if (b.armed) {
+                    b.armed = false;
+                    s.img[b.start - s.base] = b.original;
+                    s.shadow[b.start - s.base] = b.original;
+                }
+            }
+            s.Check();
+        }
+        s.allOurs = false;
     };
     for (Fn &f : s.fns) {
-        if (!s.invalid.empty() || s.reproDone) {
-            return;
-        }
-        s.snapshot = false;
-        s.Reset();
         runPhase(f, f.synthetic, 0, "synthetic");
     }
     for (size_t i = 0; i < cfg.snapshots.size(); ++i) {
-        const Snapshot &sn = cfg.snapshots[i];
         for (Fn &f : s.fns) {
-            if (!s.invalid.empty() || s.reproDone) {
-                return;
-            }
-            s.snapshot = true;
-            s.Reset();
-            std::memcpy(s.img + (sn.address - s.base), sn.bytes.data(), sn.size);
-            s.Commit(sn.address, sn.size);
             runPhase(f, f.real, static_cast<int>(i) + 1, "snapshot " + std::to_string(i + 1));
         }
     }
+    RemovePatches(s);
     s.snapshot = false;
     s.Reset();
 }
 
+// A coverage run's table: for each registration's code (and each callee that is still the original), how many of its
+// straight runs the inputs reached in a call that returned. A measurement: its line is not one of the four verdicts.
+Verdict DecideCoverage(Session &s, std::string *text, std::string *json)
+{
+    std::string out, j = "{\"format\":1,\"complete\":true,\"coverage\":[";
+    char line[512];
+    std::snprintf(line, sizeof(line), "%-52s %7s %7s %9s %6s %7s %8s %9s %10s\n", "code", "runs", "reached",
+                  "no-return", "never", "bytes", "reached", "returned", "unknown");
+    out += line;
+    long allRuns = 0, allReached = 0;
+    std::vector<std::string> details;
+    for (size_t r = 0; r < s.coverRows.size(); ++r) {
+        const CodeMap &m = s.coverMaps[r];
+        long runs = 0, reached = 0, abnormal = 0, never = 0, bytes = 0, reachedBytes = 0;
+        std::string missing, abnormalList, every;
+        for (const CoverBlock &b : g_cover) {
+            if (b.row != static_cast<int>(r)) {
+                continue;
+            }
+            {
+                char t[40];
+                std::snprintf(t, sizeof(t), "%s0x%06lx+%lu", every.empty() ? "" : " ", b.start, b.size);
+                every += t;
+            }
+            ++runs;
+            bytes += b.size;
+            if (b.state == 2) {
+                ++reached;
+                reachedBytes += b.size;
+            }
+            else {
+                char t[40];
+                std::snprintf(t, sizeof(t), " 0x%06lx+%lu", b.start, b.size);
+                (b.state == 1 ? abnormalList : missing) += t;
+                ++(b.state == 1 ? abnormal : never);
+            }
+        }
+        const Fn &f = s.fns[static_cast<size_t>(s.coverRowFn[r])];
+        const int unknown = m.indirectJumps + m.undecoded;
+        std::snprintf(line, sizeof(line), "%-52s %7ld %7ld %9ld %6ld %7ld %8ld %9ld %10d\n", s.coverRows[r].c_str(),
+                      runs, reached, abnormal, never, bytes, reachedBytes, f.st.coverReturned, unknown);
+        out += line;
+        allRuns += runs;
+        allReached += reached;
+        if (!missing.empty()) {
+            details.push_back("  " + s.coverRows[r] + ": never reached:" + missing);
+        }
+        if (!abnormalList.empty()) {
+            details.push_back("  " + s.coverRows[r] + ": reached only in calls that did not return:" + abnormalList);
+        }
+        if (unknown) {
+            details.push_back("  " + s.coverRows[r] + ": " + std::to_string(m.indirectJumps) +
+                              " jump(s) whose targets are not known and " + std::to_string(m.undecoded) +
+                              " place(s) that could not be read: code behind them is not in this table");
+        }
+        if (f.st.coverReturned == 0) {
+            s.Fail(s.coverRows[r] + ": no call of the original returned");
+        }
+        j += std::string(r ? "," : "") + "{\"code\":" + JsonString(s.coverRows[r]) + ",\"runs\":" +
+             std::to_string(runs) + ",\"reached\":" + std::to_string(reached) + ",\"no_return_only\":" +
+             std::to_string(abnormal) + ",\"never\":" + std::to_string(never) + ",\"bytes\":" + std::to_string(bytes) +
+             ",\"reached_bytes\":" + std::to_string(reachedBytes) + ",\"unknown\":" + std::to_string(unknown) +
+             ",\"entry\":" + std::to_string(m.blocks.empty() ? 0 : s.coverEntries[r]) + ",\"runs_list\":" +
+             JsonString(every) + ",\"never_list\":" + JsonString(missing) + ",\"no_return_list\":" + JsonString(abnormalList) + "}";
+    }
+    for (const std::string &d : details) {
+        out += d + "\n";
+    }
+    for (const Fn &f : s.fns) {
+        if (f.st.coverCalls && f.st.voided * 100 > f.st.coverCalls) {
+            s.Fail(std::string(f.reg->name) + ": the original was stuck in more than 1% of the calls");
+        }
+    }
+    s.Check();
+    Verdict v;
+    if (!s.invalid.empty()) {
+        v.kind = Verdict::kInvalid;
+        v.line = "COVERAGE: INVALID (" + s.invalid + ")";
+    }
+    else {
+        v.kind = Verdict::kSame;
+        v.line = "COVERAGE: MEASURED (" + std::to_string(allReached) + " of " + std::to_string(allRuns) +
+                 " straight runs of the original's code reached in a call that returned, " +
+                 std::to_string(s.coverRows.size()) + " rows)";
+    }
+    out += v.line + "\n";
+    *text = out;
+    if (json) {
+        *json = j + "],\"verdict\":" + JsonString(v.line) + "}\n";
+    }
+    return v;
+}
+
+Session *g_session = nullptr;
+
 } // namespace
+
+DWORD ToolStateForTest()
+{
+    return g_session ? reinterpret_cast<DWORD>(&g_session->tailSentinel) : 0;
+}
 
 Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *text)
 {
@@ -1512,13 +2884,25 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     const auto owned = std::make_unique<Session>();
     Session &s = *owned;
     s.Init(base, size);
+    g_session = &s;
     s.skipRestoreOnce = o.skipRestoreOnce;
     s.breakSentinel = o.breakSentinel;
+    s.dropPatches = o.dropPatches;
+    s.skewAllocation = o.skewAllocation;
+    s.coverage = o.coverage;
+    s.noAllOurs = o.noAllOurs;
+    s.inputMode = o.generic ? 1 : 0;
+    ResolveModels(o.models);
     for (const TestFunction &t : o.functions) {
-        s.fns.push_back(Fn{t.reg, t.synthetic, nullptr, Stats{}});
+        s.fns.push_back(Fn{t.reg, t.synthetic, nullptr, Stats{}, Stats{}, {}});
     }
     const auto cfgOwned = std::make_unique<RunConfig>();
     RunConfig &cfg = *cfgOwned;
+    cfg.calleeArgs = o.calleeArgs;
+    for (const TestFunction &t : o.functions) {
+        cfg.registrations.push_back(t.reg);
+    }
+    cfg.registrations.insert(cfg.registrations.end(), o.alsoRegistered.begin(), o.alsoRegistered.end());
     if (!o.gameRanges.empty()) {
         if (!ReadGameReport(o.gameRanges, "test report", &cfg.gameRanges)) {
             *text = "";
@@ -1533,12 +2917,19 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     RunWatched([&] { RunFunctions(s, cfg); });
     g_timeoutMs = keep;
     std::string t;
-    Verdict v = Decide(s, cfg, &t, nullptr);
-    // The image must be as it was at the start.
-    if (std::memcmp(s.img, s.initial.data(), size) != 0) {
+    Verdict v = s.coverage ? DecideCoverage(s, &t, nullptr) : Decide(s, cfg, &t, nullptr);
+    // The image (and the memory after it) must be as it was at the start.
+    bool asAtStart = true;
+    s.ForRegions([&](DWORD off, DWORD n) {
+        asAtStart = asAtStart && std::memcmp(s.img + off, s.initial.data() + off, n) == 0;
+    });
+    if (!asAtStart) {
         v.kind = Verdict::kInvalid;
         v.line = "OFFLINE: INVALID (the image is not as it was at the start)";
     }
+    g_session = nullptr;
+    g_cover.clear();
+    ResolveModels({});
     *text = t;
     return v;
 }
@@ -1546,17 +2937,24 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
 namespace {
 
 constexpr DWORD kSelfTestBase = 0x400000, kSelfTestSize = 0x20000;
+DWORD g_maxSeconds = 7200; // --max-seconds (0: no limit)
 
 void Usage()
 {
     std::printf(
         "usage: offline_compare --exe <the game's exe> [--snapshot <file>]... [--game-report <file>]...\n"
         "                       [--report <file.json>] [--seed <n>] [--scale <n>] [--only <switch>] [--timeout <ms>]\n"
-        "                       [--repro <switch> <phase> <input> [--save <file>]]\n"
+        "                       [--repro <switch> <phase> <input> [--save <file>]] [--max-seconds <n>]\n"
+        "                       [--coverage] [--inputs own|generic|generic-wide|code] [--far] [--no-all-ours] [--stop-after <n>]\n"
         "       offline_compare --self-test\n"
+        "       offline_compare --hang-test\n"
+        "--only takes one switch or several with commas. --coverage measures which of the original's code the\n"
+        "inputs run instead of comparing (its last line is COVERAGE: ...). --inputs generic or code leaves the\n"
+        "hand-written inputs out (generic-wide gives far arguments also to functions that write memory: they may then\n"
+        "write anywhere, this program's memory included; for finding out why a run does not end). --max-seconds ends a run that does not end (default 7200; the run is INVALID).\n"
         "       offline_compare --launch-test <n> --exe <the game's exe>\n"
         "The exe is read only. The verdict is the last line; the exit code 0 SAME, 1 DIFFERENT, 2 INCOMPLETE,\n"
-        "3 INVALID, 4 usage.\n");
+        "3 INVALID, 4 usage, 5 a coverage run that measured.\n");
 }
 
 std::wstring OwnPath()
@@ -1593,6 +2991,22 @@ int StartChild(DWORD base, DWORD size, bool quiet)
         }
         return 3;
     }
+    // The memory after the image (scratch and the allocation model's), watched as the image is; the gap before it
+    // is left to the loop below, which makes it no-access.
+    const DWORD arena = ArenaBase(base, size);
+    void *q = VirtualAllocEx(pi.hProcess, reinterpret_cast<void *>(static_cast<std::uintptr_t>(arena)), kArenaSize,
+                             MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    if (q != reinterpret_cast<void *>(static_cast<std::uintptr_t>(arena))) {
+        const DWORD e = GetLastError();
+        TerminateProcess(pi.hProcess, 3);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (!quiet) {
+            std::printf("OFFLINE: INVALID (the range 0x%lx + 0x%lx after the image could not be reserved: error %lu)\n",
+                        arena, kArenaSize, e);
+        }
+        return 3;
+    }
     const DWORD own = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
     for (DWORD a = kGranularity; a < own;) {
         MEMORY_BASIC_INFORMATION m{};
@@ -1623,12 +3037,26 @@ int StartChild(DWORD base, DWORD size, bool quiet)
         AssignProcessToJobObject(job, pi.hProcess);
     }
     ResumeThread(pi.hThread);
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    // The whole run has a time limit of its own: a child that does not end (whatever the reason) is ended, and the
+    // run is invalid rather than left without a verdict.
+    bool ended = WaitForSingleObject(pi.hProcess, g_maxSeconds ? g_maxSeconds * 1000 : INFINITE) == WAIT_OBJECT_0;
+    if (!ended) {
+        TerminateProcess(pi.hProcess, 3);
+        WaitForSingleObject(pi.hProcess, 10000);
+        if (!quiet) {
+            std::fflush(stdout);
+            std::printf("OFFLINE: INVALID (the run did not end within %lu s and was ended)\n", g_maxSeconds);
+            std::fflush(stdout);
+        }
+    }
     if (job) {
         CloseHandle(job);
     }
     DWORD code = 3;
     GetExitCodeProcess(pi.hProcess, &code);
+    if (!ended) {
+        code = 3;
+    }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return static_cast<int>(code);
@@ -1690,6 +3118,9 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     std::string reproName;
     int reproPhase = -1;
     long reproSeq = -1;
+    bool coverage = false, farInputs = false, noAllOurs = false;
+    long stopAfter = 0;
+    int inputMode = 0;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::wstring &a = args[i];
         auto next = [&]() -> std::wstring { return i + 1 < args.size() ? args[++i] : L""; };
@@ -1708,6 +3139,19 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
             reproSeq = std::wcstol(next().c_str(), nullptr, 10);
         }
         else if (a == L"--offline-child") {
+        }
+        else if (a == L"--max-seconds") next();
+        else if (a == L"--coverage") coverage = true;
+        else if (a == L"--far") farInputs = true;
+        else if (a == L"--no-all-ours") noAllOurs = true;
+        else if (a == L"--stop-after") stopAfter = std::wcstol(next().c_str(), nullptr, 10);
+        else if (a == L"--inputs") {
+            const std::wstring m = next();
+            inputMode = m == L"generic" ? 1 : m == L"code" ? 2 : m == L"generic-wide" ? 3 : m == L"own" ? 0 : -1;
+            if (inputMode < 0) {
+                Usage();
+                return 4;
+            }
         }
         else {
             std::printf("unknown argument %s\n", Narrow(a).c_str());
@@ -1780,9 +3224,24 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     s.reproPhase = reproPhase;
     s.reproSeq = reproSeq;
     s.reproSave = save;
+    s.coverage = coverage;
+    s.farInputs = farInputs;
+    s.noAllOurs = noAllOurs;
+    s.stopAfter = stopAfter;
+    s.inputMode = inputMode;
+    g_session = &s;
+    if (!s.arena) {
+        std::printf("OFFLINE: INVALID (the range after the image is not reserved)\n");
+        return 3;
+    }
+    for (int i = 0; i < game.calleeArgCount; ++i) {
+        cfg.calleeArgs.push_back(game.calleeArgs[i]);
+    }
+    const std::string onlyList = "," + Narrow(only) + ",";
     for (int i = 0; i < game.count; ++i) {
         const Replaced *r = game.list[i];
-        if (!only.empty() && Narrow(only) != r->name) {
+        cfg.registrations.push_back(r);
+        if (!only.empty() && onlyList.find(std::string(",") + r->name + ",") == std::string::npos) {
             continue;
         }
         Generate syn = nullptr, real = nullptr;
@@ -1792,7 +3251,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
                 real = game.inputs[k].real;
             }
         }
-        s.fns.push_back(Fn{r, syn, real, Stats{}});
+        s.fns.push_back(Fn{r, syn, real, Stats{}, Stats{}, {}});
     }
     if (s.fns.empty()) {
         std::printf("OFFLINE: INVALID (no registration to compare)\n");
@@ -1806,9 +3265,39 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         std::printf("snapshot %s (tick %lu): %s\n", Narrow(sn.path).c_str(), sn.tick, sn.sha.c_str());
     }
     std::fflush(stdout);
+    // How many imports have a byte count for their arguments (and from where), and which have a model.
+    {
+        int counted = 0, modelled = 0;
+        std::string without, models;
+        for (const Import &im : g_imports) {
+            counted += im.bytes >= 0;
+            if (im.bytes < 0) {
+                without += (without.empty() ? "" : ", ") + im.name;
+            }
+            if (im.model >= 0 && im.bytes >= 0) {
+                ++modelled;
+                models += (models.empty() ? "" : ", ") + im.name;
+            }
+        }
+        std::printf("imports: %d of %zu with the size of their arguments known%s%s; %d a call goes on from%s%s\n",
+                    counted, g_imports.size(), without.empty() ? "" : " (not: ", (without + (without.empty() ? "" : ")")).c_str(),
+                    modelled, models.empty() ? "" : ": ", models.c_str());
+        if (coverage || farInputs || inputMode || noAllOurs || stopAfter) {
+            std::printf("this run:%s%s%s%s%s\n", coverage ? " coverage of the original's code;" : "",
+                        farInputs ? " inputs that may reach outside the image;" : "",
+                        inputMode == 1   ? " the generic inputs;"
+                        : inputMode == 2 ? " inputs from the code;"
+                        : inputMode == 3 ? " the generic inputs, far arguments also for functions that write;"
+                                         : "",
+                        noAllOurs ? " without the pass where every registration is ours;" : "",
+                        stopAfter ? " a function's inputs end after its first differences;" : "");
+        }
+        std::fflush(stdout);
+    }
     RunWatched([&] { RunFunctions(s, cfg); });
     std::string text, json;
-    const Verdict v = Decide(s, cfg, &text, report.empty() ? nullptr : &json);
+    const Verdict v = coverage ? DecideCoverage(s, &text, report.empty() ? nullptr : &json)
+                               : Decide(s, cfg, &text, report.empty() ? nullptr : &json);
     std::fputs(text.c_str(), stdout);
     std::fflush(stdout);
     if (!report.empty() && !WriteText(report, json)) {
@@ -1817,6 +3306,9 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     }
     if (!reproName.empty()) {
         return 0;
+    }
+    if (coverage && v.kind == Verdict::kSame) {
+        return 5; // measured: not a verdict
     }
     switch (v.kind) {
     case Verdict::kSame: return 0;
@@ -1840,8 +3332,17 @@ int Main(const Game &game)
     g_ownBase = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
     const bool child = std::find(args.begin(), args.end(), L"--offline-child") != args.end();
     const bool selfTest = std::find(args.begin(), args.end(), L"--self-test") != args.end();
+    const bool hangTest = std::find(args.begin(), args.end(), L"--hang-test") != args.end();
+    for (size_t i = 0; i + 1 < args.size(); ++i) {
+        if (args[i] == L"--max-seconds") {
+            g_maxSeconds = static_cast<DWORD>(std::wcstoul(args[i + 1].c_str(), nullptr, 10));
+        }
+    }
     if (child) {
         AddVectoredExceptionHandler(1, Handler);
+        if (hangTest) {
+            Sleep(INFINITE); // a child that never ends: its parent must end it
+        }
         if (selfTest) {
             return SelfTest();
         }
@@ -1863,6 +3364,18 @@ int Main(const Game &game)
                        : 3;
         }
         return RunReal(game, args);
+    }
+    if (hangTest) {
+        // The whole run's time limit, on a child that never ends: it must be ended, and the run invalid.
+        g_maxSeconds = 2;
+        const LONGLONG t0 = Now();
+        const int code = StartChild(kSelfTestBase, kSelfTestSize, false);
+        const double took = static_cast<double>(Now() - t0) / static_cast<double>(Freq());
+        const bool ok = code == 3 && took < 30;
+        std::printf("%s a child that does not end is ended after the time limit, the run INVALID (%.0f s)\n",
+                    ok ? "ok  " : "FAIL", took);
+        std::printf("RESULT: %s (%d failure(s))\n", ok ? "PASS" : "FAIL", ok ? 0 : 1);
+        return ok ? 0 : 1;
     }
     if (selfTest) {
         return StartChild(kSelfTestBase, kSelfTestSize, false);
