@@ -22,7 +22,18 @@
 //                               sentinel, too many stuck originals, a write outside the declared memory in the domain)
 //   OFFLINE: DIFFERENT (...)    any difference
 //   OFFLINE: INCOMPLETE (...)   no difference, but a mark never reached in a compared call, a function with 0 calls in
-//                               its domain, or an argument the game gave outside what was generated
+//                               its domain, an argument the game gave outside what was generated, a bucket of the
+//                               game's argument range with too few compared calls, or a combination of the game's
+//                               end values not compared
+//
+// The game's argument ranges (its reports' smallest and largest value of each argument) are checked two ways besides
+// their two ends. By bucket: the values are cut into buckets that double in size (0; 1; 2 .. 3; 4 .. 7; ... and the
+// same below 0), and every bucket from the game's smallest to its largest value must have had at least
+// kBucketCalls x the scale compared calls from the function's own inputs. By end values: each report's smallest and
+// largest value of each argument, and each of them plus and minus one, every combination over the arguments, are fed
+// as inputs after the function's own (in every phase), and each combination must have been compared at least once.
+// They are counted apart from the function's own inputs: they cannot stand in for a mark, a call in the domain or a
+// bucket. An end value inside the game's range is in the domain; one outside it is not.
 //   OFFLINE: SAME (...)
 #pragma once
 
@@ -179,6 +190,11 @@ struct TestOptions {
     bool coverage = false;        // measure the original's code instead of comparing
     bool generic = false;         // the generic generator's inputs whatever the row gives
     bool noAllOurs = false;       // leave out the second pass (a row that shows what the first alone sees)
+    bool noLeadToOurs = false;    // the second pass leaves every entry leading to the original (must be seen)
+    long losePatchAt = 0;         // the entry patches in the image taken out at this call of a function (must be seen)
+    bool trial = false;           // the first function is a trial (its "ours" is its own address)
+    DWORD trialPatchAt = 0;       // with these bytes changed while ours' side runs (0: none)
+    std::vector<std::uint8_t> trialOld, trialNew;
 };
 
 // Runs a comparison of the functions on the image at [base, base + size) (already loaded by the caller) and returns

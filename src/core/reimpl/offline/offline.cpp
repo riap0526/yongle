@@ -15,6 +15,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <unordered_set>
 
 namespace core::reimpl::offline {
 
@@ -30,6 +31,39 @@ constexpr DWORD kGranularity = 0x10000;
 constexpr int kKeepDiffs = 20;
 constexpr long kCheckEvery = 2048; // compared calls between two whole-image checks
 constexpr u32 kSentinel = 0x5eed5eedu;
+// The game's argument ranges (offline.h): compared calls each bucket needs per unit of the scale, how many buckets an
+// argument has, and how many combinations of the game's end values are fed at most (more is INCOMPLETE, not fed).
+constexpr long kBucketCalls = 20;
+constexpr int kBuckets = 64;
+constexpr unsigned long long kMaxEndCombos = 1ull << 21;
+
+// A 32-bit value's bucket, in the order of the values: 0 for -2^31, 31 for -1, 32 for 0, 33 for 1, 63 for
+// 2^30 .. 2^31 - 1.
+int BucketOf(std::int32_t v)
+{
+    if (v == 0) {
+        return 32;
+    }
+    if (v > 0) {
+        return 33 + (31 - __builtin_clz(static_cast<u32>(v)));
+    }
+    return 31 - (31 - __builtin_clz(0u - static_cast<u32>(v)));
+}
+void BucketRange(int b, long long *lo, long long *hi)
+{
+    if (b == 32) {
+        *lo = *hi = 0;
+    }
+    else if (b > 32) {
+        *lo = 1ll << (b - 33);
+        *hi = (1ll << (b - 32)) - 1;
+    }
+    else {
+        const int k = 31 - b;
+        *lo = std::max(-((1ll << (k + 1)) - 1), -2147483648ll);
+        *hi = -(1ll << k);
+    }
+}
 
 // --- the calls in and out (the layout is the assembly's below)
 
@@ -180,6 +214,22 @@ struct Heap {
     Buffer blocks[kMaxBlocks];
 };
 Heap g_heap;
+
+// A trial (--trial): the exe's own function against itself, or against itself with a few bytes of its code changed
+// while "ours" runs (--trial-patch), with no implementation of ours at all. It answers whether this program can compare
+// a function at all, and whether it sees a change in it; it has no marks and no declared memory, so its last line is
+// a TRIAL line of its own and none of the four verdicts.
+struct TrialSpec {
+    bool on = false;
+    DWORD address = 0;
+    Convention convention{};
+    bool patch = false;
+    DWORD patchAt = 0;
+    std::vector<u8> oldBytes, newBytes;
+    std::vector<std::pair<int, DWORD>> pointers; // (argument, size): scratch memory handed in as that argument
+    std::vector<DWORD> cover;                    // more code to measure in a coverage run (callees of the function)
+};
+TrialSpec g_trial;
 
 DWORD Allocate(u32 size)
 {
@@ -793,6 +843,7 @@ struct Stats {
     std::vector<long> marks, marksAny; // reached in a compared call without a difference; in any call of ours
     bool argSeen = false;
     s32 argMin[kMaxArgs], argMax[kMaxArgs];
+    std::vector<long> buckets; // compared calls by argument and bucket (kBuckets per argument)
     std::vector<Diff> diffs;
     std::vector<long> comparedByPhase, diffsByPhase; // phase 0: synthetic, k: snapshot k
     std::vector<std::string> rangeErrors;
@@ -820,6 +871,15 @@ struct Fn {
     Stats all;                 // the pass where every registration is ours in ours' side
     std::vector<CalleeInfo> callees; // each callee of reg->calls
     int ownPatch = -1;               // the patch at its own entry, when the run patches entries
+    // The game's end values (offline.h), counted apart: in the first pass, and in the pass where every registration
+    // is ours.
+    Stats ends, endsAll;
+    std::vector<s32> endValues;   // the combinations, the registration's arguments each
+    std::vector<char> endCompared; // each combination compared in the first pass
+    unsigned long long endsTooMany = 0; // a report's combinations when there were more than this program feeds
+    int endReports = 0;
+    bool gameRange = false; // the union of the reports' ranges, for the domain of the end values
+    s32 gameMin[kMaxArgs] = {}, gameMax[kMaxArgs] = {};
 };
 
 struct GameRange {
@@ -873,6 +933,9 @@ public:
     };
     std::vector<OverlayByte> overlay;
     bool dropPatches = false, skewAllocation = false, noAllOurs = false;
+    bool noLeadToOurs = false; // a test switch: the second pass leaves the entries leading to the original
+    long losePatchAt = 0;      // a test switch: the image's entry patches taken out at this call of a function
+    bool endPass = false;      // the game's end values are being fed (their own counts)
     bool allOurs = false;  // the pass being run
     bool coverage = false; // a coverage run: only the original runs
     bool farInputs = false;
@@ -883,6 +946,12 @@ public:
     std::vector<std::string> coverRows;
     std::vector<int> coverRowFn;
     std::vector<DWORD> coverEntries;
+    // The imports the original reached, by slot, and those that ended its call; a trial's outcomes seen so far.
+    std::vector<long> importReached, importEnded;
+    std::unordered_set<u32> trialSeen;
+    // A trial: where the original's faults were (near 0, the image, the memory after it, below this program
+    // elsewhere, this program or above), and the kind of access (read, write, execute).
+    long faultWhere[5] = {}, faultAccess[3] = {};
     u32 tailSentinel = kSentinel;
 
     static constexpr size_t kGuard = 64;
@@ -999,9 +1068,10 @@ public:
             }
         }
         for (const Fn &f : fns) {
-            if (f.st.headSentinel != kSentinel || f.st.tailSentinel != kSentinel ||
-                f.all.headSentinel != kSentinel || f.all.tailSentinel != kSentinel) {
-                return false;
+            for (const Stats *st : {&f.st, &f.all, &f.ends, &f.endsAll}) {
+                if (st->headSentinel != kSentinel || st->tailSentinel != kSentinel) {
+                    return false;
+                }
             }
         }
         return true;
@@ -1149,7 +1219,7 @@ public:
         g_log = &side->log;
         g_coverHits.clear();
         g_ledToOurs = 0;
-        if (ours && allOurs) {
+        if (ours && allOurs && !noLeadToOurs) {
             for (size_t i = 0; i < g_patches.size(); ++i) {
                 if (g_patches[i].ours) {
                     g_patchTarget[i] = const_cast<void *>(g_patches[i].ours);
@@ -1343,7 +1413,7 @@ public:
 
     Stats &CurStats()
     {
-        return allOurs ? cur->all : cur->st;
+        return endPass ? (allOurs ? cur->endsAll : cur->ends) : (allOurs ? cur->all : cur->st);
     }
 
     std::string EventText(const Event &e) const
@@ -1405,7 +1475,8 @@ public:
         if (addr) {
             t += "; first different byte " + Hex(addr);
         }
-        t += "; " + phase + (allOurs ? ", every registration ours" : "") + ", seed " + std::to_string(seed) +
+        t += "; " + phase + (allOurs ? ", every registration ours" : "") +
+             (endPass ? ", the game's end values" : "") + ", seed " + std::to_string(seed) +
              ", input " + std::to_string(seq - 1);
         st.diffs.push_back({t});
     }
@@ -1456,6 +1527,15 @@ public:
             }
         }
         ++st.calls;
+        if (losePatchAt && !allOurs && !endPass && st.calls == losePatchAt) {
+            // The test switch: the entry patches in the image are gone from here on, from the image and from the
+            // committed state alike (so that nothing but the check of the patches can see it).
+            for (const OverlayByte &o : overlay) {
+                img[o.address - base] = initial[o.address - base];
+                shadow[o.address - base] = initial[o.address - base];
+            }
+            FlushInstructionCache(GetCurrentProcess(), img, size);
+        }
         static Side so, sn;
         const int nm = cur->reg->branches.count;
         static std::vector<long> perCall;
@@ -1468,6 +1548,45 @@ public:
             cur->ownPatch >= 0 ? reinterpret_cast<DWORD>(g_patches[static_cast<size_t>(cur->ownPatch)].trampoline)
                                : cur->reg->address;
         RunSide(original, in, &so, false, nullptr, nullptr);
+        for (size_t i = 0; i < so.log.n; ++i) {
+            if (so.log.e[i].kind == 1 && so.log.e[i].id < importReached.size()) {
+                ++importReached[so.log.e[i].id];
+            }
+        }
+        if (so.call.outcome == kImport && so.call.importSlot < importEnded.size()) {
+            ++importEnded[so.call.importSlot];
+        }
+        if (g_trial.on && so.call.outcome == kFault) {
+            const DWORD a = so.fault.address;
+            ++faultWhere[a < kGranularity ? 0
+                         : a >= base && a < base + size ? 1
+                         : arena && a >= arena && a < arena + arenaSize ? 2
+                         : a < g_ownBase ? 3
+                                         : 4];
+            if (so.fault.access <= 1 || so.fault.access == 8) {
+                ++faultAccess[so.fault.access == 8 ? 2 : so.fault.access];
+            }
+        }
+        if (g_trial.on) {
+            // (A trial has no marks: for the generator that keeps what leads somewhere new, an input on which the
+            // original ended in a way not seen before is new. It depends on the original's side alone, so a trial
+            // with its code changed is given the very same inputs as one without.)
+            u32 h = 2166136261u;
+            // Only what is the same in every start of this program: not the fault's addresses, not an eax that is an
+            // address of this program's own (a stack address: the stacks are not at fixed places), and only the
+            // pages of the image's writable sections (a coverage run writes its breakpoints into the code pages).
+            DWORD dataPages = 0;
+            for (u32 p : so.pages) {
+                DWORD lo = 0, hi = 0, ch = 0;
+                dataPages += SectionOf(base + p * kPage, &lo, &hi, &ch) && (ch & 0x80000000u) != 0;
+            }
+            const DWORD eax = so.call.eaxOut >= g_ownBase ? 0xffffffffu : so.call.eaxOut;
+            for (DWORD x : {so.call.outcome, eax, so.fault.code, so.fault.access, dataPages,
+                            static_cast<DWORD>(so.log.n), so.call.importSlot}) {
+                h = (h ^ x) * 16777619u;
+            }
+            newMarks = trialSeen.size() < (1u << 20) && trialSeen.insert(h).second ? 1 : 0;
+        }
         if (coverage) {
             // Only the original runs. A run of code counts as reached when the call it was reached in returned; one
             // reached only in calls that did not gets its breakpoint back.
@@ -1513,7 +1632,17 @@ public:
             std::memcpy(&saved[i * kPage], img + so.pages[i] * kPage, kPage);
         }
         RestorePages(so.pages);
+        // A trial with its code changed: the change is in the image only while ours' side runs (before the write
+        // watch is reset for it, so that it is not one of the pages that side wrote), and never in the committed state.
+        if (g_trial.patch) {
+            std::memcpy(img + (g_trial.patchAt - base), g_trial.newBytes.data(), g_trial.newBytes.size());
+            FlushInstructionCache(GetCurrentProcess(), img + (g_trial.patchAt - base), g_trial.newBytes.size());
+        }
         RunSide(reinterpret_cast<DWORD>(cur->reg->impl.fn), in, &sn, true, &perCall, &oor);
+        if (g_trial.patch) {
+            std::memcpy(img + (g_trial.patchAt - base), g_trial.oldBytes.data(), g_trial.oldBytes.size());
+            FlushInstructionCache(GetCurrentProcess(), img + (g_trial.patchAt - base), g_trial.oldBytes.size());
+        }
         // The union of the written pages: the original's content (kept) against ours (in the image now).
         std::vector<u32> all = so.pages;
         all.insert(all.end(), sn.pages.begin(), sn.pages.end());
@@ -1700,6 +1829,7 @@ public:
                 if (!st.argSeen || in.args[i] > st.argMax[i]) {
                     st.argMax[i] = in.args[i];
                 }
+                ++st.buckets[static_cast<size_t>(i) * kBuckets + static_cast<size_t>(BucketOf(in.args[i]))];
             }
             st.argSeen = st.argSeen || na > 0;
             if (!differs) {
@@ -1839,16 +1969,46 @@ s32 GenericArgument(Feed &f, bool writes)
     }
 }
 
+// A trial's pointer arguments (--trial-pointer): scratch memory for each, given out once for a function's inputs in a
+// phase; before every input it gets small values (map coordinates and the like) and is handed in as that argument.
+std::vector<DWORD> g_trialBuffers;
+void TrialPointersBegin(Feed &f)
+{
+    g_trialBuffers.clear();
+    for (const auto &p : g_trial.pointers) {
+        g_trialBuffers.push_back(f.Scratch(p.second));
+    }
+}
+void TrialPointers(Feed &f, Input &in)
+{
+    for (size_t k = 0; k < g_trial.pointers.size() && k < g_trialBuffers.size(); ++k) {
+        const DWORD at = g_trialBuffers[k], size = g_trial.pointers[k].second;
+        if (!at || in.bufferCount >= kMaxBuffers) {
+            continue;
+        }
+        for (DWORD o = 0; o + 4 <= size; o += 4) {
+            *f.At<s32>(at + o) = f.Rnd(0, 3) ? f.Rnd(0, 227) : f.Rnd(-2, 300);
+        }
+        f.Commit(at, size);
+        in.args[g_trial.pointers[k].first] = static_cast<s32>(at);
+        in.buffers[in.bufferCount].address = at;
+        in.buffers[in.bufferCount].size = size;
+        ++in.bufferCount;
+    }
+}
+
 // The generic generator: every argument from fixed classes, the state as it is.
 void Generic(Feed &f)
 {
     const int n = 20000 * f.Scale();
     const bool writes = f.Registration()->impl.kind != Kind::kPure && !f.WideArguments();
+    TrialPointersBegin(f);
     for (int i = 0; i < n; ++i) {
         Input in;
         for (int a = 0; a < kMaxArgs; ++a) {
             in.args[a] = GenericArgument(f, writes);
         }
+        TrialPointers(f, in);
         in.inDomain = false; // a generic input is not known to be in any domain
         if (!f.Compare(in)) {
             return;
@@ -1898,6 +2058,7 @@ void FromCode(Feed &f)
             arrays.push_back(r);
         }
     }
+    TrialPointersBegin(f);
     f.Note(std::string(reg->name) + ": inputs from the code: " + std::to_string(use.size()) +
            " address(es) its code and its callees' name in the exe's data, " + std::to_string(arrays.size()) +
            " of them an array's base; " + std::to_string(seen.size()) + " function(s) read");
@@ -1944,6 +2105,7 @@ void FromCode(Feed &f)
         for (int a = 0; a < kMaxArgs; ++a) {
             in.args[a] = GenericArgument(f, writes);
         }
+        TrialPointers(f, in);
         in.inDomain = false;
         const bool go = f.Compare(in);
         if (!f.NewMarks() && f.Rnd(0, 9)) {
@@ -2232,6 +2394,103 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
         else if (cfg.gameReportFiles.size()) {
             details.push_back(std::string("  ") + f.reg->name + ": no argument range in the game's reports");
         }
+        // By bucket: every bucket from the game's smallest to its largest value of each argument had enough
+        // compared calls of the function's own inputs.
+        if (anyRange) {
+            const long need = kBucketCalls * s.scale;
+            for (int i = 0; i < f.reg->convention.args && i < kMaxArgs; ++i) {
+                const int b0 = BucketOf(gameMin[i]), b1 = BucketOf(gameMax[i]);
+                long fewest = -1;
+                int shown = 0, thin = 0;
+                for (int b = b0; b <= b1; ++b) {
+                    const long n = st.buckets.empty() ? 0 : st.buckets[static_cast<size_t>(i) * kBuckets + b];
+                    fewest = fewest < 0 ? n : std::min(fewest, n);
+                    if (n < need) {
+                        ++thin;
+                        if (shown++ < 8) {
+                            long long lo = 0, hi = 0;
+                            BucketRange(b, &lo, &hi);
+                            std::snprintf(line, sizeof(line),
+                                          "  %s: TOO FEW COMPARED CALLS IN A BUCKET OF THE GAME'S RANGE: argument %d, "
+                                          "%lld .. %lld: %ld (at least %ld)",
+                                          f.reg->name, i + 1, lo, hi, n, need);
+                            details.push_back(line);
+                        }
+                    }
+                }
+                std::snprintf(line, sizeof(line),
+                              "  %s: argument %d by bucket: %d bucket(s) in the game's %ld .. %ld, the fewest compared "
+                              "calls in one %ld (at least %ld)%s",
+                              f.reg->name, i + 1, b1 - b0 + 1, static_cast<long>(gameMin[i]),
+                              static_cast<long>(gameMax[i]), fewest, need,
+                              thin ? (", " + std::to_string(thin) + " with fewer").c_str() : "");
+                details.push_back(line);
+                if (thin) {
+                    incomplete.push_back(std::string(f.reg->name) + " argument buckets");
+                }
+            }
+        }
+        // The game's end values: every combination compared at least once (in the first pass).
+        if (f.endsTooMany) {
+            std::snprintf(line, sizeof(line),
+                          "  %s: the game's end values: %llu combinations in a report that took them past the %llu this "
+                          "program feeds",
+                          f.reg->name, f.endsTooMany, kMaxEndCombos);
+            details.push_back(line);
+            incomplete.push_back(std::string(f.reg->name) + " end values");
+        }
+        if (!f.endCompared.empty()) {
+            const int n = f.reg->convention.args;
+            size_t compared = 0;
+            std::string missing;
+            int shown = 0;
+            for (size_t k = 0; k < f.endCompared.size(); ++k) {
+                if (f.endCompared[k]) {
+                    ++compared;
+                }
+                else if (shown++ < 5) {
+                    missing += std::string(missing.empty() ? "" : ", ") + "(";
+                    for (int a = 0; a < n; ++a) {
+                        missing += (a ? ", " : "") + std::to_string(f.endValues[k * static_cast<size_t>(n) + a]);
+                    }
+                    missing += ")";
+                }
+            }
+            std::snprintf(line, sizeof(line),
+                          "  %s: the game's end values: %zu combination(s) from %d report(s), %zu compared, "
+                          "%ld differences",
+                          f.reg->name, f.endCompared.size(), f.endReports, compared,
+                          f.ends.differences + f.endsAll.differences);
+            details.push_back(line);
+            if (compared < f.endCompared.size()) {
+                details.push_back(std::string("  ") + f.reg->name + ": END VALUES NOT COMPARED: " +
+                                  std::to_string(f.endCompared.size() - compared) + " of " +
+                                  std::to_string(f.endCompared.size()) + ", e.g. " + missing);
+                incomplete.push_back(std::string(f.reg->name) + " end values");
+            }
+        }
+        for (const Stats *e : {&f.ends, &f.endsAll}) {
+            for (const Diff &d : e->diffs) {
+                details.push_back(std::string("  ") + f.reg->name + ": " + d.text);
+            }
+            for (const std::string &r : e->rangeErrors) {
+                details.push_back(std::string("  ") + f.reg->name + ": " + r);
+            }
+            if (e->markOutOfRange) {
+                s.Fail(std::string(f.reg->name) + " reached a mark outside its Branches(n)");
+            }
+            if (e->voided) {
+                details.push_back(std::string("  ") + f.reg->name + ": end values on which the original was stuck, " +
+                                  "not compared: " + std::to_string(e->voided));
+                incomplete.push_back(std::string(f.reg->name) + " stuck inputs");
+            }
+            if (e->callsOnlyDifferences) {
+                details.push_back(std::string("  ") + f.reg->name +
+                                  ": THE CALLS MADE DIFFER WHILE THE RESULT IS THE SAME in " +
+                                  std::to_string(e->callsOnlyDifferences) + " call(s) of the game's end values");
+            }
+            totalDiffs += e->differences;
+        }
         if (markFiles) {
             int reachedInGame = 0, alsoHere = 0;
             for (size_t k = 0; k < gameMarks.size(); ++k) {
@@ -2313,6 +2572,28 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
     for (const std::string &n : s.notes) {
         out += "  note: " + n + "\n";
     }
+    // The imports the original reached (in every call, compared or not), and how often one ended its call.
+    {
+        std::string imp;
+        for (size_t i = 0; i < s.importReached.size() && i < g_imports.size(); ++i) {
+            if (s.importReached[i] || s.importEnded[i]) {
+                imp += (imp.empty() ? "" : ", ") + g_imports[i].name + " " + std::to_string(s.importReached[i]) +
+                       (s.importEnded[i] ? " (ended the call " + std::to_string(s.importEnded[i]) + ")" : "") +
+                       (g_imports[i].model >= 0 && g_imports[i].bytes >= 0 ? " [model]" : "");
+            }
+        }
+        if (!imp.empty()) {
+            out += "  imports the original reached: " + imp + "\n";
+        }
+    }
+    if (g_trial.on) {
+        std::snprintf(line, sizeof(line),
+                      "  the original's faults: near 0 %ld, in the image %ld, in the memory after it %ld, below this "
+                      "program elsewhere %ld, this program or above %ld; read %ld, write %ld, execute %ld\n",
+                      s.faultWhere[0], s.faultWhere[1], s.faultWhere[2], s.faultWhere[3], s.faultWhere[4],
+                      s.faultAccess[0], s.faultAccess[1], s.faultAccess[2]);
+        out += line;
+    }
     if (s.farInputs) {
         incomplete.push_back("inputs that may reach outside the image (a run that need not repeat)");
     }
@@ -2341,6 +2622,10 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             if (f.all.differences) {
                 fs += (fs.empty() ? "" : ", ") + std::string(f.reg->name) + " with every registration ours " +
                       std::to_string(f.all.differences);
+            }
+            if (f.ends.differences + f.endsAll.differences) {
+                fs += (fs.empty() ? "" : ", ") + std::string(f.reg->name) + " with the game's end values " +
+                      std::to_string(f.ends.differences + f.endsAll.differences);
             }
         }
         v.line = "OFFLINE: DIFFERENT (" + std::to_string(totalDiffs) + " differences in " +
@@ -2423,7 +2708,24 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             for (int a = 0; st.argSeen && a < f.reg->convention.args; ++a) {
                 j += std::string(a ? "," : "") + std::to_string(st.argMax[a]);
             }
-            j += "],\"diffs\":[";
+            j += "],\"buckets\":[";
+            for (int a = 0; a < f.reg->convention.args && a < kMaxArgs; ++a) {
+                j += std::string(a ? "," : "") + "[";
+                for (int b = 0; b < kBuckets; ++b) {
+                    const long n = st.buckets.empty() ? 0 : st.buckets[static_cast<size_t>(a) * kBuckets + b];
+                    j += std::string(b ? "," : "") + std::to_string(n);
+                }
+                j += "]";
+            }
+            size_t endsCompared = 0;
+            for (char c : f.endCompared) {
+                endsCompared += c != 0;
+            }
+            j += "],\"end_values\":{\"combinations\":" + std::to_string(f.endCompared.size()) + ",\"compared\":" +
+                 std::to_string(endsCompared) + ",\"reports\":" + std::to_string(f.endReports) + ",\"too_many\":" +
+                 std::to_string(f.endsTooMany) + ",\"differences\":" +
+                 std::to_string(f.ends.differences + f.endsAll.differences) + "}";
+            j += ",\"diffs\":[";
             for (size_t k = 0; k < st.diffs.size(); ++k) {
                 j += std::string(k ? "," : "") + JsonString(st.diffs[k].text);
             }
@@ -2664,6 +2966,11 @@ void MapCoverage(Session &s)
             }
         }
     }
+    for (DWORD a : g_trial.cover) {
+        if (!s.fns.empty()) {
+            addRow(std::string(s.fns[0].reg->name) + " > " + Hex(a), a, 0);
+        }
+    }
     std::sort(g_cover.begin(), g_cover.end(),
               [](const CoverBlock &a, const CoverBlock &b) { return a.start < b.start; });
     g_coverHits.reserve(g_cover.size() + 1);
@@ -2671,15 +2978,120 @@ void MapCoverage(Session &s)
     g_coverBase = s.base;
 }
 
+// The combinations of the game's end values of a registration (offline.h): each report's smallest and largest value of
+// each argument, each plus and minus one (those that are 32-bit values), every combination; the same combination from
+// two reports once.
+void PrepareEnds(Fn &f, const RunConfig &cfg)
+{
+    const int n = std::min(f.reg->convention.args, kMaxArgs);
+    std::vector<std::vector<s32>> combos;
+    for (const auto &g : cfg.gameRanges) {
+        if (g.first != f.reg->name || !g.second.argSeen || g.second.args != f.reg->convention.args || n == 0) {
+            continue;
+        }
+        ++f.endReports;
+        std::vector<std::vector<s32>> values(static_cast<size_t>(n));
+        unsigned long long count = 1;
+        for (int a = 0; a < n; ++a) {
+            for (long long base : {static_cast<long long>(g.second.argMin[a]), static_cast<long long>(g.second.argMax[a])}) {
+                for (long long d = -1; d <= 1; ++d) {
+                    const long long v = base + d;
+                    if (v >= -2147483648ll && v <= 2147483647ll) {
+                        values[static_cast<size_t>(a)].push_back(static_cast<s32>(v));
+                    }
+                }
+            }
+            auto &v = values[static_cast<size_t>(a)];
+            std::sort(v.begin(), v.end());
+            v.erase(std::unique(v.begin(), v.end()), v.end());
+            count = std::min<unsigned long long>(count * v.size(), kMaxEndCombos + 1);
+            if (!f.gameRange) {
+                f.gameMin[a] = g.second.argMin[a];
+                f.gameMax[a] = g.second.argMax[a];
+            }
+            else {
+                f.gameMin[a] = std::min(f.gameMin[a], g.second.argMin[a]);
+                f.gameMax[a] = std::max(f.gameMax[a], g.second.argMax[a]);
+            }
+        }
+        f.gameRange = true;
+        if (count > kMaxEndCombos || combos.size() + count > kMaxEndCombos) {
+            unsigned long long all = 1;
+            for (const auto &v : values) {
+                all = std::min<unsigned long long>(all * v.size(), 1ull << 62);
+            }
+            f.endsTooMany = std::max(f.endsTooMany, all);
+            continue;
+        }
+        std::vector<size_t> at(static_cast<size_t>(n), 0);
+        for (unsigned long long k = 0; k < count; ++k) {
+            std::vector<s32> c(static_cast<size_t>(n));
+            for (int a = 0; a < n; ++a) {
+                c[static_cast<size_t>(a)] = values[static_cast<size_t>(a)][at[static_cast<size_t>(a)]];
+            }
+            combos.push_back(std::move(c));
+            for (int a = n - 1; a >= 0; --a) {
+                if (++at[static_cast<size_t>(a)] < values[static_cast<size_t>(a)].size()) {
+                    break;
+                }
+                at[static_cast<size_t>(a)] = 0;
+            }
+        }
+    }
+    std::sort(combos.begin(), combos.end());
+    combos.erase(std::unique(combos.begin(), combos.end()), combos.end());
+    f.endValues.clear();
+    for (const auto &c : combos) {
+        f.endValues.insert(f.endValues.end(), c.begin(), c.end());
+    }
+    f.endCompared.assign(combos.size(), 0);
+}
+
+// The game's end values as inputs, after the function's own (counted apart: Session::endPass). An input inside the
+// union of the game's ranges is in the domain; one outside it is not.
+void RunEnds(Session &s, Fn &f)
+{
+    const int n = std::min(f.reg->convention.args, kMaxArgs);
+    if (f.endCompared.empty() || !s.invalid.empty() || s.reproDone) {
+        return;
+    }
+    s.endPass = true;
+    Stats &st = s.CurStats();
+    for (size_t k = 0; k < f.endCompared.size(); ++k) {
+        Input in;
+        bool inside = true;
+        for (int a = 0; a < n; ++a) {
+            in.args[a] = f.endValues[k * static_cast<size_t>(n) + static_cast<size_t>(a)];
+            inside = inside && in.args[a] >= f.gameMin[a] && in.args[a] <= f.gameMax[a];
+        }
+        in.inDomain = inside;
+        const long before = st.compared;
+        const bool go = s.Compare(in);
+        if (!s.allOurs && st.compared > before) {
+            f.endCompared[k] = 1;
+        }
+        if (!go) {
+            break;
+        }
+    }
+    s.endPass = false;
+}
+
 void RunFunctions(Session &s, const RunConfig &cfg)
 {
     for (Fn &f : s.fns) {
-        for (Stats *st : {&f.st, &f.all}) {
+        for (Stats *st : {&f.st, &f.all, &f.ends, &f.endsAll}) {
             st->marks.assign(static_cast<size_t>(f.reg->branches.count), 0);
             st->marksAny.assign(static_cast<size_t>(f.reg->branches.count), 0);
             st->calleeEntered.assign(static_cast<size_t>(f.reg->calls.count), 0);
+            st->buckets.assign(static_cast<size_t>(kMaxArgs) * kBuckets, 0);
+        }
+        if (!s.coverage) {
+            PrepareEnds(f, cfg);
         }
     }
+    s.importReached.assign(g_imports.size(), 0);
+    s.importEnded.assign(g_imports.size(), 0);
     // The first bytes of every registration, before anything runs.
     for (Fn &f : s.fns) {
         if (std::memcmp(reinterpret_cast<const void *>(static_cast<std::uintptr_t>(f.reg->address)), f.reg->expect,
@@ -2700,6 +3112,7 @@ void RunFunctions(Session &s, const RunConfig &cfg)
     // The state a function's inputs start from: the image as loaded (with the overlay), a snapshot over it.
     const auto prepare = [&](int phaseIndex) {
         s.snapshot = phaseIndex > 0;
+        s.trialSeen.clear();
         s.Reset();
         if (phaseIndex > 0) {
             const Snapshot &sn = cfg.snapshots[static_cast<size_t>(phaseIndex) - 1];
@@ -2751,6 +3164,8 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             if (s.invalid.empty()) {
                 run(feed);
             }
+            // (On the state the function's own inputs left: committed, as every input's.)
+            RunEnds(s, f);
             (s.allOurs ? f.all : f.st).seconds += static_cast<double>(Now() - t0) / static_cast<double>(Freq());
             for (CoverBlock &b : g_cover) {
                 if (b.armed) {
@@ -2891,7 +3306,18 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     s.skewAllocation = o.skewAllocation;
     s.coverage = o.coverage;
     s.noAllOurs = o.noAllOurs;
+    s.noLeadToOurs = o.noLeadToOurs;
+    s.losePatchAt = o.losePatchAt;
     s.inputMode = o.generic ? 1 : 0;
+    if (!s.arena) {
+        // As in a real run: without the memory after the image (or with memory in the gap before it) nothing is
+        // compared.
+        g_session = nullptr;
+        *text = "";
+        Verdict v;
+        v.line = "OFFLINE: INVALID (the range after the image is not reserved)";
+        return v;
+    }
     ResolveModels(o.models);
     for (const TestFunction &t : o.functions) {
         s.fns.push_back(Fn{t.reg, t.synthetic, nullptr, Stats{}, Stats{}, {}});
@@ -2914,7 +3340,19 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     }
     const DWORD keep = g_timeoutMs;
     g_timeoutMs = o.timeoutMs;
+    const TrialSpec keepTrial = g_trial;
+    if (o.trial && !o.functions.empty()) {
+        g_trial = TrialSpec{};
+        g_trial.on = true;
+        g_trial.address = o.functions[0].reg->address;
+        g_trial.convention = o.functions[0].reg->convention;
+        g_trial.patch = o.trialPatchAt != 0;
+        g_trial.patchAt = o.trialPatchAt;
+        g_trial.oldBytes = o.trialOld;
+        g_trial.newBytes = o.trialNew;
+    }
     RunWatched([&] { RunFunctions(s, cfg); });
+    g_trial = keepTrial;
     g_timeoutMs = keep;
     std::string t;
     Verdict v = s.coverage ? DecideCoverage(s, &t, nullptr) : Decide(s, cfg, &t, nullptr);
@@ -2952,6 +3390,12 @@ void Usage()
         "inputs run instead of comparing (its last line is COVERAGE: ...). --inputs generic or code leaves the\n"
         "hand-written inputs out (generic-wide gives far arguments also to functions that write memory: they may then\n"
         "write anywhere, this program's memory included; for finding out why a run does not end). --max-seconds ends a run that does not end (default 7200; the run is INVALID).\n"
+        "       offline_compare --exe <the game's exe> --trial <address>:<cdecl|stdcall|thiscall>:<n>\n"
+        "                       [--trial-patch <address>:<old hex>:<new hex>] [--trial-pointer <argument>:<size>]...\n"
+        "                       [--trial-cover <address>]... [--model <dll>!<function>=<value>]... (and the above)\n"
+        "A trial compares the exe's function at <address> with itself, or with itself with the bytes at the\n"
+        "patch's address changed while the second side runs (no implementation of ours); its last line is\n"
+        "TRIAL: NO DIFFERENCE, DIFFERENT or INVALID (exit code 0, 1, 3).\n"
         "       offline_compare --launch-test <n> --exe <the game's exe>\n"
         "The exe is read only. The verdict is the last line; the exit code 0 SAME, 1 DIFFERENT, 2 INCOMPLETE,\n"
         "3 INVALID, 4 usage, 5 a coverage run that measured.\n");
@@ -3121,10 +3565,80 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     bool coverage = false, farInputs = false, noAllOurs = false;
     long stopAfter = 0;
     int inputMode = 0;
+    std::vector<ImportModel> models;
+    std::vector<std::string> modelNames;
+    std::string trialWhy;
+    const auto hexBytes = [](const std::string &h, std::vector<u8> *out) {
+        out->clear();
+        if (h.size() % 2 || h.empty()) {
+            return false;
+        }
+        for (size_t k = 0; k < h.size(); k += 2) {
+            char *e = nullptr;
+            const std::string two = h.substr(k, 2);
+            out->push_back(static_cast<u8>(std::strtoul(two.c_str(), &e, 16)));
+            if (*e) {
+                return false;
+            }
+        }
+        return true;
+    };
     for (size_t i = 0; i < args.size(); ++i) {
         const std::wstring &a = args[i];
         auto next = [&]() -> std::wstring { return i + 1 < args.size() ? args[++i] : L""; };
-        if (a == L"--exe") exe = next();
+        if (a == L"--trial") {
+            // <address>:<cdecl|stdcall|thiscall>:<stack arguments>
+            const std::string t = Narrow(next());
+            const size_t c1 = t.find(':'), c2 = t.find(':', c1 + 1);
+            const std::string conv = c1 == std::string::npos || c2 == std::string::npos ? "" : t.substr(c1 + 1, c2 - c1 - 1);
+            const int n = c2 == std::string::npos ? -1 : std::atoi(t.c_str() + c2 + 1);
+            g_trial.on = true;
+            g_trial.address = static_cast<DWORD>(std::strtoul(t.c_str(), nullptr, 16));
+            if (n < 0 || n > kMaxArgs || (conv != "cdecl" && conv != "stdcall" && conv != "thiscall")) {
+                trialWhy = "--trial takes <address>:<cdecl|stdcall|thiscall>:<stack arguments>";
+            }
+            g_trial.convention = conv == "stdcall" ? Stdcall(n) : conv == "thiscall" ? Thiscall(n) : Cdecl(n);
+        }
+        else if (a == L"--trial-patch") {
+            // <address>:<the bytes there now>:<the bytes ours' side runs with>, in hex
+            const std::string t = Narrow(next());
+            const size_t c1 = t.find(':'), c2 = t.find(':', c1 + 1);
+            g_trial.patch = true;
+            g_trial.patchAt = static_cast<DWORD>(std::strtoul(t.c_str(), nullptr, 16));
+            if (c1 == std::string::npos || c2 == std::string::npos ||
+                !hexBytes(t.substr(c1 + 1, c2 - c1 - 1), &g_trial.oldBytes) ||
+                !hexBytes(t.substr(c2 + 1), &g_trial.newBytes) || g_trial.oldBytes.size() != g_trial.newBytes.size()) {
+                trialWhy = "--trial-patch takes <address>:<old bytes>:<new bytes> of the same length";
+            }
+        }
+        else if (a == L"--trial-pointer") {
+            // <argument from 0>:<size in bytes>
+            const std::string t = Narrow(next());
+            const int k = std::atoi(t.c_str());
+            const size_t c = t.find(':');
+            const DWORD size = c == std::string::npos ? 0 : static_cast<DWORD>(std::strtoul(t.c_str() + c + 1, nullptr, 0));
+            if (k < 0 || k >= kMaxArgs || size == 0 || size > 0x10000) {
+                trialWhy = "--trial-pointer takes <argument>:<size>";
+            }
+            g_trial.pointers.push_back({k, size});
+        }
+        else if (a == L"--trial-cover") {
+            g_trial.cover.push_back(static_cast<DWORD>(std::wcstoul(next().c_str(), nullptr, 16)));
+        }
+        else if (a == L"--model") {
+            // <dll>!<function>=<the value eax gets>: an import the call goes on from (for a trial)
+            const std::string t = Narrow(next());
+            const size_t eq = t.find('=');
+            if (eq == std::string::npos || t.find('!') == std::string::npos) {
+                trialWhy = "--model takes <dll>!<function>=<value>";
+            }
+            else {
+                modelNames.push_back(t.substr(0, eq));
+                models.push_back({ImportModel::kValue, nullptr,
+                                  static_cast<u32>(std::strtoul(t.c_str() + eq + 1, nullptr, 0))});
+            }
+        }
+        else if (a == L"--exe") exe = next();
         else if (a == L"--snapshot") snaps.push_back(next());
         else if (a == L"--game-report") reports.push_back(next());
         else if (a == L"--report") report = next();
@@ -3237,8 +3751,46 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     for (int i = 0; i < game.calleeArgCount; ++i) {
         cfg.calleeArgs.push_back(game.calleeArgs[i]);
     }
+    if (trialWhy.empty() && !g_trial.on && (g_trial.patch || !g_trial.pointers.empty() || !g_trial.cover.empty() ||
+                                            !models.empty())) {
+        trialWhy = "--trial-patch, --trial-pointer, --trial-cover and --model are for a trial (--trial) only";
+    }
+    if (!trialWhy.empty()) {
+        std::printf("%s\n", trialWhy.c_str());
+        Usage();
+        return 4;
+    }
+    for (size_t k = 0; k < models.size(); ++k) {
+        models[k].name = modelNames[k].c_str();
+    }
+    if (!models.empty()) {
+        ResolveModels(models);
+    }
+    // A trial: one registration made here for the exe's own function, "ours" being the same address (with the
+    // change of --trial-patch while ours' side runs). Nothing of the game layer's is compared.
+    static std::unique_ptr<Replaced> trialReg;
+    static std::string trialName;
+    if (g_trial.on) {
+        if (g_trial.address < base || g_trial.address + 8 > base + size ||
+            (g_trial.patch && (g_trial.patchAt < base || g_trial.patchAt + g_trial.oldBytes.size() > base + size ||
+                               std::memcmp(s.img + (g_trial.patchAt - base), g_trial.oldBytes.data(),
+                                           g_trial.oldBytes.size()) != 0))) {
+            std::printf("TRIAL: INVALID (the address or the bytes to change are not the image's)\n");
+            return 3;
+        }
+        BYTE expect[8];
+        std::memcpy(expect, s.img + (g_trial.address - base), 8);
+        trialName = "trial_" + Hex(g_trial.address).substr(2);
+        const Implementation im{Kind::kStateful,
+                                reinterpret_cast<const void *>(static_cast<std::uintptr_t>(g_trial.address)), nullptr,
+                                0};
+        trialReg = std::make_unique<Replaced>(trialName.c_str(), g_trial.address, expect, g_trial.convention, im,
+                                              Branches(0));
+        cfg.registrations.push_back(trialReg.get());
+        s.fns.push_back(Fn{trialReg.get(), nullptr, nullptr, Stats{}, Stats{}, {}});
+    }
     const std::string onlyList = "," + Narrow(only) + ",";
-    for (int i = 0; i < game.count; ++i) {
+    for (int i = 0; i < game.count && !g_trial.on; ++i) {
         const Replaced *r = game.list[i];
         cfg.registrations.push_back(r);
         if (!only.empty() && onlyList.find(std::string(",") + r->name + ",") == std::string::npos) {
@@ -3282,6 +3834,15 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         std::printf("imports: %d of %zu with the size of their arguments known%s%s; %d a call goes on from%s%s\n",
                     counted, g_imports.size(), without.empty() ? "" : " (not: ", (without + (without.empty() ? "" : ")")).c_str(),
                     modelled, models.empty() ? "" : ": ", models.c_str());
+        if (g_trial.on) {
+            std::printf("this run: a trial of %s (%s, %d stack argument(s)), %s\n", Hex(g_trial.address).c_str(),
+                        g_trial.convention.conv == Conv::kCdecl     ? "cdecl"
+                        : g_trial.convention.conv == Conv::kStdcall ? "stdcall"
+                                                                    : "thiscall",
+                        g_trial.convention.args,
+                        g_trial.patch ? ("ours with the code at " + Hex(g_trial.patchAt) + " changed").c_str()
+                                      : "against itself");
+        }
         if (coverage || farInputs || inputMode || noAllOurs || stopAfter) {
             std::printf("this run:%s%s%s%s%s\n", coverage ? " coverage of the original's code;" : "",
                         farInputs ? " inputs that may reach outside the image;" : "",
@@ -3300,6 +3861,35 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
                                : Decide(s, cfg, &text, report.empty() ? nullptr : &json);
     std::fputs(text.c_str(), stdout);
     std::fflush(stdout);
+    int trialCode = -1;
+    if (g_trial.on && !coverage) {
+        // The trial's own last line (the OFFLINE line above is INCOMPLETE at best: a trial has no marks and no
+        // domain). NO DIFFERENCE, DIFFERENT, or INVALID when the tool could not compare.
+        const Fn &f = s.fns[0];
+        const long diffs = f.st.differences + f.ends.differences + f.endsAll.differences;
+        char line[400];
+        std::snprintf(line, sizeof(line),
+                      "%ld calls, %ld compared, %ld both fault, %ld ended at an import, %ld void; %.1f pages written "
+                      "a call",
+                      f.st.calls, f.st.compared, f.st.bothFault, f.st.truncated, f.st.voided,
+                      f.st.calls ? static_cast<double>(f.st.pagesWritten) / static_cast<double>(f.st.calls) : 0.0);
+        // (No time in it: two runs with the same seed must print the same text.)
+        std::string t;
+        if (v.kind == Verdict::kInvalid) {
+            t = "TRIAL: INVALID " + v.line.substr(std::min<size_t>(v.line.size(), 17));
+            trialCode = 3;
+        }
+        else if (diffs) {
+            t = "TRIAL: DIFFERENT (" + std::to_string(diffs) + " differences; " + line + ")";
+            trialCode = 1;
+        }
+        else {
+            t = std::string("TRIAL: NO DIFFERENCE (") + line + ")";
+            trialCode = 0;
+        }
+        std::printf("%s\n", t.c_str());
+        std::fflush(stdout);
+    }
     if (!report.empty() && !WriteText(report, json)) {
         std::printf("the report could not be written\n");
         return 3;
@@ -3309,6 +3899,9 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     }
     if (coverage && v.kind == Verdict::kSame) {
         return 5; // measured: not a verdict
+    }
+    if (trialCode >= 0) {
+        return trialCode;
     }
     switch (v.kind) {
     case Verdict::kSame: return 0;

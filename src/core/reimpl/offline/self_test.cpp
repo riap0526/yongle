@@ -568,6 +568,36 @@ int __cdecl FarProbeOurs(int a)
     Branch(0);
     return a;
 }
+// Ours wrong only for one value (one past a game's largest value in the rows below).
+int __cdecl PAddWrongAt51(int a, int b)
+{
+    Branch(a & 1 ? 0 : 1);
+    return a + b + (a == 51 ? 1 : 0);
+}
+// A block allocated with HEAP_ZERO_MEMORY (8) or without, read back before anything is written into it: zero with the
+// flag, the allocation model's fill without. Ours allocates the same way and gives back a constant.
+int __cdecl AllocZeroRead(int)
+{
+    volatile int *p = static_cast<volatile int *>(AllocSlot()(nullptr, 8, 32));
+    return p[1];
+}
+int __cdecl AllocZeroReadOurs(int)
+{
+    Branch(0);
+    AllocSlot()(nullptr, 8, 32);
+    return 0;
+}
+int __cdecl AllocPlainRead(int)
+{
+    volatile int *p = static_cast<volatile int *>(AllocSlot()(nullptr, 0, 32));
+    return p[1];
+}
+int __cdecl AllocPlainReadOurs(int)
+{
+    Branch(0);
+    AllocSlot()(nullptr, 0, 32);
+    return static_cast<int>(0xcdcdcdcdu);
+}
 
 } // namespace
 } // namespace core::reimpl::offline
@@ -714,6 +744,40 @@ void GenSmall(Feed &f)
         Input in;
         in.args[0] = i % 100;
         in.args[1] = 0;
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+
+// Only two far values for the first argument (its generated range is wide, the values between are never given), the
+// second always 0.
+void GenFar(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = i % 2 ? 1001 : -1000;
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// Every value of -60 .. 59, or of -60 .. 50, for the first argument, the second always 0.
+void GenDense(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = i % 120 - 60;
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+void GenDenseTo50(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = i % 111 - 60;
         if (!f.Compare(in)) {
             return;
         }
@@ -1013,6 +1077,14 @@ int SelfTest()
               GenFew}},
             &t);
     Row("both never return: every input voided, INVALID", v.kind == Verdict::kInvalid, t);
+    v = Run({{Reg("one_stuck", &ForeverOn3, reinterpret_cast<const void *>(&NoFaultOurs), Cdecl(1), Kind::kPure, {},
+                  0xffffffffu, 1),
+              GenTo200}},
+            &t);
+    Row("the original stuck on one input of 200 (under 1%, fewer than 8): INCOMPLETE, not SAME",
+        v.kind == Verdict::kIncomplete && Has(v.line, "one_stuck stuck inputs") && Column(t, "one_stuck", 9) == 1 &&
+            Column(t, "one_stuck", 3) == 199,
+        t);
     v = Run({{Reg("mark_never", &PAdd, reinterpret_cast<const void *>(&PAddMarks3), Cdecl(2), Kind::kPure, {},
                   0xffffffffu, 3),
               GenAB}},
@@ -1050,6 +1122,72 @@ int SelfTest()
         Row("the game's report has an argument outside what was generated: INCOMPLETE, the value printed",
             v.kind == Verdict::kIncomplete &&
                 Has(t, "OUTSIDE THE GENERATED RANGE: argument 1 in the game -5 .. 50, generated 0 .. 99"),
+            t);
+    }
+    // ---- the game's argument ranges by bucket, and its end values fed in
+    {
+        const auto report = [](const char *name, const char *lo, const char *hi) {
+            return std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"") + name +
+                   "\",\"arg_min\":[" + lo + "],\"arg_max\":[" + hi + "]}]}\n";
+        };
+        TestOptions o;
+        o.gameRanges = report("buckets_thin", "0,0", "50,0");
+        v = Run({{Reg("buckets_thin", &PAdd, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2), Kind::kPure, {},
+                      0xffffffffu, 2),
+                  GenFar}},
+                &t, o);
+        Row("only far values generated (their two ends cover the game's range): INCOMPLETE, the argument and its empty "
+            "buckets named",
+            v.kind == Verdict::kIncomplete && Has(v.line, "buckets_thin argument buckets") &&
+                !Has(t, "OUTSIDE THE GENERATED RANGE") &&
+                Has(t, "TOO FEW COMPARED CALLS IN A BUCKET OF THE GAME'S RANGE: argument 1, 0 .. 0: 0 (at least 20)") &&
+                Has(t, "TOO FEW COMPARED CALLS IN A BUCKET OF THE GAME'S RANGE: argument 1, 32 .. 63: 0 (at least 20)") &&
+                Has(t, "argument 2 by bucket: 1 bucket(s) in the game's 0 .. 0, the fewest compared calls in one 200") &&
+                Has(t, "buckets_thin: the game's end values: 18 combination(s) from 1 report(s), 18 compared"),
+            t);
+        g_count = 4000;
+        o.gameRanges = report("buckets_dense", "-5,0", "50,0");
+        v = Run({{Reg("buckets_dense", &PAdd, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2), Kind::kPure, {},
+                      0xffffffffu, 2),
+                  GenDense}},
+                &t, o);
+        Row("every value of the game's range generated: SAME, every bucket and every end value counted",
+            v.kind == Verdict::kSame &&
+                Has(t, "argument 1 by bucket: 10 bucket(s) in the game's -5 .. 50, the fewest compared calls in one 33") &&
+                Has(t, "buckets_dense: the game's end values: 18 combination(s) from 1 report(s), 18 compared, 0 "
+                       "differences"),
+            t);
+        o.gameRanges = report("ends_wrong", "-5,0", "50,0");
+        v = Run({{Reg("ends_wrong", &PAdd, reinterpret_cast<const void *>(&PAddWrongAt51), Cdecl(2), Kind::kPure, {},
+                      0xffffffffu, 2),
+                  GenDenseTo50}},
+                &t, o);
+        Row("ours wrong only one past the game's largest value, which no input of the function's gives: DIFFERENT, by "
+            "the end values",
+            v.kind == Verdict::kDifferent && Has(v.line, "ends_wrong with the game's end values 3") &&
+                Has(t, "eax differs: args 51 0 (outside the domain)") && Has(t, "the game's end values, seed 1") &&
+                Column(t, "ends_wrong", 6) == 0,
+            t);
+        g_count = 2000;
+        o.gameRanges = report("ends_fault", "1", "50");
+        v = Run({{Reg("ends_fault", &FOrig, reinterpret_cast<const void *>(&FOursSame), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 2),
+                  GenFrom1}},
+                &t, o);
+        Row("an end value on which both sides fault: INCOMPLETE, the combination named",
+            v.kind == Verdict::kIncomplete && Has(v.line, "ends_fault end values") &&
+                Has(t, "ends_fault: END VALUES NOT COMPARED: 1 of 6, e.g. (0)") && !Has(v.line, "argument buckets"),
+            t);
+        g_count = 200;
+        o.gameRanges = report("ends_too_many", "0,0,0,0,0,0,0,0,0", "10,10,10,10,10,10,10,10,10");
+        v = Run({{Reg("ends_too_many", &NoFault, reinterpret_cast<const void *>(&NoFaultOurs), Cdecl(9), Kind::kPure,
+                      {}, 0xffffffffu, 1),
+                  GenAB}},
+                &t, o);
+        Row("more combinations of end values than this program feeds: INCOMPLETE, none fed",
+            v.kind == Verdict::kIncomplete && Has(v.line, "ends_too_many end values") &&
+                Has(t, "10077696 combinations in a report that took them past the 2097152 this program feeds") &&
+                !Has(t, "ends_too_many: the game's end values: 0 combination"),
             t);
     }
     {
@@ -1200,6 +1338,21 @@ int SelfTest()
                 &t, drop);
         Row("the entry patch lost when the image is put back (a test switch): INVALID, not two empty records",
             v.kind == Verdict::kInvalid && Has(v.line, "the entry patch of image_add is not in place"), t);
+        TestOptions lose = o;
+        lose.calleeArgs = {{"image_add", 2}};
+        lose.losePatchAt = 100;
+        g_count = 6000;
+        v = Run({{RegCalls("patch_lost_midway", &OuterImage, V(&OuterImageOurs), Kind::kPure, 1,
+                           {Twice(SiteAt("image_add", kCode))}),
+                  GenAB}},
+                &t, lose);
+        g_count = 200;
+        const long calls = Column(t, "patch_lost_midway", 2);
+        Row("the entry patch lost in the middle of a function's inputs, from the image and the committed state alike "
+            "(a test switch): INVALID at the next whole-image check, not two empty records",
+            v.kind == Verdict::kInvalid && Has(v.line, "the entry patch of image_add is not in place") && calls > 100 &&
+                calls < 6000,
+            t);
     }
     // ---- every registration ours
     {
@@ -1227,6 +1380,18 @@ int SelfTest()
                 m);
         Row("the inner one's marks are not counted as the outer one's when every registration is ours: INCOMPLETE",
             v.kind == Verdict::kIncomplete && text("outer_marks: marks not reached in a compared call: 1 2\n"), t);
+        TestOptions notLed;
+        notLed.alsoRegistered = {innerWrong};
+        notLed.noLeadToOurs = true;
+        v = Run({{RegCalls("outer_not_led", &OuterR, V(&OuterROurs), Kind::kPure, 1, {Ours(*innerWrong)}), GenAB}},
+                &t, notLed);
+        Row("the pass with every registration ours that leads no entry to ours (a test switch; the inner one's ours "
+            "is wrong): INVALID, not SAME",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "with every registration ours, no entry led to our implementation of a callee") &&
+                text("outer_not_led: every registration ours: 200 compared calls, 0 differences; entries of "
+                     "registrations that led to our implementations: 0"),
+            t);
     }
     {
         // The callee is a registration the build does not have: the second pass could not make it ours.
@@ -1296,6 +1461,47 @@ int SelfTest()
                 &t, skew);
         Row("the allocation model gives the two sides different addresses (a test switch): INVALID",
             v.kind == Verdict::kInvalid && Has(v.line, "gave the two sides different values"), t);
+        {
+            const Verdict zero = Run({{Reg("alloc_zero", &AllocZeroRead, reinterpret_cast<const void *>(&AllocZeroReadOurs),
+                                           Cdecl(1), Kind::kStateful, Declared(), 0xffffffffu, 1),
+                                       GenAB}},
+                                     &t);
+            const std::string zeroText = t;
+            v = Run({{Reg("alloc_plain", &AllocPlainRead, reinterpret_cast<const void *>(&AllocPlainReadOurs), Cdecl(1),
+                          Kind::kStateful, Declared(), 0xffffffffu, 1),
+                      GenAB}},
+                    &t);
+            Row("a block allocated with HEAP_ZERO_MEMORY reads 0, without it the model's fill (ours gives back 0 and "
+                "0xcdcdcdcd): SAME both",
+                zero.kind == Verdict::kSame && v.kind == Verdict::kSame && Has(zeroText, "alloc_zero: imports the calls went on from: 200") &&
+                    text("alloc_plain: imports the calls went on from: 200"),
+                zeroText + t);
+        }
+        {
+            // Memory committed in the gap between the image and the memory after it: a write just past the image's
+            // end would no longer fault, so that memory is not used and nothing is compared.
+            const DWORD gap = ArenaBase(kBase, kSize) - kArenaGap;
+            void *p = VirtualAlloc(reinterpret_cast<void *>(static_cast<std::uintptr_t>(gap)), 0x1000, MEM_COMMIT,
+                                   PAGE_READWRITE);
+            const bool committed = p == reinterpret_cast<void *>(static_cast<std::uintptr_t>(gap));
+            v = Run({{Reg("gap_committed", &PAdd, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2), Kind::kPure, {},
+                          0xffffffffu, 2),
+                      GenAB}},
+                    &t);
+            const Verdict withGap = v;
+            if (committed) {
+                VirtualFree(p, 0x1000, MEM_DECOMMIT);
+            }
+            v = Run({{Reg("gap_closed", &PAdd, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2), Kind::kPure, {},
+                          0xffffffffu, 2),
+                      GenAB}},
+                    &t);
+            Row("a page committed in the gap before the memory after the image: INVALID (that memory is not used); "
+                "the gap no memory again: SAME",
+                committed && withGap.kind == Verdict::kInvalid &&
+                    Has(withGap.line, "the range after the image is not reserved") && v.kind == Verdict::kSame,
+                withGap.line + "\n" + t);
+        }
         v = Run({{Reg("arena_unowned", &WArena, reinterpret_cast<const void *>(&WArenaOurs), Cdecl(1),
                       Kind::kStateful, Declared(), 0u, 1),
                   GenAB}},
@@ -1378,6 +1584,30 @@ int SelfTest()
             Column(t, "generic_pure", 7) > 1000 && Column(t, "generic_writes", 7) == 0 &&
                 Column(t, "generic_writes", 3) == 20000,
             t);
+    }
+    // ---- a trial: the image's function against itself, and against itself with one jump turned
+    {
+        TestOptions o;
+        o.trial = true;
+        v = Run({{RegAt("trial_self", kImageBranch, reinterpret_cast<const void *>(kImageBranch), Cdecl(1),
+                        Kind::kStateful, 0),
+                  GenTo200}},
+                &t, o);
+        const bool self = v.kind != Verdict::kInvalid && v.kind != Verdict::kDifferent &&
+                          Column(t, "trial_self", 3) == 200 && Column(t, "trial_self", 6) == 0;
+        const std::string selfText = t;
+        o.trialPatchAt = kImageBranch + 7; // jl +6 (7c 06) into jge (7d 06)
+        o.trialOld = {0x7c, 0x06};
+        o.trialNew = {0x7d, 0x06};
+        v = Run({{RegAt("trial_turned", kImageBranch, reinterpret_cast<const void *>(kImageBranch), Cdecl(1),
+                        Kind::kStateful, 0),
+                  GenTo200}},
+                &t, o);
+        Row("a trial of the image's function: against itself no difference; with one jump turned while the second "
+            "side runs DIFFERENT, the image as it was afterwards",
+            self && v.kind == Verdict::kDifferent && Has(t, "eax differs: args 1 ") &&
+                Column(t, "trial_turned", 6) == 200,
+            selfText + t);
     }
     // ---- the original's code measured
     {
