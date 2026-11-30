@@ -73,6 +73,10 @@ CHOICES(kAmbient,
 
 CHOICES(kMinimapScale, {"1", "", "1x"}, {"2", "", "2x"}, {"4", "", "4x"});
 
+CHOICES(kMessageListFull,
+        {"remove_oldest", "The oldest message is removed to make room, so new messages keep appearing."},
+        {"original", "New messages are dropped, as in the original game: requests and other news never appear."});
+
 CHOICES(kMessageModes,
         {"full", "The whole message, written out in full."},
         {"condensed", "A shorter message, in fewer and plainer words."},
@@ -106,6 +110,9 @@ const Text kShared[] = {
                                       "is the original; 0 turns edge scrolling off (the arrow keys and dragging "
                                       "still scroll).",
      nullptr, 0},
+    {"gameplay", "message_list_full", "The game keeps at most 1,000 messages. What happens once the list is full. Saved "
+                                      "games keep the same format and still load without {product}.",
+     kMessageListFull, N(kMessageListFull)},
     {"video", "window", "Full screen or a window. F5 switches between them.", kWindow, N(kWindow)},
     {"video", "resolution", "The size the game is drawn at. Menus and loading screens are shown as large as the "
                               "city.",

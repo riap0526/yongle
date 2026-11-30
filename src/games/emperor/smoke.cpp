@@ -1,6 +1,7 @@
 #include "games/emperor/smoke.h"
 
 #include "core/log.h"
+#include "games/emperor/message_list.h"
 #include "games/emperor/site.h"
 
 #include <cstdio>
@@ -100,10 +101,14 @@ bool Lose(char *why, int size)
 
 } // namespace
 
-const char kActions[] = "win lose";
+const char kActions[] = "win lose message_list";
 
 bool Action(const char *name, char *why, int size)
 {
+    if (std::strcmp(name, "message_list") == 0) {
+        emperor::message_list::LogState(); // the list's counts, for a run that fills it (message_list_full)
+        return true;
+    }
     if (std::strcmp(name, "win") == 0) {
         return Win(why, size);
     }

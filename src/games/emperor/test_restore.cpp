@@ -142,6 +142,7 @@ void SetListedElsewhere(const int *, int) {}
 namespace core::diag::autorun { // the smoke test is not started here (its own test: test_autorun)
 bool Start(const Game &) { return false; }
 void Frame() {}
+bool Requested() { return false; } // core/sim/message_list: a player's start
 } // namespace core::diag::autorun
 
 namespace core::capture {

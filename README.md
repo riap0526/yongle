@@ -52,7 +52,7 @@ See **[CHANGELOG.md](CHANGELOG.md)** for what changed in each release.
 
 Yongle is a single `ddraw.dll` in the game folder. It replaces the game's DirectDraw with its own (Direct3D 11 or 9 through SDL3) and changes the original `Emperor.exe` in memory only. The game's files and your saves are never modified. If one of Yongle's features runs into an error, it turns itself off and the game carries on as the original would. Delete `ddraw.dll` and the game is exactly as before. A full reimplementation that no longer needs `Emperor.exe` is a long-term goal.
 
-**The original art stays as it is:** everything on screen is drawn from the game's own images. There are no plans for AI-generated or AI-upscaled backgrounds, artwork or other images.
+**The original art stays as it is:** Yongle uses only the game's own images, and no AI-generated or AI-upscaled ones.
 
 ## Requirements
 

@@ -59,6 +59,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 - **Steady game speed.** In the original, a big city at a high resolution runs slower, because the simulation waits for the drawing. Yongle catches up on the missed simulation steps (like Augustus), so the game runs at the speed you set at any resolution. Time spent in a window or the Pause menu is not caught up, so the city doesn't jump when you close it.
 - **Predictable 100 % speed.** In the original, 100 % runs as fast as your computer can draw. By default Yongle limits it to a steady speed, one step above 90 % (you can switch back to the original).
 - **The city keeps running while you scroll** (the original pauses it; you can switch this back).
+- **New messages keep coming when the message list is full.** The game keeps at most 1,000 messages. Once the list is full, the original drops every new message, so requests, tributes and other news never appear. Yongle removes the oldest message instead, so the list always has the newest 1,000. A message whose window has not opened yet, the one you have open, and the tutorial's messages are never removed. Nothing is shown when this happens. Saved games keep the same format and still load without Yongle. You can switch back to the original in Options > General > Messages (*Full message list*).
 
 ## Sound
 

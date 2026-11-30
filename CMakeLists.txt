@@ -76,6 +76,7 @@ set(CORE_SOURCES
     src/core/platform/exe_identity.cpp
     src/core/diag/rate_log.cpp
     src/core/sim/pace.cpp
+    src/core/sim/message_list.cpp
     src/core/display/virtual_display.cpp
     src/core/display/logical_size.cpp
     src/core/display/resolution_switch.cpp
@@ -508,6 +509,13 @@ target_link_options(test_dropdown_hit PRIVATE -static)
 add_executable(test_message_rows proxy/ddraw/test_message_rows.cpp src/core/ui/message_rows.cpp)
 target_include_directories(test_message_rows PRIVATE src)
 target_link_options(test_message_rows PRIVATE -static)
+
+# Offline test of core/sim/message_list: a full message list with the oldest message removed, on both games' layouts
+# with fake game functions (shared by both games).
+add_executable(test_message_list proxy/ddraw/test_message_list.cpp src/core/sim/message_list.cpp
+    src/core/diag/guard.cpp src/core/log.cpp)
+target_include_directories(test_message_list PRIVATE src)
+target_link_options(test_message_list PRIVATE -static)
 
 # The chosen game's own offline tests (game_add_tests in its game.cmake).
 game_add_tests()

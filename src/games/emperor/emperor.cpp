@@ -59,6 +59,7 @@
 #include "core/sound/master_volume.h"
 #include "core/sound/sound.h"
 #include "games/emperor/keys.h"
+#include "games/emperor/message_list.h"
 #include "games/emperor/notice.h"
 #include "games/emperor/options_entry.h"
 #include "games/emperor/options_original.h"
@@ -515,6 +516,7 @@ extern "C" void emperor_register_settings(void)
         core::ui::info_window::kChoiceLabels, core::ui::info_window::kChoiceCount});
     core::ui::info_window::Watch(i, "resolution: "); // the choices and the mode are the core's (shared with Zeus)
     core::sim::RegisterSettings(); // [gameplay] keep_speed, full_speed, simulate_while_scrolling
+    emperor::message_list::RegisterSettings(); // [gameplay] message_list_full
     emperor::china_map::RegisterSettings();
     emperor::fullscreen::RegisterSettings();
     core::sound::master_volume::RegisterSettings(); // first in [audio]: the volume over all
@@ -615,6 +617,7 @@ extern "C" void emperor_attach(void)
     emperor::options_entry::Attach();    // after the window and options_original: the menus open the window
     emperor::keys::Attach();             // 0.2.0 item 7: the key bindings (F6 opens the options window)
     emperor::intro::Attach(); // 0.2.0: [ui] intro_movie (Emperor.ini is not changed)
+    emperor::message_list::Attach(); // [gameplay] message_list_full: the oldest message removed when the list is full
     // Settings this layer applies when they change in our panel (core/settings/settings.h).
     if (scroll) {
         core::settings::OnChange(core::settings::Find("gameplay", "smooth_scroll"), &ApplySmooth);

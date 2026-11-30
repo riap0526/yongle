@@ -217,7 +217,9 @@ std::vector<co::Page> BuildPages()
         }
     }
     {
+        // Ours first (the whole list), then the game's own kinds of messages when the window shows them.
         co::Category c{ot::kCategoryMessages, {}};
+        Add(c.rows, "gameplay", "message_list_full");
         if (!sr::Dry()) go::MessageRows(c.rows);
         if (!c.rows.empty()) {
             general.categories.push_back(std::move(c));

@@ -83,6 +83,9 @@
 #               writes test_dropdown_hit.log)
 #   test_message_rows core/ui/message_rows: a side panel's messages one under another (wrapping, fitting, the
 #               message under a row) (no DLL)
+#   test_message_list core/sim/message_list: a full message list on both games' layouts with fake game functions (the
+#               oldest removed, what is kept, original, automatic runs, 2,000 messages, a fault) (no DLL; writes
+#               test_message_list.log)
 #   test_present_mode core/diag/present_mode: mode changes, errors counted, giving up, the once-a-second line, the
 #               not-Direct3D-11 path (no DLL; writes test_present_mode.log)
 #   test_affinity core/platform/affinity: scenarios on one processor in child processes, the last one
@@ -178,6 +181,7 @@ Run 'test_pause_menu' 'emulated' @()
 Run 'test_scroll_repeat' 'emulated' @()
 Run 'test_dropdown_hit' 'emulated' @()
 Run 'test_message_rows' 'emulated' @()
+Run 'test_message_list' 'emulated' @()
 Run 'test_present_mode' 'emulated' @()
 Run 'test_affinity' 'emulated' @()
 Run 'test_screenshot' 'emulated' @()
