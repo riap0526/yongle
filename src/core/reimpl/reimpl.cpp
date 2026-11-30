@@ -92,12 +92,21 @@ constexpr int kShown = 16;           // bytes of each side shown per place
 constexpr int kMaxOutside = 32;      // writes outside the declared memory kept per function
 constexpr std::uint32_t kFlagsCompared = 0xcd5; // CF PF AF ZF SF DF OF
 
-enum class Mode { kOriginal, kCompare, kOurs };
+constexpr int kMaxCheckpoints = 4096; // of one once-only function (more are counted, not kept)
+constexpr int kMaxFirstEffects = 16;  // effect calls kept in full per call kept in full
+constexpr int kMaxOnceDepth = 32;     // once-only functions running inside one another
+
+enum class Mode { kOriginal, kCompare, kOurs, kRecord };
 enum class Phase { kNone, kOurs, kOriginal };
 
 const char *ModeName(Mode m)
 {
-    return m == Mode::kCompare ? "compare" : m == Mode::kOurs ? "ours" : "original";
+    return m == Mode::kCompare ? "compare" : m == Mode::kOurs ? "ours" : m == Mode::kRecord ? "record" : "original";
+}
+
+const char *KindName(Kind k)
+{
+    return k == Kind::kPure ? "pure" : k == Kind::kStateful ? "stateful" : "once";
 }
 
 struct Frame {
@@ -142,6 +151,42 @@ struct Span {
     DWORD record;
 };
 
+// An Effect callee's entry, one per address whatever number of registrations name it.
+struct EffectSite {
+    DWORD address = 0;
+    std::string name;
+    Convention convention{Conv::kCdecl, 0};
+    ArgRecord record[kMaxArgs] = {};
+    void *trampoline = nullptr; // the thunk jumps through this
+    BYTE *thunk = nullptr;
+};
+
+// What a once-only registration recorded of one of its Effect callees.
+struct EffectUse {
+    EffectSite *site = nullptr;
+    int callee = 0; // its index in the registration's Calls
+    long calls = 0;
+    std::uint64_t hash = 0;
+};
+
+struct FirstEffect {
+    int use; // into Entry::effects
+    std::vector<std::string> args;
+};
+struct FirstCall {
+    long tick;
+    std::vector<std::string> args;
+    std::uint32_t eax;
+    bool returned;
+    std::vector<FirstEffect> effects;
+    long effectsDropped;
+};
+struct Checkpoint {
+    long tick; // the first tick of its span
+    long calls, effectCalls;
+    std::uint64_t hash;
+};
+
 struct Entry {
     const Replaced *r = nullptr;
     DWORD address = 0; // r's (kept: what is removed must not depend on r)
@@ -161,6 +206,17 @@ struct Entry {
     long atEnd[2] = {0, 0};
     std::vector<std::string> innerOff; // its replaced callees that are not switched on
     TripwireCounts trip{0, 0, ""};
+    // a compared function: the once-only function reached during the comparison running now ("" when none)
+    const char *onceInside = nullptr;
+    // a once-only function: its record
+    std::vector<EffectUse> effects;
+    long onceRecorded = 0, onceEffectCalls = 0, onceInsideComparison = 0;
+    std::uint64_t onceHash = 0;
+    int onceDepth = 0; // runs of it under way (it may be re-entered)
+    long onceSpan = -1; // the span of game ticks its last recorded call was in
+    std::vector<Checkpoint> checkpoints;
+    long checkpointsDropped = 0;
+    std::vector<FirstCall> first;
 };
 
 // The tripwire: one slot of the exe's import table (the last one of g_slots stands for our own DirectDraw).
@@ -230,6 +286,19 @@ HANDLE g_writer = nullptr, g_writerStop = nullptr;
 bool g_finalWritten = false;
 thread_local Phase t_phase = Phase::kNone;
 thread_local DWORD t_entryError = 0; // the last error code the game had when the call being run came in
+thread_local Entry *t_comparing = nullptr; // the outermost function being compared now
+// The once-only functions running now (the game thread's), innermost last, each with the call of it that is kept in
+// full (or null); and a count that is not 0 while something of ours that is not the function's own call runs (a
+// message to the player goes through the game's own functions, which may be Effect callees).
+struct OnceRun {
+    Entry *e;
+    FirstCall *first;
+};
+OnceRun g_onceRuns[kMaxOnceDepth];
+int g_onceRunCount = 0;
+int g_onceQuiet = 0;
+std::vector<std::unique_ptr<EffectSite>> g_effectSites;
+std::vector<std::string> g_onceNotCompared; // once-only registrations compare:all left out
 
 // The tripwire's state. Rows of g_tripCounts: 0 unused, 1 ours' side, 2 the original's side (both only during the
 // outermost comparison), 3 observing inside the tick; each row one counter per slot. g_tripRow is the row the entries
@@ -433,6 +502,35 @@ BYTE *ImportThunk(int i, int slots)
     return start;
 }
 
+extern "C" void __cdecl ReimplEffectNote(EffectSite *s, const std::uint32_t *frame);
+
+// An Effect callee's entry: everything saved, ReimplEffectNote(site, the saved registers), everything put back, then
+// on to the callee: it gets the caller's registers, flags, stack and return address.
+BYTE *EffectThunk(EffectSite *s)
+{
+    BYTE *start = Code(32);
+    if (!start) {
+        return nullptr;
+    }
+    BYTE *p = start;
+    *p++ = 0x9c;                 // pushfd
+    *p++ = 0x60;                 // pushad
+    *p++ = 0xfc;                 // cld
+    *p++ = 0x54;                 // push esp (the saved registers: edi esi ebp esp ebx edx ecx eax, flags, return, args)
+    *p++ = 0x68;                 // push imm32 (the site)
+    Put32(p, reinterpret_cast<std::uint32_t>(s));
+    *p++ = 0xb8;                 // mov eax, imm32
+    Put32(p, reinterpret_cast<std::uint32_t>(&ReimplEffectNote));
+    *p++ = 0xff, *p++ = 0xd0;    // call eax
+    *p++ = 0x83, *p++ = 0xc4, *p++ = 0x08; // add esp, 8
+    *p++ = 0x61;                 // popad
+    *p++ = 0x9d;                 // popfd
+    *p++ = 0xff, *p++ = 0x25;    // jmp dword ptr [trampoline]
+    Put32(p, reinterpret_cast<std::uint32_t>(&s->trampoline));
+    FlushInstructionCache(GetCurrentProcess(), start, p - start);
+    return start;
+}
+
 // Our DirectDraw's methods (core/reimpl/own_entry.h): counted as the last slot.
 void OwnEntryCount()
 {
@@ -473,7 +571,9 @@ void Notify(Entry &e, const char *format)
     if (g_notify) {
         char text[160];
         std::snprintf(text, sizeof(text), format, e.r->name);
+        ++g_onceQuiet; // the game's own functions show it: not a call a once-only function made
         g_notify(text);
+        --g_onceQuiet;
     }
 }
 
@@ -602,9 +702,11 @@ void AuditCompare(Entry &e, const BYTE *copy, bool ours, long call)
     (ours ? e.c.outsideOurs : e.c.outsideOriginal) += bytes;
 }
 
+// The smallest and largest value each argument had, for pure and stateful functions alike: the offline comparison
+// checks that it covered every value the game passed. A function without arguments keeps no range (null in the report).
 void NoteArgs(Entry &e, const Frame *f)
 {
-    if (e.r->impl.kind != Kind::kPure) {
+    if (e.r->convention.args == 0) {
         return;
     }
     for (int i = 0; i < e.r->convention.args && i < kMaxArgs; ++i) {
@@ -617,6 +719,198 @@ void NoteArgs(Entry &e, const Frame *f)
         }
     }
     e.c.argSeen = true;
+}
+
+// --- once-only functions: the record
+
+std::string Hex(const BYTE *b, int n);
+
+constexpr std::uint64_t kHashStart = 1469598103934665603ull;
+
+std::uint64_t Mix(std::uint64_t h, const void *p, std::size_t n)
+{
+    const BYTE *b = static_cast<const BYTE *>(p);
+    for (std::size_t i = 0; i < n; ++i) {
+        h = (h ^ b[i]) * 1099511628211ull;
+    }
+    return h;
+}
+
+// One argument as its way of recording says: folded into both hashes (either may be null) and, when wanted, as text.
+// Bytes(n) of memory that cannot be read is recorded as that (the callee may never read it; nothing of ours faults).
+void RecordArg(const ArgRecord &how, std::uint32_t v, std::uint64_t *h1, std::uint64_t *h2, std::string *text)
+{
+    BYTE tag = 'v';
+    const void *data = &v;
+    std::size_t size = sizeof(v);
+    if (how.kind == Rec::kIgnore) {
+        tag = 'i';
+        size = 0;
+    }
+    else if (how.kind == Rec::kBytes) {
+        const void *p = reinterpret_cast<const void *>(v);
+        if (how.bytes > 0 && how.bytes <= kMaxRecordBytes && Committed(p, how.bytes, false)) {
+            tag = 'b';
+            data = p;
+            size = how.bytes;
+        }
+        else {
+            tag = 'u';
+            size = 0;
+        }
+    }
+    for (std::uint64_t *h : {h1, h2}) {
+        if (h) {
+            *h = Mix(Mix(*h, &tag, 1), data, size);
+        }
+    }
+    if (text) {
+        *text = tag == 'i'   ? "-"
+                : tag == 'u' ? "unreadable"
+                : tag == 'v' ? std::to_string(static_cast<std::int32_t>(v))
+                             : Hex(static_cast<const BYTE *>(data), static_cast<int>(size));
+    }
+}
+
+// A recorded call of a once-only function begins: the checkpoint of the span of ticks that ended, the call's
+// arguments into the hash, the call on the list of those running. Returns the call kept in full (or null).
+FirstCall *OnceBegin(Entry &e, const Frame *f)
+{
+    const long tick = g_gameTicks ? g_gameTicks() : 0;
+    const long span = (tick >= 0 ? tick : 0) / kCheckpointTicks;
+    Lock l;
+    if (e.onceRecorded > 0 && span != e.onceSpan) {
+        if (static_cast<int>(e.checkpoints.size()) < kMaxCheckpoints) {
+            e.checkpoints.push_back({e.onceSpan * kCheckpointTicks, e.onceRecorded, e.onceEffectCalls, e.onceHash});
+        }
+        else {
+            ++e.checkpointsDropped;
+        }
+    }
+    e.onceSpan = span;
+    ++e.onceRecorded;
+    FirstCall *fc = nullptr;
+    if (static_cast<int>(e.first.size()) < kFirstRecorded) {
+        e.first.push_back(FirstCall{tick, {}, 0, false, {}, 0}); // (reserved at install: the address stays)
+        fc = &e.first.back();
+    }
+    e.onceHash = Mix(e.onceHash, "C", 1);
+    std::string text;
+    if (e.r->convention.conv == Conv::kThiscall) {
+        RecordArg(Value, f->ecx, &e.onceHash, nullptr, fc ? &text : nullptr);
+        if (fc) {
+            fc->args.push_back("this " + text);
+        }
+    }
+    const Implementation &im = e.r->impl;
+    for (int i = 0; i < e.r->convention.args && i < kMaxArgs; ++i) {
+        RecordArg(im.recordCount < 0 ? Value : im.record[i], f->args[i], &e.onceHash, nullptr, fc ? &text : nullptr);
+        if (fc) {
+            fc->args.push_back(text);
+        }
+    }
+    if (g_onceRunCount < kMaxOnceDepth) {
+        g_onceRuns[g_onceRunCount] = {&e, fc};
+    }
+    else if (g_onceRunCount == kMaxOnceDepth) {
+        core_log("reimpl: %s: more once-only functions inside one another than the record follows; the run is "
+                 "invalid", e.r->name);
+        SetInvalid("once-only functions nested too deep to record");
+    }
+    ++g_onceRunCount;
+    return fc;
+}
+
+// The call ended: with its result (returned), or given up after a fault of ours (the original runs it again, not
+// recorded; the run is invalid by then).
+void OnceEnd(Entry &e, FirstCall *fc, bool returned, std::uint32_t eax)
+{
+    Lock l;
+    --g_onceRunCount;
+    if (!returned) {
+        return;
+    }
+    const std::uint32_t kept = eax & e.r->compare.mask;
+    e.onceHash = Mix(Mix(e.onceHash, "R", 1), &kept, sizeof(kept));
+    if (fc) {
+        fc->eax = kept;
+        fc->returned = true;
+    }
+}
+
+extern "C" void __cdecl ReimplEffectNote(EffectSite *s, const std::uint32_t *frame)
+{
+    if (GetCurrentThreadId() != g_mainThread || g_onceRunCount == 0 || g_onceQuiet) {
+        return;
+    }
+    const DWORD lastError = GetLastError();
+    // The innermost once-only function running that names this callee.
+    Entry *e = nullptr;
+    FirstCall *fc = nullptr;
+    int use = -1;
+    for (int i = std::min(g_onceRunCount, kMaxOnceDepth) - 1; i >= 0 && !e; --i) {
+        Entry &x = *g_onceRuns[i].e;
+        for (std::size_t k = 0; k < x.effects.size(); ++k) {
+            if (x.effects[k].site == s) {
+                e = &x;
+                fc = g_onceRuns[i].first;
+                use = static_cast<int>(k);
+                break;
+            }
+        }
+    }
+    if (e) {
+        Lock l;
+        EffectUse &u = e->effects[static_cast<std::size_t>(use)];
+        ++u.calls;
+        ++e->onceEffectCalls;
+        const std::int32_t callee = u.callee;
+        e->onceHash = Mix(Mix(e->onceHash, "E", 1), &callee, sizeof(callee));
+        FirstEffect *fe = nullptr;
+        if (fc) {
+            if (static_cast<int>(fc->effects.size()) < kMaxFirstEffects) {
+                fc->effects.push_back(FirstEffect{use, {}});
+                fe = &fc->effects.back();
+            }
+            else {
+                ++fc->effectsDropped;
+            }
+        }
+        std::string text;
+        // The saved registers: edi esi ebp esp ebx edx ecx eax, the flags, the return address, the arguments.
+        if (s->convention.conv == Conv::kThiscall) {
+            RecordArg(Value, frame[6], &e->onceHash, &u.hash, fe ? &text : nullptr);
+            if (fe) {
+                fe->args.push_back("this " + text);
+            }
+        }
+        for (int i = 0; i < s->convention.args && i < kMaxArgs; ++i) {
+            RecordArg(s->record[i], frame[10 + i], &e->onceHash, &u.hash, fe ? &text : nullptr);
+            if (fe) {
+                fe->args.push_back(text);
+            }
+        }
+    }
+    SetLastError(lastError);
+}
+
+// A compared call during which a once-only function was reached: it ran in both sides by then. The call is not
+// compared; as after an outside effect, the function runs the original from then on and the run is invalid.
+void OnceJudge(Entry &e)
+{
+    const std::string what = std::string("a once-only function inside a comparison: ") + e.onceInside +
+                             " in a compared call of " + e.r->name;
+    e.onceInside = nullptr;
+    ++e.trip.outsideCalls;
+    if (e.trip.first.empty()) {
+        e.trip.first = what;
+    }
+    core_log("reimpl: %s (call %ld): it ran in both sides; %s runs the original from now on; the run is invalid",
+             what.c_str(), e.c.compared + e.c.exceptions, e.r->name);
+    SetInvalid(what);
+    core::diag::trace::Stop("reimpl: a once-only function was reached inside a comparison");
+    core::diag::Disable(e.feature, "a once-only function was reached while it was compared");
+    Notify(e, core::ui::notice::kShadowOutsideFormat);
 }
 
 // The tripwire's judgement of one outermost compared call: rows 1 and 2 hold what each side called. An import outside
@@ -674,6 +968,12 @@ DWORD Compare(Entry &e, Frame *f, bool inTick)
     // Only the outermost comparison counts the tripwire's rows (a pure function compared inside another one's side
     // belongs to that side).
     const bool trip = g_tripInstalled && t_phase == Phase::kNone;
+    // A once-only function reached from here until both sides are done ran twice: it tells the outermost comparison.
+    const bool outermost = t_comparing == nullptr;
+    if (outermost) {
+        t_comparing = &e;
+        e.onceInside = nullptr;
+    }
     if (trip) {
         const std::size_t n = g_slots.size();
         for (std::size_t i = 0; i < 2 * n; ++i) {
@@ -714,11 +1014,18 @@ DWORD Compare(Entry &e, Frame *f, bool inTick)
     if (trip) {
         TripRow(IdleRow());
     }
+    if (outermost) {
+        t_comparing = nullptr;
+    }
     if (audit) {
         AuditCompare(e, g_audit2, false, call);
         ++e.c.audits;
     }
     f->eax = rg.eax, f->edx = rg.edx, f->ecx = rg.ecx, f->flags = rg.flags;
+    if (outermost && e.onceInside) {
+        OnceJudge(e);
+        return rg.lastError; // not compared: the call is invalid
+    }
     if (!ok) {
         return rg.lastError;
     }
@@ -845,6 +1152,43 @@ DWORD RunOriginal(Entry &e, Frame *f)
     return r.lastError;
 }
 
+// A once-only function, one side only: the original in record mode (in whatever phase the caller is in: recording
+// replaces nothing), ours in ours mode; either way the call goes into the record. After a fault of ours the declared
+// memory is put back and the original runs the call again (an effect ours made already happens a second time; the
+// run is invalid).
+DWORD RunOnce(Entry &e, Frame *f)
+{
+    FirstCall *fc = OnceBegin(e, f);
+    CoreReimplRegs r{};
+    if (e.mode == Mode::kRecord) {
+        SetLastError(t_entryError);
+        CallWith(e.trampoline, f, e.r->convention.args, &r);
+        r.lastError = GetLastError();
+        if (!StackOk(e, r)) {
+            ConventionError(e, "the original");
+        }
+        OnceEnd(e, fc, true, r.eax);
+    }
+    else {
+        const bool outer = e.onceDepth == 0; // (re-entered: the outer run keeps the backup)
+        if (outer) {
+            SaveSpans(e, e.backup);
+        }
+        ++e.onceDepth;
+        const bool ok = OursSide(e, f, &r);
+        --e.onceDepth;
+        OnceEnd(e, fc, ok, r.eax);
+        if (!ok) {
+            if (outer) {
+                PutSpans(e, e.backup);
+            }
+            Original(e, f, &r);
+        }
+    }
+    f->eax = r.eax, f->edx = r.edx, f->ecx = r.ecx, f->flags = r.flags;
+    return r.lastError;
+}
+
 extern "C" void __cdecl ReimplDispatch(Entry *ep, Frame *f)
 {
     Entry &e = *ep;
@@ -863,12 +1207,25 @@ extern "C" void __cdecl ReimplDispatch(Entry *ep, Frame *f)
         ++e.c.otherThread;
         lastError = RunOriginal(e, f);
     }
+    else if (e.r->impl.kind == Kind::kOnce && t_comparing) {
+        // Reached while another function is being compared: it runs in both sides whatever is done here. The
+        // original runs, nothing is recorded, and the comparison is told (it is invalid).
+        ++e.onceInsideComparison;
+        if (!t_comparing->onceInside) {
+            t_comparing->onceInside = e.r->name;
+        }
+        lastError = RunOriginal(e, f);
+    }
     else if (!core::diag::Enabled(e.feature)) {
         lastError = RunOriginal(e, f);
     }
+    else if (e.r->impl.kind == Kind::kOnce) {
+        NoteArgs(e, f);
+        lastError = RunOnce(e, f);
+    }
     else if ((e.r->impl.kind == Kind::kStateful || e.mode == Mode::kOurs) && t_phase != Phase::kNone) {
         ++e.c.nested; // follows the outer comparison's side
-        NoteArgs(e, f); // a pure one's arguments as seen (the scanned range is checked against them)
+        NoteArgs(e, f); // its arguments as seen, on whichever side (the ranges are checked against what was compared)
         if (t_phase == Phase::kOurs) {
             lastError = RunNested(e, f);
         }
@@ -934,8 +1291,10 @@ bool ValidName(const char *n)
 
 // The modes asked for: modes[i] for game.list[i]. False with why when anything is not understood.
 bool ParseModes(const std::string &text, const Replaced *const *list, int count, std::vector<Mode> *modes,
-                long *audit, bool *observe, std::string *why)
+                long *audit, bool *observe, std::vector<std::string> *onceNotCompared, std::string *why)
 {
+    bool compareAll = false;
+    onceNotCompared->clear();
     modes->assign(count, Mode::kOriginal);
     std::vector<bool> named(count, false);
     *audit = 0;
@@ -974,13 +1333,22 @@ bool ParseModes(const std::string &text, const Replaced *const *list, int count,
         else if (word == "ours") {
             m = Mode::kOurs;
         }
+        else if (word == "record") {
+            m = Mode::kRecord;
+        }
         else {
             *why = "unknown mode \"" + word + "\"";
             return false;
         }
         const std::vector<std::string> names = Split(value, ',');
         if (names.size() == 1 && names[0] == "all") {
+            // "all" of compare is every registration that can be compared, of record every once-only one.
+            compareAll |= m == Mode::kCompare;
             for (int i = 0; i < count; ++i) {
+                const bool once = list[i]->impl.kind == Kind::kOnce;
+                if ((m == Mode::kCompare && once) || (m == Mode::kRecord && !once)) {
+                    continue;
+                }
                 if (named[i]) {
                     *why = std::string("\"") + list[i]->name + "\" is in two modes";
                     return false;
@@ -1007,7 +1375,16 @@ bool ParseModes(const std::string &text, const Replaced *const *list, int count,
                 return false;
             }
             if (named[k]) {
-                *why = "\"" + n + "\" is named twice";
+                *why = "\"" + n + "\" is named twice (in two modes, or twice in one)";
+                return false;
+            }
+            const bool once = list[k]->impl.kind == Kind::kOnce;
+            if (m == Mode::kCompare && once) {
+                *why = "\"" + n + "\": a once-only function cannot be compared (ours:, or record: for the original)";
+                return false;
+            }
+            if (m == Mode::kRecord && !once) {
+                *why = "\"" + n + "\": record is for once-only functions";
                 return false;
             }
             named[k] = true;
@@ -1018,6 +1395,11 @@ bool ParseModes(const std::string &text, const Replaced *const *list, int count,
     if (auditSeen && !anyCompare) {
         *why = "audit without any function in compare mode";
         return false;
+    }
+    for (int i = 0; compareAll && i < count; ++i) {
+        if (list[i]->impl.kind == Kind::kOnce && (*modes)[i] == Mode::kOriginal) {
+            onceNotCompared->push_back(list[i]->name);
+        }
     }
     return true;
 }
@@ -1067,12 +1449,83 @@ bool Covers(const Replaced &outer, const Replaced &inner, unsigned long long *mi
     return true;
 }
 
+// What a registration's kind allows of its callees (nothing here reads the game's memory).
+bool KindRules(const Replaced &r, std::string *why)
+{
+    if (r.calls.count < 0 || r.calls.count > 64 || (r.calls.count > 0 && !r.calls.list)) {
+        *why = std::string("\"") + r.name + "\": its list of callees cannot be read";
+        return false;
+    }
+    for (int k = 0; k < r.calls.count; ++k) {
+        const Callee &c = r.calls.list[k];
+        if (c.kind == CalleeKind::kTwice && c.site && c.site->name && r.impl.kind == Kind::kPure) {
+            *why = std::string("\"") + r.name + "\" is pure but calls " + c.site->name + " twice (an original that "
+                   "writes memory): a pure function may only call pure replaced functions";
+            return false;
+        }
+        if (c.kind == CalleeKind::kEffect && c.site && c.site->name && r.impl.kind != Kind::kOnce) {
+            *why = std::string("\"") + r.name + "\" calls " + c.site->name + " as an Effect: only a once-only "
+                   "registration may (a function with such a callee cannot be run twice)";
+            return false;
+        }
+        if (c.kind == CalleeKind::kOurs && c.replaced && c.replaced->name) {
+            const Replaced &in = *c.replaced;
+            if (in.impl.kind == Kind::kOnce && r.impl.kind != Kind::kOnce) {
+                *why = std::string("\"") + r.name + "\" calls the once-only \"" + in.name + "\": it must be once-only "
+                       "itself (it cannot be run twice either)";
+                return false;
+            }
+            if (in.impl.kind != Kind::kPure && r.impl.kind == Kind::kPure) {
+                *why = std::string("\"") + r.name + "\" is pure but calls \"" + in.name + "\", which writes memory";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// An Effect callee is one entry of ours whoever names it: recorded the same way by every registration, and nobody's
+// Twice (it would run twice there).
+bool EffectSiteRules(const Replaced *const *list, int count, std::string *why)
+{
+    for (int i = 0; i < count; ++i) {
+        for (int k = 0; k < list[i]->calls.count; ++k) {
+            const Callee &c = list[i]->calls.list[k];
+            if (c.kind != CalleeKind::kEffect || !c.site) {
+                continue;
+            }
+            for (int j = 0; j < count; ++j) {
+                for (int m = 0; m < list[j]->calls.count; ++m) {
+                    const Callee &o = list[j]->calls.list[m];
+                    if (o.kind == CalleeKind::kOurs || !o.site || o.site->address != c.site->address || &o == &c) {
+                        continue;
+                    }
+                    if (o.kind == CalleeKind::kTwice) {
+                        *why = std::string("\"") + list[j]->name + "\" calls " + o.site->name + " as Twice, \"" +
+                               list[i]->name + "\" as an Effect: it is one or the other";
+                        return false;
+                    }
+                    bool same = o.convention.conv == c.convention.conv && o.convention.args == c.convention.args;
+                    for (int a = 0; same && a < c.convention.args && a < kMaxArgs; ++a) {
+                        same = o.record[a].kind == c.record[a].kind && o.record[a].bytes == c.record[a].bytes;
+                    }
+                    if (!same) {
+                        *why = std::string("the Effect callee ") + c.site->name + " is recorded in two ways (\"" +
+                               list[i]->name + "\" and \"" + list[j]->name + "\")";
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
 // A registration's callees (Calls): every one usable, and what it implies of the caller.
 bool CheckCalls(const Replaced &r, const Replaced *const *list, int count, std::string *why)
 {
     char buf[240];
-    if (r.calls.count < 0 || r.calls.count > 64 || (r.calls.count > 0 && !r.calls.list)) {
-        *why = std::string("\"") + r.name + "\": its list of callees cannot be read";
+    if (!KindRules(r, why)) {
         return false;
     }
     for (int k = 0; k < r.calls.count; ++k) {
@@ -1114,8 +1567,53 @@ bool CheckCalls(const Replaced &r, const Replaced *const *list, int count, std::
             }
             continue;
         }
+        if (c.kind == CalleeKind::kEffect) {
+            const core::site::Site *s = c.site;
+            if (!s || !s->name) {
+                *why = std::string("\"") + r.name + "\": callee " + std::to_string(k) + " has no site";
+                return false;
+            }
+            if (r.impl.kind != Kind::kOnce) {
+                *why = std::string("\"") + r.name + "\" calls " + s->name + " as an Effect: only a once-only "
+                       "registration may (a function with such a callee cannot be run twice)";
+                return false;
+            }
+            bool ways = c.convention.args >= 0 && c.convention.args <= kMaxArgs && c.recordCount == c.convention.args;
+            for (int a = 0; ways && a < c.recordCount; ++a) {
+                ways = c.record[a].kind != Rec::kBytes || (c.record[a].bytes > 0 && c.record[a].bytes <= kMaxRecordBytes);
+            }
+            if (!ways) {
+                std::snprintf(buf, sizeof(buf), "\"%s\": its Effect callee %s needs one way of recording per argument "
+                              "(Value, Bytes(1..%lu) or Ignore), at most %d arguments", r.name, s->name,
+                              static_cast<unsigned long>(kMaxRecordBytes), kMaxArgs);
+                *why = buf;
+                return false;
+            }
+            for (int j = 0; j < count; ++j) {
+                if (list[j]->address == s->address) {
+                    *why = std::string("\"") + r.name + "\": " + s->name + " is the replaced function \"" +
+                           list[j]->name + "\" of this build (Ours, not Effect)";
+                    return false;
+                }
+            }
+            if (!Committed(GamePtr(s->address), 8, false) || std::memcmp(GamePtr(s->address), s->expect, 8) != 0) {
+                std::snprintf(buf, sizeof(buf), "\"%s\": its callee %s at 0x%lx: the first bytes are not the known "
+                              "ones (or hooked)", r.name, s->name, static_cast<unsigned long>(s->address));
+                *why = buf;
+                return false;
+            }
+            if (core_hook_is_installed(GamePtr(s->address))) {
+                std::snprintf(buf, sizeof(buf), "\"%s\": its Effect callee %s at 0x%lx is hooked already: its calls "
+                              "cannot be recorded at its entry", r.name, s->name,
+                              static_cast<unsigned long>(s->address));
+                *why = buf;
+                return false;
+            }
+            continue;
+        }
         if (c.kind != CalleeKind::kOurs || !c.replaced) {
-            *why = std::string("\"") + r.name + "\": callee " + std::to_string(k) + " is neither Twice nor Ours";
+            *why = std::string("\"") + r.name + "\": callee " + std::to_string(k) + " is neither Twice, Ours nor "
+                   "Effect";
             return false;
         }
         const Replaced &in = *c.replaced;
@@ -1132,7 +1630,12 @@ bool CheckCalls(const Replaced &r, const Replaced *const *list, int count, std::
             *why = std::string("\"") + r.name + "\" names itself as a callee";
             return false;
         }
-        if (in.impl.kind == Kind::kStateful) {
+        if (in.impl.kind == Kind::kOnce && r.impl.kind != Kind::kOnce) {
+            *why = std::string("\"") + r.name + "\" calls the once-only \"" + in.name + "\": it must be once-only "
+                   "itself (it cannot be run twice either)";
+            return false;
+        }
+        if (in.impl.kind != Kind::kPure) {
             if (r.impl.kind == Kind::kPure) {
                 *why = std::string("\"") + r.name + "\" is pure but calls \"" + in.name + "\", which writes memory";
                 return false;
@@ -1171,10 +1674,26 @@ bool CheckList(const Replaced *const *list, int count, std::string *why)
             *why = std::string("\"") + r.name + "\": its convention, implementation or branch count cannot be used";
             return false;
         }
-        if (r.impl.kind == Kind::kPure ? r.impl.writeCount != 0 : r.impl.writeCount <= 0) {
+        if (r.impl.kind == Kind::kPure ? r.impl.writeCount != 0
+                                        : r.impl.kind == Kind::kStateful ? r.impl.writeCount <= 0
+                                                                         : r.impl.writeCount < 0) {
             *why = std::string("\"") + r.name + "\": a pure function declares no memory, a stateful one at least one "
                    "region";
             return false;
+        }
+        if (r.impl.kind != Kind::kOnce ? r.impl.recordCount != -1
+                                        : r.impl.recordCount != -1 && r.impl.recordCount != r.convention.args) {
+            *why = std::string("\"") + r.name + "\": the ways of recording its own arguments are not one per argument "
+                   "(or it is not once-only)";
+            return false;
+        }
+        for (int a = 0; r.impl.kind == Kind::kOnce && a < r.impl.recordCount; ++a) {
+            if (r.impl.record[a].kind == Rec::kBytes &&
+                (r.impl.record[a].bytes == 0 || r.impl.record[a].bytes > kMaxRecordBytes)) {
+                *why = std::string("\"") + r.name + "\": Bytes(n) of one of its own arguments is not 1 .. " +
+                       std::to_string(kMaxRecordBytes);
+                return false;
+            }
         }
         for (int k = 0; k < r.impl.writeCount; ++k) {
             const Region &g = r.impl.writes[k];
@@ -1205,7 +1724,7 @@ bool CheckList(const Replaced *const *list, int count, std::string *why)
             return false;
         }
     }
-    return true;
+    return EffectSiteRules(list, count, why);
 }
 
 bool Hex8(const std::string &s, BYTE out[8])
@@ -1509,8 +2028,17 @@ void RemoveAll()
     for (auto &c : g_counted) {
         core_hook_remove(GamePtr(c->address));
     }
+    for (auto &s : g_effectSites) {
+        if (s->trampoline) {
+            core_hook_remove(GamePtr(s->address));
+        }
+    }
     g_entries.clear();
     g_counted.clear();
+    g_effectSites.clear();
+    g_onceNotCompared.clear();
+    g_onceRunCount = 0;
+    g_onceQuiet = 0;
 }
 
 void FreeAudit()
@@ -1543,7 +2071,7 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
     std::string why;
     std::vector<Mode> modes(count, Mode::kOriginal);
     std::vector<CountLine> lines;
-    if (reimpl && !ParseModes(*reimpl, list, count, &modes, &g_audit, &g_observe, &why)) {
+    if (reimpl && !ParseModes(*reimpl, list, count, &modes, &g_audit, &g_observe, &g_onceNotCompared, &why)) {
         why = "IMPRESSIONS_REIMPL: " + why;
     }
     else if ((reimpl || countPath) && !CheckList(list, count, &why)) {
@@ -1596,6 +2124,8 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
         }
         e->backup.assign(bytes, 0);
         e->ours.assign(bytes, 0);
+        e->onceHash = kHashStart;
+        e->first.reserve(kFirstRecorded);
         Entry *raw = e.get();
         g_entries.push_back(std::move(e));
         raw->thunk = EntryThunk(raw);
@@ -1625,6 +2155,41 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
         else if (!core_hook_install(name, GamePtr(l.address), raw->thunk, &raw->trampoline)) {
             why = std::string("the count-only hook at ") + name + " cannot be installed";
             g_counted.pop_back();
+        }
+    }
+    // The Effect callees of the once-only functions switched on: one entry per address.
+    for (std::size_t i = 0; why.empty() && i < g_entries.size(); ++i) {
+        Entry &e = *g_entries[i];
+        for (int k = 0; why.empty() && k < e.r->calls.count; ++k) {
+            const Callee &c = e.r->calls.list[k];
+            if (c.kind != CalleeKind::kEffect) {
+                continue;
+            }
+            EffectSite *site = nullptr;
+            for (auto &s : g_effectSites) {
+                if (s->address == c.site->address) {
+                    site = s.get();
+                }
+            }
+            if (!site) {
+                auto s = std::make_unique<EffectSite>();
+                s->address = c.site->address;
+                s->name = c.site->name;
+                s->convention = c.convention;
+                std::memcpy(s->record, c.record, sizeof(s->record));
+                site = s.get();
+                g_effectSites.push_back(std::move(s));
+                site->thunk = EffectThunk(site);
+                const std::string hookName = "effect " + site->name;
+                if (!site->thunk) {
+                    why = "no memory for an Effect callee's entry";
+                }
+                else if (!core_hook_install(hookName.c_str(), GamePtr(site->address), site->thunk, &site->trampoline)) {
+                    site->trampoline = nullptr;
+                    why = "the entry of the Effect callee " + site->name + " cannot be hooked";
+                }
+            }
+            e.effects.push_back(EffectUse{site, k, 0, kHashStart});
         }
     }
     bool anyCompare = false;
@@ -1666,7 +2231,7 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
         on.push_back(std::string(e->r->name) + "=" + ModeName(e->mode));
         core_log("reimpl: %s at 0x%lx: %s (%s, %d argument(s), eax compared 0x%08lx, %d branch mark(s), %d span(s) "
                  "of memory)", e->r->name, static_cast<unsigned long>(e->r->address), ModeName(e->mode),
-                 e->r->impl.kind == Kind::kPure ? "pure" : "stateful", e->r->convention.args,
+                 KindName(e->r->impl.kind), e->r->convention.args,
                  static_cast<unsigned long>(e->r->compare.mask), e->r->branches.count,
                  static_cast<int>(e->spans.size()));
     }
@@ -1677,6 +2242,18 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
     }
     for (auto &c : g_counted) {
         core_log("reimpl: count-only at 0x%lx %s", static_cast<unsigned long>(c->address), c->name.c_str());
+    }
+    for (auto &s : g_effectSites) {
+        core_log("reimpl: Effect callee %s at 0x%lx: its calls recorded while a once-only function that names it runs",
+                 s->name.c_str(), static_cast<unsigned long>(s->address));
+    }
+    if (!g_onceNotCompared.empty()) {
+        std::string names;
+        for (const std::string &n : g_onceNotCompared) {
+            names += (names.empty() ? "" : ", ") + n;
+        }
+        core_log("reimpl: once-only, NOT COMPARED (compare:all leaves them the original; ours: or record: names "
+                 "them): %s", names.c_str());
     }
     core::diag::trace::SetReimplFields(g_switches, g_countSha, g_audit);
     core::diag::trace::SetDoneHook(&TraceDone);
@@ -1726,6 +2303,74 @@ std::string Hex(const BYTE *b, int n)
 std::string RegsJson(const CoreReimplRegs &r)
 {
     return "[" + Num(r.eax) + "," + Num(r.edx) + "," + Num(r.ecx) + "," + Num(r.flags) + "]";
+}
+
+std::string Hash16(std::uint64_t h)
+{
+    char x[24];
+    std::snprintf(x, sizeof(x), "%016llx", static_cast<unsigned long long>(h));
+    return x;
+}
+
+// A once-only function's record (null for any other registration). The checkpoints: [the span's first tick, the
+// calls recorded up to its end, the hash then, the effect calls up to then]; the last one is the span still open.
+std::string OnceJson(const Entry &e)
+{
+    if (e.r->impl.kind != Kind::kOnce) {
+        return "null";
+    }
+    std::string b = "{\"recorded\":" + Num(e.onceRecorded) + ",\"hash\":" + Json(Hash16(e.onceHash)) +
+                    ",\"effect_calls\":" + Num(e.onceEffectCalls) + ",\"inside_comparison\":" +
+                    Num(e.onceInsideComparison) + ",\"own_ways\":[";
+    const auto way = [](const ArgRecord &a) {
+        return a.kind == Rec::kValue ? std::string("value")
+               : a.kind == Rec::kIgnore ? std::string("ignore") : "bytes " + std::to_string(a.bytes);
+    };
+    for (int k = 0; k < e.r->convention.args; ++k) {
+        b += (k ? "," : "") + Json(e.r->impl.recordCount < 0 ? "value" : way(e.r->impl.record[k]));
+    }
+    b += "],\"effects\":[";
+    for (std::size_t k = 0; k < e.effects.size(); ++k) {
+        const EffectUse &u = e.effects[k];
+        b += (k ? "," : "") + std::string("{\"name\":") + Json(u.site->name) + ",\"address\":" +
+             Num(u.site->address) + ",\"calls\":" + Num(u.calls) + ",\"hash\":" + Json(Hash16(u.hash)) + ",\"ways\":[";
+        for (int a = 0; a < u.site->convention.args; ++a) {
+            b += (a ? "," : "") + Json(way(u.site->record[a]));
+        }
+        b += "]}";
+    }
+    b += "],\"checkpoint_ticks\":" + Num(kCheckpointTicks) + ",\"checkpoints_dropped\":" + Num(e.checkpointsDropped) +
+         ",\"checkpoints\":[";
+    std::vector<Checkpoint> points = e.checkpoints;
+    if (e.onceRecorded > 0) {
+        points.push_back({e.onceSpan * kCheckpointTicks, e.onceRecorded, e.onceEffectCalls, e.onceHash});
+    }
+    for (std::size_t k = 0; k < points.size(); ++k) {
+        b += (k ? "," : "") + std::string("[") + Num(points[k].tick) + "," + Num(points[k].calls) + "," +
+             Json(Hash16(points[k].hash)) + "," + Num(points[k].effectCalls) + "]";
+    }
+    b += "],\"first\":[";
+    const auto list = [](const std::vector<std::string> &v) {
+        std::string s = "[";
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            s += (i ? "," : "") + Json(v[i]);
+        }
+        return s + "]";
+    };
+    for (std::size_t k = 0; k < e.first.size(); ++k) {
+        const FirstCall &c = e.first[k];
+        b += (k ? "," : "") + std::string("{\"tick\":") + Num(c.tick) + ",\"args\":" + list(c.args) + ",\"eax\":" +
+             (c.returned ? Num(c.eax) : std::string("null")) + ",\"effects\":[";
+        for (std::size_t i = 0; i < c.effects.size(); ++i) {
+            b += (i ? "," : "") + std::string("[") + Num(c.effects[i].use) + "," + list(c.effects[i].args) + "]";
+        }
+        b += "]";
+        if (c.effectsDropped) {
+            b += ",\"effects_dropped\":" + Num(c.effectsDropped);
+        }
+        b += "}";
+    }
+    return b + "]}";
 }
 
 bool AnyCompare()
@@ -1786,7 +2431,11 @@ std::string BuildReport(bool final)
          (g_observe ? "true" : "false") + ",\"import_slots\":" + Num(g_slots.empty() ? 0 : g_slots.size() - 1);
     h += ",\"state\":" + Json(g_invalid.empty() ? "ok" : "INVALID") + ",\"why\":" + Json(g_invalid);
     h += std::string(",\"final\":") + (final ? "true" : "false") + ",\"verdict\":" + Json(VerdictNow());
-    h += ",\"entries\":[";
+    h += ",\"once_not_compared\":[";
+    for (std::size_t i = 0; i < g_onceNotCompared.size(); ++i) {
+        h += (i ? "," : "") + Json(g_onceNotCompared[i]);
+    }
+    h += "],\"entries\":[";
     for (std::size_t i = 0; i < g_entries.size(); ++i) {
         const Entry &e = *g_entries[i];
         h += (i ? "," : "") + std::string("{\"switch\":") + Json(e.r->name) + ",\"mode\":" + Json(ModeName(e.mode)) +
@@ -1799,7 +2448,7 @@ std::string BuildReport(bool final)
         const Counts &c = e.c;
         b += i ? "," : "";
         b += "{\"switch\":" + Json(e.r->name) + ",\"address\":" + Num(e.r->address) + ",\"mode\":" +
-             Json(ModeName(e.mode)) + ",\"kind\":" + Json(e.r->impl.kind == Kind::kPure ? "pure" : "stateful") +
+             Json(ModeName(e.mode)) + ",\"kind\":" + Json(KindName(e.r->impl.kind)) +
              ",\"mask\":" + Num(e.r->compare.mask) + ",\"args\":" + Num(e.r->convention.args);
         b += ",\"calls\":[" + Num(c.calls[0]) + "," + Num(c.calls[1]) + "],\"calls_at_trace_end\":" +
              (e.atEndSet ? "[" + Num(e.atEnd[0]) + "," + Num(e.atEnd[1]) + "]" : std::string("null"));
@@ -1813,10 +2462,11 @@ std::string BuildReport(bool final)
         b += ",\"callees\":[";
         for (int k = 0; k < e.r->calls.count; ++k) {
             const Callee &cl = e.r->calls.list[k];
-            const bool twice = cl.kind == CalleeKind::kTwice;
-            b += (k ? "," : "") + std::string("{\"kind\":") + Json(twice ? "twice" : "ours") + ",\"name\":" +
-                 Json(twice ? cl.site->name : cl.replaced->name) + ",\"address\":" +
-                 Num(twice ? cl.site->address : cl.replaced->address) + "}";
+            const bool site = cl.kind != CalleeKind::kOurs;
+            b += (k ? "," : "") + std::string("{\"kind\":") +
+                 Json(cl.kind == CalleeKind::kTwice ? "twice" : site ? "effect" : "ours") + ",\"name\":" +
+                 Json(site ? cl.site->name : cl.replaced->name) + ",\"address\":" +
+                 Num(site ? cl.site->address : cl.replaced->address) + "}";
         }
         b += "],\"inner_off\":[";
         for (std::size_t k = 0; k < e.innerOff.size(); ++k) {
@@ -1866,7 +2516,7 @@ std::string BuildReport(bool final)
             b += (k ? "," : "") + std::string("{\"side\":") + Json(o.ours ? "ours" : "orig") + ",\"call\":" +
                  Num(o.call) + ",\"address\":" + Num(o.address) + ",\"bytes\":" + Num(o.bytes) + "}";
         }
-        b += "]}";
+        b += "],\"once\":" + OnceJson(e) + "}";
     }
     b += "],\"counted\":[";
     for (std::size_t i = 0; i < g_counted.size(); ++i) {
@@ -2290,6 +2940,40 @@ bool CountsFor(const char *name, Counts *out)
     for (auto &e : g_entries) {
         if (std::strcmp(e->r->name, name) == 0) {
             *out = e->c;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string RegistrationRules(const Replaced *const *list, int count)
+{
+    std::string why;
+    for (int i = 0; i < count; ++i) {
+        if (!KindRules(*list[i], &why)) {
+            return why;
+        }
+    }
+    EffectSiteRules(list, count, &why);
+    return why;
+}
+
+bool OnceFor(const char *name, OnceCounts *out)
+{
+    Lock l;
+    for (auto &e : g_entries) {
+        if (std::strcmp(e->r->name, name) == 0 && e->r->impl.kind == Kind::kOnce) {
+            out->recorded = e->onceRecorded;
+            out->hash = e->onceHash;
+            out->effectCalls = e->onceEffectCalls;
+            out->effectCallsBy.clear();
+            out->effectHashBy.clear();
+            for (const EffectUse &u : e->effects) {
+                out->effectCallsBy.push_back(u.calls);
+                out->effectHashBy.push_back(u.hash);
+            }
+            out->checkpoints = static_cast<int>(e->checkpoints.size());
+            out->insideComparison = e->onceInsideComparison;
             return true;
         }
     }

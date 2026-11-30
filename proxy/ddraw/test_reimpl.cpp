@@ -107,9 +107,10 @@ BYTE *const kA = g_data + 5100;     // the outer function's byte
 int g_calledOurs = 0, g_calledOriginal = 0;
 std::vector<std::string> g_notes;
 
+long g_tick = 4242;
 long Ticks()
 {
-    return 4242;
+    return g_tick;
 }
 
 void Note(const char *text)
@@ -356,6 +357,30 @@ int __cdecl OursA()
     return reinterpret_cast<int(__cdecl *)()>(&OrigB)(); // the game's B (hooked)
 }
 
+// A stateful function with arguments: record i of kW gets v added. The outer one (no arguments) calls it twice
+// through the game's address (hooked), so its arguments are seen nested.
+__attribute__((noinline, optnone)) int __cdecl OrigAdd(int i, int v)
+{
+    kW[i * 4] = static_cast<BYTE>(kW[i * 4] + v);
+    return i + v;
+}
+int __cdecl OursAdd(int i, int v)
+{
+    kW[i * 4] = static_cast<BYTE>(kW[i * 4] + v);
+    return i + v;
+}
+__attribute__((noinline, optnone)) int __cdecl OrigAddOuter()
+{
+    ++*kA;
+    return OrigAdd(2, 5) + OrigAdd(7, 1);
+}
+int __cdecl OursAddOuter()
+{
+    ++*kA;
+    const auto add = reinterpret_cast<int(__cdecl *)(int, int)>(&OrigAdd); // the game's (hooked)
+    return add(2, 5) + add(7, 1);
+}
+
 // Re-entry: R writes its byte and calls itself once (through the game's address, hooked).
 BYTE *const kR = g_data + 5200;
 int g_rDepth = 0;
@@ -406,6 +431,15 @@ ri::Replaced StateReg(const char *name, F *orig, F *ours, const ri::Region (&w)[
     BYTE b[8];
     Bytes(reinterpret_cast<const void *>(orig), b);
     return ri::Replaced(name, Addr(reinterpret_cast<const void *>(orig)), b, ri::Cdecl(0), ri::Stateful(ours, w),
+                        ri::Branches(0));
+}
+
+template <typename F, std::size_t N>
+ri::Replaced StateRegArgs(const char *name, F *orig, F *ours, int args, const ri::Region (&w)[N])
+{
+    BYTE b[8];
+    Bytes(reinterpret_cast<const void *>(orig), b);
+    return ri::Replaced(name, Addr(reinterpret_cast<const void *>(orig)), b, ri::Cdecl(args), ri::Stateful(ours, w),
                         ri::Branches(0));
 }
 
@@ -817,6 +851,67 @@ void Nesting()
         const bool compare = std::strcmp(mode, "compare:reentrant") == 0;
         Check(c.nested == (compare ? 2 : 1) && c.differences == 0 && c.compared == (compare ? 1 : 0) &&
                   SameAs(aloneR), what);
+    }
+}
+
+// The arguments' smallest and largest values of a stateful function: recorded as for a pure one (compare, ours,
+// nested in either side); none for a function without arguments. The verdicts and counts are those of before.
+void StatefulArgRanges()
+{
+    std::printf("stateful argument ranges\n");
+    const void *add = reinterpret_cast<const void *>(&OrigAdd);
+    ri::Replaced r = StateRegArgs("add_state", &OrigAdd, &OursAdd, 2, kWRegion);
+    const ri::Replaced *list[] = {&r};
+    const std::uint32_t calls[][2] = {{3, 4}, {8, 2}, {0, 9}};
+    for (const char *mode : {"compare:add_state", "ours:add_state"}) {
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), mode, nullptr, nullptr);
+        bool ok = true;
+        for (const auto &a : calls) {
+            ok = ok && CallAsGame(add, {a[0], a[1]}).eax == a[0] + a[1];
+        }
+        const ri::Counts c = CountsOf("add_state");
+        const bool compare = std::strcmp(mode, "compare:add_state") == 0;
+        char what[160];
+        std::snprintf(what, sizeof(what), "%s: three calls, the arguments' range 0..8 and 2..9 recorded (and in the "
+                      "report), %s", mode, compare ? "3 compared, 0 differences, SAME" : "none compared");
+        Check(ok && c.calls[0] == 3 && c.compared == (compare ? 3 : 0) && c.differences == 0 && c.argSeen &&
+                  c.argMin[0] == 0 && c.argMax[0] == 8 && c.argMin[1] == 2 && c.argMax[1] == 9 &&
+                  ri::ReportText(false).find("\"arg_min\":[0,2],\"arg_max\":[8,9]") != std::string::npos &&
+                  (!compare || Starts(ri::Verdict(), "SHADOW: SAME (3 compared")),
+              what);
+    }
+    {
+        ri::Replaced s = StateReg("state", &OrigState, &OursState, kWRegion);
+        const ri::Replaced *list0[] = {&s};
+        Reset();
+        ri::AttachForTest(MakeGame(list0, 1), "compare:state", nullptr, nullptr);
+        CallState(reinterpret_cast<const void *>(&OrigState));
+        const ri::Counts c = CountsOf("state");
+        Check(c.compared == 1 && !c.argSeen &&
+                  ri::ReportText(false).find("\"arg_min\":null,\"arg_max\":null") != std::string::npos,
+              "a stateful function without arguments: no range, null in the report (as before)");
+    }
+    const void *outer = reinterpret_cast<const void *>(&OrigAddOuter);
+    const std::vector<BYTE> alone = OriginalAlone(outer);
+    const ri::Region kOuter[] = {{Addr(kA), 1}, {Addr(kW), 1, 4, kRecords}}; // its own byte and the inner one's
+    ri::Replaced o = StateReg("add_outer", &OrigAddOuter, &OursAddOuter, kOuter);
+    ri::Replaced in = StateRegArgs("add_state", &OrigAdd, &OursAdd, 2, kWRegion);
+    const ri::Replaced *listN[] = {&o, &in};
+    for (const char *mode : {"compare:all", "ours:all"}) {
+        Reset();
+        ri::AttachForTest(MakeGame(listN, 2), mode, nullptr, nullptr);
+        CallState(outer);
+        const ri::Counts co = CountsOf("add_outer"), ci = CountsOf("add_state");
+        const bool compare = std::strcmp(mode, "compare:all") == 0;
+        char what[160];
+        std::snprintf(what, sizeof(what), "%s: the inner one nested %d times (%s), its range 2..7 and 1..5 recorded; "
+                      "the outer one %s", mode, compare ? 4 : 2, compare ? "twice in each side" : "inside ours",
+                      compare ? "compared once, the same, the state the original alone's" : "not compared");
+        Check(ci.nested == (compare ? 4 : 2) && ci.compared == 0 && ci.argSeen && ci.argMin[0] == 2 &&
+                  ci.argMax[0] == 7 && ci.argMin[1] == 1 && ci.argMax[1] == 5 && co.compared == (compare ? 1 : 0) &&
+                  co.differences == 0 && !co.argSeen && (!compare || SameAs(alone)),
+              what);
     }
 }
 
@@ -1689,6 +1784,609 @@ void Tripwire()
     }
 }
 
+// --- once-only functions: never compared in the game; a record of the calls instead
+//
+// The effect: Post(id, arg, pointer to two ints) "shows a message": it counts, keeps the ids in order and writes a
+// byte no registration declares. Warn(level): writes its byte; from level 3 posts 7 + level with a buffer on its own
+// stack; from level 5 posts 100 after that; returns level * 3.
+BYTE *const kPostByte = g_data + 7000; // written by the effect: declared by nobody
+BYTE *const kWarnByte = g_data + 7100;
+int g_posts = 0, g_postIds[64];
+int g_warnOurs = 0, g_warnOriginal = 0;
+__attribute__((noinline, optnone)) int __cdecl OrigPost(int id, int arg, const int *p)
+{
+    if (g_posts < 64) {
+        g_postIds[g_posts] = id;
+    }
+    ++g_posts;
+    *kPostByte = static_cast<BYTE>(*kPostByte + 1 + arg + (p ? p[0] : 0));
+    return 0;
+}
+using PostFn = int(__cdecl *)(int, int, const int *);
+PostFn GamePost()
+{
+    return reinterpret_cast<PostFn>(&OrigPost);
+}
+__attribute__((noinline, optnone)) int __cdecl OrigWarn(int level)
+{
+    ++g_warnOriginal;
+    *kWarnByte = static_cast<BYTE>(*kWarnByte + level);
+    if (level >= 3) {
+        int buf[2] = {level, level * 2};
+        OrigPost(7 + level, level, buf);
+    }
+    if (level >= 5) {
+        int buf[2] = {1, 2};
+        OrigPost(100, 0, buf);
+    }
+    return level * 3;
+}
+int g_oursBuf[2]; // ours hands the same two ints in from another place than the original's stack
+template <int kIdAdd, int kExtra, bool kSwap, int kRetAdd> int __cdecl OursWarnAs(int level)
+{
+    ++g_warnOurs;
+    *kWarnByte = static_cast<BYTE>(*kWarnByte + level);
+    const auto first = [&] {
+        if (level >= 3) {
+            g_oursBuf[0] = level, g_oursBuf[1] = level * 2;
+            for (int k = 0; k <= kExtra; ++k) {
+                GamePost()(7 + level + kIdAdd, level, g_oursBuf);
+            }
+        }
+    };
+    const auto second = [&] {
+        if (level >= 5) {
+            int buf[2] = {1, 2};
+            GamePost()(100, 0, buf);
+        }
+    };
+    if (kSwap) {
+        second();
+        first();
+    }
+    else {
+        first();
+        second();
+    }
+    return level * 3 + kRetAdd;
+}
+int __cdecl OursWarn(int level)
+{
+    return OursWarnAs<0, 0, false, 0>(level);
+}
+int __cdecl OursWarnOtherId(int level) // the message's id one bit off
+{
+    return OursWarnAs<1, 0, false, 0>(level);
+}
+int __cdecl OursWarnTwice(int level) // posts its first message twice
+{
+    return OursWarnAs<0, 1, false, 0>(level);
+}
+int __cdecl OursWarnSwapped(int level) // the two messages in the other order
+{
+    return OursWarnAs<0, 0, true, 0>(level);
+}
+int __cdecl OursWarnOtherResult(int level)
+{
+    return OursWarnAs<0, 0, false, 1>(level);
+}
+int __cdecl OursWarnFault(int level) // writes its byte, posts, then faults
+{
+    *kWarnByte = static_cast<BYTE>(*kWarnByte + 50);
+    int buf[2] = {level, level * 2};
+    GamePost()(7 + level, level, buf);
+    *static_cast<volatile int *>(nullptr) = 1;
+    return 0;
+}
+// An effect that returns with every register it got and the flags in edx (long enough to be hooked).
+extern "C" __attribute__((naked, noinline)) void __cdecl FakeEffectRegs()
+{
+    __asm__ volatile(".intel_syntax noprefix\n"
+                     "pushfd\n"
+                     "pop edx\n"
+                     "nop\n"
+                     "nop\n"
+                     "nop\n"
+                     "nop\n"
+                     "ret\n"
+                     ".att_syntax prefix\n");
+}
+// A function that is compared, and (wrongly: it is not in its registration) reaches the once-only one.
+__attribute__((noinline, optnone)) int __cdecl OrigReaches()
+{
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    return OrigWarn(5);
+}
+int __cdecl OursReaches()
+{
+    ++g_calledOurs;
+    *kA2 = static_cast<BYTE>(*kA2 + 1);
+    return reinterpret_cast<int(__cdecl *)(int)>(&OrigWarn)(5);
+}
+// A once-only function that posts and calls the other once-only one.
+BYTE *const kOuterOnceByte = g_data + 7200;
+__attribute__((noinline, optnone)) int __cdecl OrigOuterOnce(int level)
+{
+    *kOuterOnceByte = static_cast<BYTE>(*kOuterOnceByte + 1);
+    int buf[2] = {9, 9};
+    OrigPost(1, 0, buf);
+    return OrigWarn(level) + 1;
+}
+int __cdecl OursOuterOnce(int level)
+{
+    *kOuterOnceByte = static_cast<BYTE>(*kOuterOnceByte + 1);
+    int buf[2] = {9, 9};
+    GamePost()(1, 0, buf);
+    return reinterpret_cast<int(__cdecl *)(int)>(&OrigWarn)(level) + 1;
+}
+// A pointer argument of the once-only function itself: Reads(p) returns p[0] + p[1].
+__attribute__((noinline, optnone)) int __cdecl OrigReads(const int *p)
+{
+    *kWarnByte = static_cast<BYTE>(*kWarnByte + 1);
+    return p[0] + p[1];
+}
+int __cdecl OursReads(const int *p)
+{
+    *kWarnByte = static_cast<BYTE>(*kWarnByte + 1);
+    return p[0] + p[1];
+}
+
+DWORD WINAPI OtherThreadWarn(void *)
+{
+    CallAsGame(reinterpret_cast<const void *>(&OrigWarn), {5});
+    return 0;
+}
+
+const ri::Region kWarnWrites[] = {{Addr(kWarnByte), 1}};
+const ri::Region kOuterOnceWrites[] = {{Addr(kOuterOnceByte), 1}, {Addr(kWarnByte), 1}};
+
+template <typename F, std::size_t M>
+ri::Replaced OnceReg(const char *name, F *orig, F *ours, int args, const ri::Callee (&calls)[M],
+                     ri::Implementation impl)
+{
+    (void)ours;
+    BYTE b[8];
+    Bytes(reinterpret_cast<const void *>(orig), b);
+    return ri::Replaced(name, Addr(reinterpret_cast<const void *>(orig)), b, ri::Cdecl(args), impl, ri::Calls(calls),
+                        ri::Branches(0));
+}
+
+ri::OnceCounts OnceOf(const char *name)
+{
+    ri::OnceCounts c{};
+    if (!ri::OnceFor(name, &c)) {
+        std::printf("    (no record for %s)\n", name);
+    }
+    return c;
+}
+
+void ResetOnce()
+{
+    Reset();
+    g_posts = 0;
+    g_warnOurs = g_warnOriginal = 0;
+    g_tick = 4242;
+}
+
+// The record of "warn" after the calls given, in the mode given, with ours as given and the effect's pointer argument
+// recorded as how.
+ri::OnceCounts WarnRecord(const char *env, int (__cdecl *ours)(int), ri::ArgRecord how, const std::vector<int> &levels)
+{
+    const core::site::Site post = SiteOf("post", reinterpret_cast<const void *>(&OrigPost));
+    const ri::Callee calls[] = {ri::Effect(post, ri::Cdecl(3), ri::Value, ri::Value, how)};
+    ri::Replaced r = OnceReg("warn", &OrigWarn, ours, 1, calls, ri::Once(ours, kWarnWrites));
+    const ri::Replaced *list[] = {&r};
+    ResetOnce();
+    ri::AttachForTest(MakeGame(list, 1), env, nullptr, nullptr);
+    for (int level : levels) {
+        CallAsGame(reinterpret_cast<const void *>(&OrigWarn), {static_cast<std::uint32_t>(level)});
+    }
+    return OnceOf("warn");
+}
+
+void OnceOnly()
+{
+    std::printf("once-only functions\n");
+    const void *warn = reinterpret_cast<const void *>(&OrigWarn);
+    const void *postFn = reinterpret_cast<const void *>(&OrigPost);
+    const core::site::Site post = SiteOf("post", postFn);
+    const ri::Callee calls[] = {ri::Effect(post, ri::Cdecl(3), ri::Value, ri::Value, ri::Bytes(8))};
+    ri::Replaced r = OnceReg("warn", &OrigWarn, &OursWarn, 1, calls, ri::Once(&OursWarn, kWarnWrites));
+    ri::Replaced pure = PureReg("direction", reinterpret_cast<const void *>(&FakeDirection), ri::Pure(&OursDirection));
+    const ri::Replaced *list[] = {&r, &pure};
+    const ri::Replaced *onlyOnce[] = {&r};
+
+    // the modes
+    struct Refused {
+        const char *env, *why, *what;
+    } refused[] = {
+        {"compare:warn", "cannot be compared", "a once-only function named in compare: refused, nothing installed"},
+        {"compare:direction,warn", "cannot be compared", "  ... also among others"},
+        {"record:direction", "once-only", "record naming a function that is not once-only: refused"},
+        {"ours:all;record:all", "two modes", "ours:all with record:all: the once-only one in two modes, refused"},
+        {"record:warn;ours:warn", "two modes", "record and ours for the same function: refused"},
+        {"compare:all;audit:5;record:warn;record:all", "two modes", "named in record and again by record:all: refused"},
+    };
+    for (const Refused &x : refused) {
+        ResetOnce();
+        const bool on = ri::AttachForTest(MakeGame(list, 2), x.env, nullptr, nullptr);
+        Check(!on && !core_hook_is_installed(warn) && !core_hook_is_installed(postFn) &&
+                  ri::InvalidWhy().find(x.why) != std::string::npos,
+              x.what);
+    }
+    {
+        ResetOnce();
+        const bool on = ri::AttachForTest(MakeGame(list, 2), "compare:all", nullptr, nullptr);
+        CallAsGame(warn, {5});
+        CallAsGame(reinterpret_cast<const void *>(&FakeDirection), {1, 2, 3, 4});
+        const std::string rep = ri::ReportText(false);
+        ri::OnceCounts none{};
+        Check(on && !core_hook_is_installed(warn) && !core_hook_is_installed(postFn) && g_warnOriginal == 1 &&
+                  g_warnOurs == 0 && g_posts == 2 && !ri::OnceFor("warn", &none),
+              "compare:all leaves the once-only function out: not installed, its effect's entry untouched, the "
+              "original ran once");
+        Check(rep.find("\"once_not_compared\":[\"warn\"]") != std::string::npos &&
+                  rep.find("\"reimpl\":\"direction=compare\"") != std::string::npos &&
+                  CountsOf("direction").compared == 1 && Starts(ri::Verdict(), "SHADOW: SAME (1 compared"),
+              "  ... the report lists it as not compared; the other function is compared as before");
+        ResetOnce();
+        ri::AttachForTest(MakeGame(onlyOnce, 1), "compare:all", nullptr, nullptr);
+        CallAsGame(warn, {5});
+        Check(Starts(ri::Verdict(), "SHADOW: INVALID (nothing compared)"),
+              "compare:all in a build with only once-only functions: INVALID (nothing compared), never SAME");
+        ResetOnce();
+        const bool both = ri::AttachForTest(MakeGame(list, 2), "compare:all;ours:warn", nullptr, nullptr);
+        CallAsGame(warn, {5});
+        Check(both && g_warnOurs == 1 && g_warnOriginal == 0 && OnceOf("warn").recorded == 1 &&
+                  ri::ReportText(false).find("\"once_not_compared\":[]") != std::string::npos,
+              "compare:all;ours:<the once-only one>: not two modes; ours runs once, recorded");
+        ResetOnce();
+        const bool rec = ri::AttachForTest(MakeGame(list, 2), "compare:all;record:all", nullptr, nullptr);
+        CallAsGame(warn, {5});
+        Check(rec && g_warnOurs == 0 && g_warnOriginal == 1 && OnceOf("warn").recorded == 1 &&
+                  ri::ReportText(false).find("\"reimpl\":\"direction=compare,warn=record\"") != std::string::npos,
+              "compare:all;record:all: the once-only one recorded, the other compared");
+        ResetOnce();
+        ri::AttachForTest(MakeGame(list, 2), "ours:all", nullptr, nullptr);
+        CallAsGame(warn, {5});
+        Check(g_warnOurs == 1 && OnceOf("warn").recorded == 1 &&
+                  ri::ReportText(false).find("\"reimpl\":\"direction=ours,warn=ours\"") != std::string::npos,
+              "ours:all includes the once-only function");
+    }
+
+    // what may be registered
+    {
+        ri::Replaced st("state_fx", Addr(reinterpret_cast<const void *>(&OrigState)), r.expect, ri::Cdecl(0),
+                        ri::Stateful(&OursState, kWRegion), ri::Calls(calls), ri::Branches(0));
+        Bytes(reinterpret_cast<const void *>(&OrigState), st.expect);
+        const ri::Replaced *l[] = {&st};
+        ResetOnce();
+        Check(!ri::AttachForTest(MakeGame(l, 1), "compare:all", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("only a once-only") != std::string::npos,
+              "an Effect callee in a stateful registration: refused");
+        ri::Replaced pf("direction", pure.address, pure.expect, ri::Cdecl(4), ri::Pure(&OursDirection),
+                        ri::Calls(calls), ri::Branches(0));
+        const ri::Replaced *lp[] = {&pf};
+        ResetOnce();
+        Check(!ri::AttachForTest(MakeGame(lp, 1), "ours:all", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("only a once-only") != std::string::npos,
+              "an Effect callee in a pure registration: refused (also in ours mode)");
+        const ri::Callee inner[] = {ri::Ours(r)};
+        const ri::Region both[] = {{Addr(kA2), 1}, {Addr(kWarnByte), 1}};
+        ri::Replaced outer = CallingReg("reaches", &OrigReaches, &OursReaches, both, inner);
+        const ri::Replaced *lo[] = {&outer, &r};
+        ResetOnce();
+        Check(!ri::AttachForTest(MakeGame(lo, 2), "ours:all", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("must be once-only itself") != std::string::npos &&
+                  !core_hook_is_installed(warn),
+              "Ours(a once-only registration) in a stateful registration: refused");
+        // the effect's site
+        const ri::Callee twiceToo[] = {ri::Twice(post)};
+        ri::Replaced outerTwice = CallingReg("reaches", &OrigReaches, &OursReaches, both, twiceToo);
+        const ri::Replaced *lt[] = {&outerTwice, &r};
+        ResetOnce();
+        Check(!ri::AttachForTest(MakeGame(lt, 2), "ours:all", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("Effect") != std::string::npos,
+              "a site that is Effect in one registration and Twice in another: refused");
+        const ri::Callee otherWay[] = {ri::Effect(post, ri::Cdecl(3), ri::Value, ri::Value, ri::Value)};
+        ri::Replaced r2 = OnceReg("outer_once", &OrigOuterOnce, &OursOuterOnce, 1, otherWay,
+                                  ri::Once(&OursOuterOnce, kOuterOnceWrites));
+        const ri::Replaced *l2[] = {&r, &r2};
+        ResetOnce();
+        Check(!ri::AttachForTest(MakeGame(l2, 2), "ours:all", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("recorded in two ways") != std::string::npos,
+              "the same Effect site with two ways of recording: refused");
+        const ri::Callee tooFew[] = {ri::Effect(post, ri::Cdecl(3), ri::Value, ri::Value)};
+        ri::Replaced r3 = OnceReg("warn", &OrigWarn, &OursWarn, 1, tooFew, ri::Once(&OursWarn, kWarnWrites));
+        const ri::Replaced *l3[] = {&r3};
+        ResetOnce();
+        Check(!ri::AttachForTest(MakeGame(l3, 1), "ours:all", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("one way of recording per argument") != std::string::npos,
+              "an Effect with fewer ways than arguments: refused");
+        const ri::Callee noBytes[] = {ri::Effect(post, ri::Cdecl(3), ri::Value, ri::Value, ri::Bytes(0))};
+        ri::Replaced r4 = OnceReg("warn", &OrigWarn, &OursWarn, 1, noBytes, ri::Once(&OursWarn, kWarnWrites));
+        const ri::Replaced *l4[] = {&r4};
+        ResetOnce();
+        Check(!ri::AttachForTest(MakeGame(l4, 1), "ours:all", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("one way of recording per argument") != std::string::npos,
+              "Bytes(0): refused");
+        ri::Replaced r5 = OnceReg("warn", &OrigWarn, &OursWarn, 1, calls,
+                                  ri::Once(&OursWarn, kWarnWrites, ri::Value, ri::Value));
+        const ri::Replaced *l5[] = {&r5};
+        ResetOnce();
+        Check(!ri::AttachForTest(MakeGame(l5, 1), "ours:all", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("its own arguments") != std::string::npos,
+              "a once-only function with more ways than it has arguments: refused");
+        void *tramp = nullptr;
+        ResetOnce();
+        core_hook_install("test effect", const_cast<void *>(postFn), reinterpret_cast<void *>(&FakeQuiet), &tramp);
+        const bool on = ri::AttachForTest(MakeGame(onlyOnce, 1), "ours:all", nullptr, nullptr);
+        Check(!on && !core_hook_is_installed(warn) && ri::InvalidWhy().find("post") != std::string::npos,
+              "an Effect callee whose entry is hooked already: refused, nothing installed");
+        core_hook_remove(const_cast<void *>(postFn));
+    }
+
+    // record runs the original; ours runs ours; the game gets that side's result
+    {
+        ri::Replaced wrong = OnceReg("warn", &OrigWarn, &OursWarnOtherResult, 1, calls,
+                                     ri::Once(&OursWarnOtherResult, kWarnWrites));
+        const ri::Replaced *l[] = {&wrong};
+        ResetOnce();
+        CallAsGame(warn, {5});
+        const std::vector<BYTE> alone(g_data, g_data + sizeof(g_data));
+        ResetOnce();
+        const bool on = ri::AttachForTest(MakeGame(l, 1), "record:warn", nullptr, nullptr);
+        const CoreReimplRegs g = CallAsGame(warn, {5});
+        const ri::OnceCounts c = OnceOf("warn");
+        Check(on && g.eax == 15 && g_warnOriginal == 1 && g_warnOurs == 0 && g_posts == 2 && SameAs(alone),
+              "record: the original runs once (ours, which returns another value, does not), the effect happens "
+              "once, the memory as with the original alone");
+        Check(c.recorded == 1 && c.effectCalls == 2 && c.effectCallsBy.size() == 1 && c.effectCallsBy[0] == 2 &&
+                  ri::Verdict().empty() && ri::InvalidWhy().empty() &&
+                  ri::ReportText(false).find("\"tripwire\":false") != std::string::npos,
+              "  ... recorded: one call, two calls of its effect; no SHADOW verdict, no tripwire");
+        Check(CountsOf("warn").argSeen && CountsOf("warn").argMin[0] == 5 && CountsOf("warn").calls[0] == 1,
+              "  ... its calls and argument range counted as for any registration");
+        ResetOnce();
+        ri::AttachForTest(MakeGame(l, 1), "ours:warn", nullptr, nullptr);
+        const CoreReimplRegs go = CallAsGame(warn, {5});
+        Check(go.eax == 16 && g_warnOriginal == 0 && g_warnOurs == 1 && g_posts == 2 && OnceOf("warn").recorded == 1,
+              "ours: ours runs once (the game gets its value), the effect happens once, recorded");
+        Check(OnceOf("warn").hash != c.hash, "  ... a result that differs: the record's hash differs from record's");
+    }
+
+    // the record: the same in both modes when ours does what the original does; different otherwise
+    {
+        const std::vector<int> levels = {1, 5, 3, 7, 2, 5};
+        const ri::OnceCounts rec = WarnRecord("record:warn", &OursWarn, ri::Bytes(8), levels);
+        const ri::OnceCounts ours = WarnRecord("ours:warn", &OursWarn, ri::Bytes(8), levels);
+        Check(rec.recorded == 6 && rec.effectCalls == 7 && ours.recorded == 6 && ours.effectCalls == 7 &&
+                  rec.hash == ours.hash && rec.effectHashBy == ours.effectHashBy && rec.hash != 0,
+              "the same calls in record and in ours: the same number of calls and the same hashes");
+        const ri::OnceCounts again = WarnRecord("record:warn", &OursWarn, ri::Bytes(8), levels);
+        Check(again.hash == rec.hash, "  ... and the same again in a second record run");
+        const ri::OnceCounts id = WarnRecord("ours:warn", &OursWarnOtherId, ri::Bytes(8), levels);
+        Check(id.effectCalls == rec.effectCalls && id.hash != rec.hash && id.effectHashBy != rec.effectHashBy,
+              "an argument given to the effect one bit off: the same number of calls, another hash");
+        const ri::OnceCounts twice = WarnRecord("ours:warn", &OursWarnTwice, ri::Bytes(8), levels);
+        Check(twice.effectCalls == rec.effectCalls + 4 && twice.hash != rec.hash,
+              "the effect called more often: another number of calls and another hash");
+        const ri::OnceCounts swapped = WarnRecord("ours:warn", &OursWarnSwapped, ri::Bytes(8), levels);
+        Check(swapped.effectCalls == rec.effectCalls && swapped.hash != rec.hash &&
+                  swapped.effectHashBy != rec.effectHashBy,
+              "the effect's calls in another order: the same number of calls, another hash");
+        const ri::OnceCounts fewer = WarnRecord("ours:warn", &OursWarn, ri::Bytes(8), {1, 5, 3, 7, 2});
+        Check(fewer.recorded == 5 && fewer.hash != rec.hash, "one call of the function less: another hash");
+        const ri::OnceCounts order = WarnRecord("ours:warn", &OursWarn, ri::Bytes(8), {5, 1, 3, 7, 2, 5});
+        Check(order.recorded == 6 && order.effectCalls == rec.effectCalls && order.hash != rec.hash,
+              "the function's calls in another order: another hash");
+        // a pointer argument: ours hands the same bytes in from another address
+        const ri::OnceCounts recV = WarnRecord("record:warn", &OursWarn, ri::Value, levels);
+        const ri::OnceCounts oursV = WarnRecord("ours:warn", &OursWarn, ri::Value, levels);
+        Check(recV.hash != oursV.hash,
+              "a pointer argument recorded by value: the hashes differ though the calls are the same (the pointer "
+              "is another one)");
+        Check(rec.hash == ours.hash, "  ... recorded as the bytes it points to: the same (above)");
+        const ri::OnceCounts recI = WarnRecord("record:warn", &OursWarn, ri::Ignore, levels);
+        const ri::OnceCounts oursI = WarnRecord("ours:warn", &OursWarn, ri::Ignore, levels);
+        Check(recI.hash == oursI.hash && recI.hash != rec.hash, "  ... not recorded at all: the same too");
+    }
+    {
+        // the function's own pointer argument
+        const ri::Callee none[] = {ri::Effect(post, ri::Cdecl(3), ri::Value, ri::Value, ri::Bytes(8))};
+        int a[2] = {3, 4}, b[2] = {3, 4};
+        std::uint64_t h[2][2];
+        for (int way = 0; way < 2; ++way) {
+            ri::Replaced rr = OnceReg("reads", &OrigReads, &OursReads, 1, none,
+                                      way ? ri::Once(&OursReads, kWarnWrites, ri::Bytes(8))
+                                          : ri::Once(&OursReads, kWarnWrites));
+            const ri::Replaced *l[] = {&rr};
+            for (int run = 0; run < 2; ++run) {
+                ResetOnce();
+                ri::AttachForTest(MakeGame(l, 1), run ? "ours:reads" : "record:reads", nullptr, nullptr);
+                CallAsGame(reinterpret_cast<const void *>(&OrigReads), {Addr(run ? a : b)});
+                h[way][run] = OnceOf("reads").hash;
+            }
+        }
+        Check(h[0][0] != h[0][1] && h[1][0] == h[1][1],
+              "the function's own pointer argument: by value the two runs differ, as Bytes(8) they are the same");
+        ri::Replaced rr = OnceReg("reads", &OrigReads, &OursReads, 1, none, ri::Once(&OursReads, kWarnWrites, ri::Bytes(8)));
+        const ri::Replaced *l[] = {&rr};
+        ResetOnce();
+        ri::AttachForTest(MakeGame(l, 1), "record:reads", nullptr, nullptr);
+        *kWarnByte = 0;
+        // (the fake reads its argument, so the pointer must be readable for the call itself: 8 bytes are, the next
+        // page is not)
+        BYTE *page = static_cast<BYTE *>(VirtualAlloc(nullptr, 8192, MEM_RESERVE, PAGE_NOACCESS));
+        VirtualAlloc(page, 4096, MEM_COMMIT, PAGE_READWRITE);
+        CallAsGame(reinterpret_cast<const void *>(&OrigReads), {Addr(page + 4096 - 12)});
+        const std::uint64_t readable = OnceOf("reads").hash;
+        ri::Replaced r16 = OnceReg("reads", &OrigReads, &OursReads, 1, none, ri::Once(&OursReads, kWarnWrites, ri::Bytes(16)));
+        const ri::Replaced *l16[] = {&r16};
+        ResetOnce();
+        ri::AttachForTest(MakeGame(l16, 1), "record:reads", nullptr, nullptr);
+        const CoreReimplRegs g = CallAsGame(reinterpret_cast<const void *>(&OrigReads), {Addr(page + 4096 - 12)});
+        Check(g.eax == 0 && OnceOf("reads").recorded == 1 && OnceOf("reads").hash != readable &&
+                  ri::ReportText(false).find("unreadable") != std::string::npos,
+              "Bytes(n) reaching memory that cannot be read: no fault, recorded as unreadable");
+        VirtualFree(page, 0, MEM_RELEASE);
+    }
+
+    // only while the registration runs; another thread; the effect's entry leaves everything as it was
+    {
+        const core::site::Site regs = SiteOf("effect_regs", reinterpret_cast<const void *>(&FakeEffectRegs));
+        const ri::Callee two[] = {ri::Effect(post, ri::Cdecl(3), ri::Value, ri::Value, ri::Bytes(8)),
+                                  ri::Effect(regs, ri::Cdecl(0))};
+        ri::Replaced rr = OnceReg("warn", &OrigWarn, &OursWarn, 1, two, ri::Once(&OursWarn, kWarnWrites));
+        const ri::Replaced *l[] = {&rr};
+        ResetOnce();
+        const CoreReimplRegs direct = CallAsGame(reinterpret_cast<const void *>(&FakeEffectRegs), {7});
+        ri::AttachForTest(MakeGame(l, 1), "ours:warn", nullptr, nullptr);
+        const bool hooked = core_hook_is_installed(postFn) &&
+                            core_hook_is_installed(reinterpret_cast<const void *>(&FakeEffectRegs));
+        const CoreReimplRegs through = CallAsGame(reinterpret_cast<const void *>(&FakeEffectRegs), {7});
+        int buf[2] = {1, 2};
+        OrigPost(55, 1, buf); // another caller of the effect
+        Check(hooked && g_posts == 1 && OnceOf("warn").effectCalls == 0 && OnceOf("warn").recorded == 0,
+              "the effect called while the registration does not run: it happens, it is not recorded");
+        Check(through.eax == direct.eax && through.ecx == direct.ecx && through.edx == direct.edx &&
+                  through.flags == direct.flags &&
+                  through.espAfter - through.espBefore == direct.espAfter - direct.espBefore,
+              "the effect's entry: the registers, flags and stack as without it");
+        HANDLE t = CreateThread(nullptr, 0, &OtherThreadWarn, nullptr, 0, nullptr);
+        WaitForSingleObject(t, 5000);
+        CloseHandle(t);
+        Check(CountsOf("warn").otherThread == 1 && g_warnOriginal == 1 && g_warnOurs == 0 &&
+                  OnceOf("warn").recorded == 0 && OnceOf("warn").effectCalls == 0,
+              "another thread: the original runs, nothing recorded (counted apart)");
+        CallAsGame(warn, {5});
+        Check(OnceOf("warn").recorded == 1 && OnceOf("warn").effectCalls == 2 &&
+                  OnceOf("warn").effectCallsBy == std::vector<long>({2, 0}),
+              "  ... and inside the registration's run it is recorded, by callee");
+        ri::ResetForTest();
+        Check(!core_hook_is_installed(postFn) && !core_hook_is_installed(warn) &&
+                  !core_hook_is_installed(reinterpret_cast<const void *>(&FakeEffectRegs)),
+              "removed: the function's entry and the effects' entries are as they were");
+    }
+
+    // reached inside a comparison: that compared call is invalid
+    {
+        ri::Replaced outer = StateReg("reaches", &OrigReaches, &OursReaches, kOuterOnlyA);
+        const ri::Replaced *l[] = {&outer, &r};
+        for (const char *env : {"compare:reaches;ours:warn", "compare:all;record:all"}) {
+            ResetOnce();
+            g_notes.clear();
+            ri::AttachForTest(MakeGame(l, 2), env, nullptr, nullptr);
+            const CoreReimplRegs g = CallAsGame(reinterpret_cast<const void *>(&OrigReaches), {});
+            const ri::Counts c = CountsOf("reaches");
+            const std::string v = ri::Verdict();
+            char what[200];
+            std::snprintf(what, sizeof(what), "%s: a compared function reaches the once-only one: INVALID, not "
+                          "compared, the player told once", env);
+            Check(g.eax == 15 && c.compared == 0 && c.differences == 0 &&
+                      Starts(v, "SHADOW: INVALID (a once-only function inside a comparison: warn") &&
+                      g_notes.size() == 1 && OnceOf("warn").insideComparison == 2,
+                  what);
+            Check(g_warnOurs == 0 && OnceOf("warn").recorded == 0 && OnceOf("warn").effectCalls == 0,
+                  "  ... the once-only one ran its original in both sides, nothing of it recorded");
+            const int before = g_calledOurs;
+            CallAsGame(reinterpret_cast<const void *>(&OrigReaches), {});
+            Check(g_calledOurs == before && g_notes.size() == 1 && OnceOf("warn").recorded == 1,
+                  "  ... the compared function runs the original from then on (the once-only one is then recorded "
+                  "as usual)");
+            if (!Starts(v, "SHADOW: INVALID (a once-only")) {
+                std::printf("    (verdict: %s)\n", v.c_str());
+            }
+        }
+    }
+
+    // a once-only function that calls another one: each keeps its own record, the same in both modes
+    {
+        const ri::Callee outerCalls[] = {ri::Effect(post, ri::Cdecl(3), ri::Value, ri::Value, ri::Bytes(8)), ri::Ours(r)};
+        ri::Replaced outer = OnceReg("outer_once", &OrigOuterOnce, &OursOuterOnce, 1, outerCalls,
+                                     ri::Once(&OursOuterOnce, kOuterOnceWrites));
+        const ri::Replaced *l[] = {&outer, &r};
+        ri::OnceCounts o[2], w[2];
+        for (int run = 0; run < 2; ++run) {
+            ResetOnce();
+            ri::AttachForTest(MakeGame(l, 2), run ? "ours:all" : "record:all", nullptr, nullptr);
+            CallAsGame(reinterpret_cast<const void *>(&OrigOuterOnce), {5});
+            CallAsGame(reinterpret_cast<const void *>(&OrigOuterOnce), {1});
+            o[run] = OnceOf("outer_once");
+            w[run] = OnceOf("warn");
+        }
+        Check(o[0].recorded == 2 && o[0].effectCalls == 2 && w[0].recorded == 2 && w[0].effectCalls == 2 &&
+                  g_posts == 4,
+              "a once-only function calling another: each call of the effect goes to the innermost one running "
+              "(2 and 2 of 4)");
+        Check(o[0].hash == o[1].hash && w[0].hash == w[1].hash && o[1].effectCalls == 2 && w[1].effectCalls == 2,
+              "  ... the same in record and in ours");
+        const ri::Region narrow[] = {{Addr(kOuterOnceByte), 1}};
+        ri::Replaced outerNarrow = OnceReg("outer_once", &OrigOuterOnce, &OursOuterOnce, 1, outerCalls,
+                                           ri::Once(&OursOuterOnce, narrow));
+        const ri::Replaced *ln[] = {&outerNarrow, &r};
+        ResetOnce();
+        Check(!ri::AttachForTest(MakeGame(ln, 2), "ours:all", nullptr, nullptr) &&
+                  ri::InvalidWhy().find("not all inside its own") != std::string::npos,
+              "the outer one's memory does not cover the inner one's: refused");
+    }
+
+    // a fault of ours
+    {
+        ri::Replaced bad = OnceReg("warn", &OrigWarn, &OursWarnFault, 1, calls, ri::Once(&OursWarnFault, kWarnWrites));
+        const ri::Replaced *l[] = {&bad};
+        ResetOnce();
+        CallAsGame(warn, {5});
+        const BYTE aloneByte = *kWarnByte;
+        ResetOnce();
+        g_notes.clear();
+        ri::AttachForTest(MakeGame(l, 1), "ours:warn", nullptr, nullptr);
+        const CoreReimplRegs g = CallAsGame(warn, {5});
+        Check(g.eax == 15 && *kWarnByte == aloneByte && g_warnOriginal == 1 && CountsOf("warn").exceptions == 1 &&
+                  !ri::InvalidWhy().empty() && g_notes.size() == 1,
+              "ours faults after its effect: its memory put back, the original runs, the run invalid, the player "
+              "told once");
+        Check(g_posts == 3, "  ... the effect happened once in ours and again in the original (as the report says)");
+        const long recorded = OnceOf("warn").recorded;
+        CallAsGame(warn, {5});
+        Check(g_warnOriginal == 2 && OnceOf("warn").recorded == recorded && g_notes.size() == 1,
+              "  ... the next call runs the original only, nothing more recorded");
+    }
+
+    // checkpoints and the first calls in full
+    {
+        ResetOnce();
+        ri::AttachForTest(MakeGame(onlyOnce, 1), "record:warn", nullptr, nullptr);
+        g_tick = 50;
+        CallAsGame(warn, {5});
+        g_tick = 99;
+        CallAsGame(warn, {3});
+        g_tick = 100;
+        CallAsGame(warn, {1});
+        g_tick = 730;
+        for (int i = 0; i < 30; ++i) {
+            CallAsGame(warn, {5});
+        }
+        const ri::OnceCounts c = OnceOf("warn");
+        const std::string rep = ri::ReportText(false);
+        Check(c.recorded == 33 && c.checkpoints == 2, "a checkpoint for each span of game ticks that had calls");
+        Check(rep.find("\"checkpoint_ticks\":100") != std::string::npos && rep.find("\"checkpoints\":[[0,2,") != std::string::npos &&
+                  rep.find(",[100,3,") != std::string::npos && rep.find(",[700,33,") != std::string::npos,
+              "  ... the report: the calls so far and the hash at the end of each span (the open one last)");
+        std::size_t firsts = 0;
+        for (std::size_t at = rep.find("\"tick\":"); at != std::string::npos; at = rep.find("\"tick\":", at + 1)) {
+            ++firsts;
+        }
+        Check(firsts == 20 && rep.find("{\"tick\":50,\"args\":[\"5\"],\"eax\":15,\"effects\":[[0,[\"12\",\"5\",\"0500"
+                                       "00000a000000\"]],[0,[\"100\",\"0\",\"0100000002000000\"]]]}") !=
+                                  std::string::npos,
+              "  ... the first 20 calls in full: the tick, the arguments, eax, each effect call's arguments");
+        Check(rep.find("\"kind\":\"once\"") != std::string::npos && rep.find("\"mode\":\"record\"") != std::string::npos &&
+                  rep.find("{\"kind\":\"effect\",\"name\":\"post\"") != std::string::npos,
+              "  ... the kind, the mode and the Effect callee as such");
+    }
+}
+
 } // namespace
 
 int main()
@@ -1707,7 +2405,13 @@ int main()
                            reinterpret_cast<const void *>(&OrigE), reinterpret_cast<const void *>(&OrigOuterE),
                            reinterpret_cast<const void *>(&OrigOuterB), reinterpret_cast<const void *>(&OrigT),
                            reinterpret_cast<const void *>(&OrigTTick), reinterpret_cast<const void *>(&OrigTDebug),
-                           reinterpret_cast<const void *>(&OrigErr), reinterpret_cast<const void *>(&OrigOuterP)}) {
+                           reinterpret_cast<const void *>(&OrigErr), reinterpret_cast<const void *>(&OrigOuterP),
+                           reinterpret_cast<const void *>(&OrigAdd), reinterpret_cast<const void *>(&OrigAddOuter),
+                           reinterpret_cast<const void *>(&OrigPost), reinterpret_cast<const void *>(&OrigWarn),
+                           reinterpret_cast<const void *>(&FakeEffectRegs),
+                           reinterpret_cast<const void *>(&OrigReaches),
+                           reinterpret_cast<const void *>(&OrigOuterOnce),
+                           reinterpret_cast<const void *>(&OrigReads)}) {
         Remember(fn);
     }
     std::printf("test_reimpl: replaced functions on fake game functions\n");
@@ -1717,6 +2421,7 @@ int main()
     StatefulCompare();
     Faults();
     Nesting();
+    StatefulArgRanges();
     CountOnlyTests();
     ScanTests();
     Branches();
@@ -1724,6 +2429,7 @@ int main()
     Twice();
     Inner();
     Tripwire();
+    OnceOnly();
     ri::ResetForTest();
     std::printf("RESULT: %s (%d failure(s))\n", g_failures ? "FAILED" : "PASS", g_failures);
     return g_failures ? 1 : 0;

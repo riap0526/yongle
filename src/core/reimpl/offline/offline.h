@@ -132,7 +132,10 @@ struct Inputs {
 
 // How many 4-byte stack arguments a callee that is still the original takes (a Twice(site) of a registration's
 // Calls: its Site has no convention). With it the callee's arguments are recorded and compared; without it only
-// that it was called, and in which order.
+// that it was called, and in which order. An Effect(site, convention, ...) callee needs none: its arguments, and how
+// each is compared (its value, the bytes it points to, or not at all), are in the registration. While an Effect
+// callee runs, what it writes outside the caller's declared memory is counted, not judged (the two sides' bytes are
+// still compared); what the function itself writes around it is judged as always.
 struct CalleeArgs {
     const char *name; // the Site's name
     int args;
@@ -195,11 +198,27 @@ struct TestOptions {
     bool trial = false;           // the first function is a trial (its "ours" is its own address)
     DWORD trialPatchAt = 0;       // with these bytes changed while ours' side runs (0: none)
     std::vector<std::uint8_t> trialOld, trialNew;
+    std::size_t maxEvents = 0;    // entries one call's record holds (0: the program's default)
+    unsigned long long maxEndCombos = 0; // combinations of the game's end values fed at most (0: the program's own)
+    // Judge the registrations' kinds as a real run does (core/reimpl's RegistrationRules). Off for the rows whose
+    // fake functions are registered as pure with a callee that is still the original (their subject is the record
+    // of the calls, not the kind).
+    bool kindRules = false;
 };
 
 // Runs a comparison of the functions on the image at [base, base + size) (already loaded by the caller) and returns
 // its verdict; text gets the printed table.
 Verdict RunForTest(DWORD base, DWORD size, const TestOptions &options, std::string *text);
+
+// The pairwise combinations of one report's end values, for a function whose every combination would be more than
+// the program feeds: values holds each argument's values (sorted, each once), lo and hi the report's smallest and
+// largest value of each (among them). The first two rows are every argument at lo and every argument at hi; then,
+// while some pairing of two arguments' values is in no row, a row with that pairing whose other arguments each take
+// the value that adds the most pairings not yet in a row (a draw of a fixed seed among the ties). So every two
+// arguments' values are in a row together in every pairing; three or more together are not all there.
+std::vector<std::vector<std::int32_t>> PairwiseEnds(const std::vector<std::vector<std::int32_t>> &values,
+                                                    const std::vector<std::int32_t> &lo,
+                                                    const std::vector<std::int32_t> &hi);
 
 // The image's range: reserved by the parent with write watching? (false with why)
 bool ImageRangeReady(DWORD base, DWORD size, std::string *why);

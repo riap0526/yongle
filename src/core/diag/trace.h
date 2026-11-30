@@ -78,7 +78,7 @@ struct Block {
 struct Mask {
     int block;
     unsigned long offset, size;
-    const char *kind; // "time" or "pointer"
+    const char *kind; // "time", "pointer" or "padding" (bytes the game never writes or reads: any value)
     unsigned long clock; // time: the game's address of its frame time (0 for a pointer)
     const char *why;
 };

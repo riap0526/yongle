@@ -12,12 +12,15 @@
 //                         original writes that was not declared); the two results are compared and every difference
 //                         is recorded (the registers the call returns, and the declared memory it writes)
 //   ours:<switch>,...     only ours runs (counted); for the replacement comparison of two tick traces
-//   audit:<n>             every n-th compared call also compares the whole .data before and after each side: a byte
+//   record:<switch>,...   once-only registrations only ("Once-only functions" below): the original runs, and the
+//                         record of its calls is kept as in ours mode; a once-only registration is never compared
+//   audit:<n>            every n-th compared call also compares the whole .data before and after each side: a byte
 //                         written outside the declared memory makes the run invalid (unattended runs only: it costs
 //                         tens of milliseconds)
 //   observe:imports       counts, inside the simulation tick on the game thread, every call through the exe's import
 //                         table and into our own DirectDraw, by name (no registration needed; it replaces nothing)
-//   "all" names every registration of this build. Anything not understood -- an unknown word or switch, a switch in two
+//   "all" names every registration of this build (of compare: every one that can be compared; of record: every
+//   once-only one). Anything not understood -- an unknown word or switch, a switch in two
 //   modes, a registration whose first bytes are not the exe's, a hook that cannot be installed -- refuses the whole
 //   variable: nothing is installed, the log says why and the report says INVALID.
 // IMPRESSIONS_REIMPL_COUNT=<file>: count-only. Each line "<address> <16 hex digits: the first 8 bytes> [name]"; every
@@ -64,6 +67,7 @@
 
 #include "core/hook/site.h"
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -104,16 +108,36 @@ struct Region {
     }
 };
 
-enum class Kind { kPure, kStateful };
+enum class Kind { kPure, kStateful, kOnce };
+
+// How one argument of a recorded call goes into the record of a once-only function (below): its value; the n bytes
+// it points to (a pointer whose own value differs between two runs, e.g. into the caller's stack); or not at all
+// (a narrower record, written only where it was allowed for that argument).
+enum class Rec : std::uint8_t { kValue, kBytes, kIgnore };
+struct ArgRecord {
+    Rec kind;
+    std::uint32_t bytes;
+};
+constexpr std::uint32_t kMaxRecordBytes = 256;
+constexpr ArgRecord Value{Rec::kValue, 0};
+constexpr ArgRecord Ignore{Rec::kIgnore, 0};
+constexpr ArgRecord Bytes(std::uint32_t n)
+{
+    return {Rec::kBytes, n};
+}
 
 // What our implementation is: pure (writes nothing: it reads its arguments and may read the game's memory, so there is
-// nothing to put back between the two sides) or stateful (writes the regions given). Either may call functions of the
-// game, each named in the registration's Calls (below); without Calls it calls none.
+// nothing to put back between the two sides), stateful (writes the regions given) or once-only (it, or something it
+// calls, has an effect that cannot be put back or run a second time: it is never compared in the game; see "Once-only
+// functions" below). Any may call functions of the game, each named in the registration's Calls (below); without
+// Calls it calls none.
 struct Implementation {
     Kind kind;
     const void *fn;
     const Region *writes;
     int writeCount;
+    int recordCount = -1; // kOnce: how many of its own arguments have a way given below (-1: every one by value)
+    ArgRecord record[kMaxArgs] = {};
 };
 template <typename F> Implementation Pure(F *fn)
 {
@@ -122,6 +146,46 @@ template <typename F> Implementation Pure(F *fn)
 template <typename F, std::size_t N> Implementation Stateful(F *fn, const Region (&writes)[N])
 {
     return {Kind::kStateful, reinterpret_cast<const void *>(fn), writes, static_cast<int>(N)};
+}
+// Once-only functions. Once(&ours, regions[, how each of its own arguments is recorded]): the regions are what the
+// function itself and its Twice and Ours callees write (put back when ours faults; what an Effect callee writes need
+// not be in them). Without regions it writes nothing itself. In the game such a registration runs one side only:
+//   ours:<switch>    ours runs, and a record is kept
+//   record:<switch>  the original runs (nothing is replaced), and the same record is kept
+//   compare:<switch> is refused; compare:all leaves it out (the log and the report list it); ours:all includes it;
+//   record:all names every once-only registration of the build.
+// The record: every call's arguments (as given above; this of a __thiscall function by value) and the compared bits
+// of eax, and every call of its Effect callees made while it runs, in order, folded into one running hash; the same
+// per Effect callee; the hash as it stood every kCheckpointTicks game ticks; the first kFirstRecorded calls in full.
+// Two runs of the same save, one "record" and one "ours", must give the same record (compared outside the game).
+// A once-only registration reached while another function is being compared makes that compared call invalid, as an
+// outside effect does (it ran in both sides by then; it is never taken as the same).
+constexpr long kCheckpointTicks = 100;
+constexpr int kFirstRecorded = 20;
+template <typename F, std::size_t N, std::same_as<ArgRecord>... A>
+Implementation Once(F *fn, const Region (&writes)[N], A... own)
+{
+    Implementation im{Kind::kOnce, reinterpret_cast<const void *>(fn), writes, static_cast<int>(N)};
+    if (sizeof...(A) > 0) {
+        const ArgRecord list[] = {own..., Value};
+        im.recordCount = static_cast<int>(sizeof...(A));
+        for (std::size_t i = 0; i < sizeof...(A) && i < static_cast<std::size_t>(kMaxArgs); ++i) {
+            im.record[i] = list[i];
+        }
+    }
+    return im;
+}
+template <typename F, std::same_as<ArgRecord>... A> Implementation Once(F *fn, A... own)
+{
+    Implementation im{Kind::kOnce, reinterpret_cast<const void *>(fn), nullptr, 0};
+    if (sizeof...(A) > 0) {
+        const ArgRecord list[] = {own..., Value};
+        im.recordCount = static_cast<int>(sizeof...(A));
+        for (std::size_t i = 0; i < sizeof...(A) && i < static_cast<std::size_t>(kMaxArgs); ++i) {
+            im.record[i] = list[i];
+        }
+    }
+    return im;
 }
 
 // Which bits of eax are compared. Every bit unless the registration says otherwise; fewer bits (or none, for a
@@ -159,12 +223,31 @@ struct Replaced;
 //                  inside ours and the original inside the original. Its declared memory must lie inside the
 //                  caller's (refused at install otherwise). When it is not switched on it runs the original in both
 //                  sides (the report says so: the "all ours" pair was not compared).
-enum class CalleeKind { kTwice, kOurs };
+//   Effect(site, convention, how each argument is recorded)
+//                  still the original, with an effect that cannot be put back or run twice (or that cannot be seen
+//                  through). Only in a once-only registration, whose implementation calls it exactly as the original
+//                  does. While such a registration is switched on (ours or record), the callee's entry leads through
+//                  an entry of ours that records the call (only while that registration runs) and goes on to the
+//                  callee with every register, the flags and the stack as they were. A registration with an Effect
+//                  callee, or with Ours(a once-only registration), must be once-only itself.
+enum class CalleeKind { kTwice, kOurs, kEffect };
 struct Callee {
     CalleeKind kind;
-    const core::site::Site *site;   // kTwice
+    const core::site::Site *site;   // kTwice, kEffect
     const Replaced *replaced;       // kOurs
+    Convention convention{Conv::kCdecl, 0}; // kEffect
+    int recordCount = 0;                    // kEffect: the ways given (must be one per stack argument)
+    ArgRecord record[kMaxArgs] = {};
 };
+template <std::same_as<ArgRecord>... A> Callee Effect(const core::site::Site &s, Convention convention, A... how)
+{
+    Callee c{CalleeKind::kEffect, &s, nullptr, convention, static_cast<int>(sizeof...(A))};
+    const ArgRecord list[] = {how..., Value};
+    for (std::size_t i = 0; i < sizeof...(A) && i < static_cast<std::size_t>(kMaxArgs); ++i) {
+        c.record[i] = list[i];
+    }
+    return c;
+}
 inline Callee Twice(const core::site::Site &s)
 {
     return {CalleeKind::kTwice, &s, nullptr};
@@ -311,6 +394,12 @@ std::string Verdict();
 // "" or why the whole run is invalid (refused at attach, an exception of ours, a write outside the declared memory).
 std::string InvalidWhy();
 
+// The rules a registration's kind sets for its callees, which need no game to judge (the install applies them too):
+// a pure function calls no original that writes and no replaced function that writes; an Effect callee only in a
+// once-only registration; a caller of a once-only registration is once-only; one site is not Effect here and Twice
+// there, nor recorded in two ways. "" or the first rule broken.
+std::string RegistrationRules(const Replaced *const *list, int count);
+
 // --- offline tests
 
 struct Counts {
@@ -341,6 +430,17 @@ struct TripwireCounts {
     std::string first;     // the first outside call: "<import> in <side>"
 };
 bool TripwireFor(const char *name, TripwireCounts *out);
+// A once-only registration's record so far (false: not attached).
+struct OnceCounts {
+    long recorded;                       // calls in the record
+    std::uint64_t hash;                  // the running hash of everything recorded, in order
+    long effectCalls;                    // calls of its Effect callees recorded
+    std::vector<long> effectCallsBy;     // by Effect callee, in the order of its Calls
+    std::vector<std::uint64_t> effectHashBy;
+    int checkpoints;                     // kept so far (the one still open not counted)
+    long insideComparison;               // times it was reached while another function was being compared
+};
+bool OnceFor(const char *name, OnceCounts *out);
 // observe:imports: the calls counted so far by import ("DLL!name", or "our DirectDraw"); -1 when not observed.
 long ObservedCalls(const char *import);
 // The import table the tripwire takes in the offline tests instead of the exe's (slots and their "DLL!name"; the

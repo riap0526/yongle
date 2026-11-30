@@ -14,10 +14,29 @@ if (-not (Test-Path (Join-Path $root "src\games\$Game\game.cmake"))) { throw "No
 $out = Join-Path $root "build\$Game"
 $env:PATH = (Join-Path $Toolchain 'bin') + ';' + $env:PATH
 
+# SDL3 is built once into build\sdl3-i686-install (tools\build\build_sdl3.ps1), which git does not hold. A linked git
+# worktree of this repository has no build\ of its own at first: it uses the main checkout's SDL3 (the same library
+# and version; only this checkout's sources are compiled).
+$sdl = @()
+if (-not (Test-Path (Join-Path $root 'build\sdl3-i686-install\lib\cmake\SDL3'))) {
+    $gitEnv = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' } |
+                ForEach-Object { [pscustomobject]@{ Name = $_.Name; Value = $_.Value } })
+    foreach ($v in $gitEnv) { Remove-Item "Env:$($v.Name)" -ErrorAction SilentlyContinue }  # not a hook's repository
+    $common = & git -C $root rev-parse --path-format=absolute --git-common-dir 2>$null
+    foreach ($v in $gitEnv) { Set-Item "Env:$($v.Name)" $v.Value }
+    if ($LASTEXITCODE -eq 0 -and $common) {
+        $mainSdl = Join-Path (Split-Path ($common -replace '/', '\') -Parent) 'build\sdl3-i686-install\lib\cmake\SDL3'
+        if (Test-Path $mainSdl) {
+            "SDL3 from the main checkout: $mainSdl"
+            $sdl = @("-DSDL3_DIR=$($mainSdl -replace '\\','/')")
+        }
+    }
+}
+
 & $CMake -S $root -B $out -G 'MinGW Makefiles' `
     "-DCMAKE_TOOLCHAIN_FILE=$(Join-Path $root 'tools\cmake\llvm-mingw-i686.cmake')" `
     "-DLLVM_MINGW_ROOT=$($Toolchain -replace '\\','/')" `
-    "-DENGINE_GAME=$Game"
+    "-DENGINE_GAME=$Game" @sdl
 if ($LASTEXITCODE -ne 0) { throw "configure failed ($LASTEXITCODE)" }
 & $CMake --build $out -j 8
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }

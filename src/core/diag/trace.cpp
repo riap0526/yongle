@@ -411,7 +411,8 @@ void WriteHeader()
     h += "]}\n";
     Put(h.data(), h.size());
     for (const Mask &m : g_game->masks) {
-        const bool known = std::strcmp(m.kind, "time") == 0 || std::strcmp(m.kind, "pointer") == 0;
+        const bool known = std::strcmp(m.kind, "time") == 0 || std::strcmp(m.kind, "pointer") == 0 ||
+                           std::strcmp(m.kind, "padding") == 0;
         if (!known || m.block < 0 || m.block >= g_blockCount || m.size == 0 ||
             m.offset + m.size > g_blocks[m.block].size) {
             core_log("trace: a field not hashed (block %d +0x%lx, %lu bytes, %s) is not within the block's record",

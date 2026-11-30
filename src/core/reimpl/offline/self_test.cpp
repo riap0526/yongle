@@ -6,6 +6,8 @@
 
 #include "core/platform/exe_identity.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -320,6 +322,112 @@ int __cdecl ImportOtherOurs(int a)
 }
 
 
+// --- an Effect callee: Show(id, p) changes a word nobody declares by id + p[0] (p[1] is not read). The once-only
+// function writes its declared word, shows a + 1 with two ints on its stack, writes another declared word.
+__attribute__((noinline)) int __cdecl Show(int id, const int *p)
+{
+    D()[200] = D()[200] + static_cast<u32>(id + p[0]) + 1;
+    return 0;
+}
+using ShowFn = int(__cdecl *)(int, const int *);
+volatile ShowFn g_show = &Show;
+int g_showBuf[2]; // ours hands the same ints in from here
+template <int kOwnBefore, int kOwnAfter, int kOver> int __cdecl EOrigAs(int a)
+{
+    D()[a & 7] = static_cast<u32>(a);
+    if (kOwnBefore) {
+        D()[300] = static_cast<u32>(a) + 9;
+    }
+    volatile int buf[2];
+    buf[0] = a;
+    buf[1] = 2;
+    g_show(a + 1, const_cast<const int *>(buf));
+    if (kOwnAfter) {
+        D()[300] = static_cast<u32>(a) + 9;
+    }
+    if (kOver) {
+        D()[200] = D()[200] + 1;
+    }
+    D()[8 + (a & 7)] = 5;
+    return a;
+}
+template <int kOwnBefore, int kOwnAfter, int kOver, int kIdAdd, int kSecond, int kTimes> int __cdecl EOursAs(int a)
+{
+    Branch(0);
+    D()[a & 7] = static_cast<u32>(a);
+    if (kOwnBefore) {
+        D()[300] = static_cast<u32>(a) + 9;
+    }
+    g_showBuf[0] = a;
+    g_showBuf[1] = kSecond;
+    for (int k = 0; k < kTimes; ++k) {
+        g_show(a + 1 + kIdAdd, g_showBuf);
+    }
+    if (kOwnAfter) {
+        D()[300] = static_cast<u32>(a) + 9;
+    }
+    if (kOver) {
+        D()[200] = D()[200] + 1;
+    }
+    D()[8 + (a & 7)] = 5;
+    return a;
+}
+int __cdecl EOrig(int a)
+{
+    return EOrigAs<0, 0, 0>(a);
+}
+int __cdecl EOrigOwnBefore(int a)
+{
+    return EOrigAs<1, 0, 0>(a);
+}
+int __cdecl EOrigOwnAfter(int a)
+{
+    return EOrigAs<0, 1, 0>(a);
+}
+int __cdecl EOrigOwnOver(int a)
+{
+    return EOrigAs<0, 0, 1>(a);
+}
+int __cdecl EOurs(int a)
+{
+    return EOursAs<0, 0, 0, 0, 2, 1>(a);
+}
+int __cdecl EOursOwnBefore(int a)
+{
+    return EOursAs<1, 0, 0, 0, 2, 1>(a);
+}
+int __cdecl EOursOwnAfter(int a)
+{
+    return EOursAs<0, 1, 0, 0, 2, 1>(a);
+}
+int __cdecl EOursOwnOver(int a)
+{
+    return EOursAs<0, 0, 1, 0, 2, 1>(a);
+}
+int __cdecl EOursOtherId(int a)
+{
+    return EOursAs<0, 0, 0, 1, 2, 1>(a);
+}
+int __cdecl EOursOtherBytes(int a) // the int the callee does not read
+{
+    return EOursAs<0, 0, 0, 0, 3, 1>(a);
+}
+int __cdecl EOursTwice(int a)
+{
+    return EOursAs<0, 0, 0, 0, 2, 2>(a);
+}
+using EFn = int(__cdecl *)(int);
+volatile EFn g_eInner = &EOrig;
+int __cdecl EOuter(int a)
+{
+    return g_eInner(a) + 1;
+}
+int __cdecl EOuterOurs(int a)
+{
+    Branch(0);
+    return g_eInner(a) + 1;
+}
+
 // --- the calls a function makes: a callee that is still the original (inner), entered through its address
 
 __attribute__((noinline)) int __cdecl Inner(int a, int b)
@@ -380,6 +488,18 @@ int __cdecl OuterManyOurs(int a)
 {
     Branch(0);
     return OuterMany(a);
+}
+// The same result, but the call numbered g_lateCall (from 0) given b + 1 and its result one less: only the record of
+// the calls can tell, and only at that entry.
+int g_lateCall = 4500;
+int __cdecl OuterManyOursLate(int a)
+{
+    Branch(0);
+    int r = 0;
+    for (int i = 0; i < g_innerCalls; ++i) {
+        r += i == g_lateCall ? g_inner(a, i + 1) - 1 : g_inner(a, i);
+    }
+    return r;
 }
 int __cdecl OuterNoCall(int a)
 {
@@ -685,6 +805,21 @@ const void *V(int(__cdecl *f)(int))
 {
     return reinterpret_cast<const void *>(f);
 }
+// The same with declared memory (one mark).
+template <typename F> const Replaced *RegWritesCalls(const char *name, F *original, const void *ours, Kind kind,
+                                                     std::vector<Region> writes, std::vector<Callee> callees)
+{
+    BYTE expect[8];
+    std::memcpy(expect, reinterpret_cast<const void *>(original), 8);
+    g_calleeLists.push_back(std::move(callees));
+    const std::vector<Callee> &c = g_calleeLists.back();
+    g_regions.push_back(std::move(writes));
+    const std::vector<Region> &w = g_regions.back();
+    const Implementation im{kind, ours, w.data(), static_cast<int>(w.size())};
+    g_regs.emplace_back(name, static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(original)), expect, Cdecl(1), im,
+                        ReturnCompare{0xffffffffu}, CalleeList{c.data(), static_cast<int>(c.size())}, Branches(1));
+    return &g_regs.back();
+}
 DWORD A(int(__cdecl *f)(int, int))
 {
     return static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(f));
@@ -701,6 +836,20 @@ void GenAB(Feed &f)
         Input in;
         in.args[0] = i % 50;
         in.args[1] = f.Rnd(-100, 100);
+        in.inDomain = g_inDomain;
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// Nine arguments, each -1 .. 11 (every bucket of a game range 0 .. 10 gets its compared calls).
+void GenWide(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        for (int a = 0; a < 9; ++a) {
+            in.args[a] = f.Rnd(-1, 11);
+        }
         in.inDomain = g_inDomain;
         if (!f.Compare(in)) {
             return;
@@ -1178,17 +1327,146 @@ int SelfTest()
             v.kind == Verdict::kIncomplete && Has(v.line, "ends_fault end values") &&
                 Has(t, "ends_fault: END VALUES NOT COMPARED: 1 of 6, e.g. (0)") && !Has(v.line, "argument buckets"),
             t);
+        g_count = 2000;
+        // Every combination of nine arguments' six values is 6^9 = 10,077,696, past the 2,097,152 fed: the pairwise
+        // ones instead, each compared.
+        o.gameRanges = report("ends_pairwise", "0,0,0,0,0,0,0,0,0", "10,10,10,10,10,10,10,10,10");
+        v = Run({{Reg("ends_pairwise", &NoFault, reinterpret_cast<const void *>(&NoFaultOurs), Cdecl(9), Kind::kPure,
+                      {}, 0xffffffffu, 1),
+                  GenWide}},
+                &t, o);
+        {
+            const std::vector<std::vector<std::int32_t>> rows =
+                PairwiseEnds(std::vector<std::vector<std::int32_t>>(9, {-1, 0, 1, 9, 10, 11}),
+                             std::vector<std::int32_t>(9, 0), std::vector<std::int32_t>(9, 10));
+            const std::string n = std::to_string(rows.size());
+            Row("every combination of end values more than this program feeds: the pairwise ones instead, each "
+                "compared, SAME",
+                v.kind == Verdict::kSame &&
+                    Has(t, "ends_pairwise: the game's end values: every combination would be 10077696, past the "
+                           "2097152 this program feeds: pairwise instead") &&
+                    Has(t, ("ends_pairwise: the game's end values: " + n + " combination(s) from 1 report(s), " + n +
+                            " compared, 0 differences").c_str()) &&
+                    rows.size() > 36 && rows.size() < 200,
+                t);
+        }
+        // The same with one argument's end values faulting in both sides (the first argument 0): the pairwise ones
+        // with it are not compared, and that is not passed over.
+        o.gameRanges = report("ends_pairwise_fault", "1,0,0,0,0,0,0,0,0", "50,10,10,10,10,10,10,10,10");
         g_count = 200;
+        v = Run({{Reg("ends_pairwise_fault", &FOrig, reinterpret_cast<const void *>(&FOursSame), Cdecl(9),
+                      Kind::kPure, {}, 0xffffffffu, 2),
+                  GenFrom1}},
+                &t, o);
+        Row("an end value on which both sides fault, pairwise: INCOMPLETE, the combinations not compared named",
+            v.kind == Verdict::kIncomplete && Has(v.line, "ends_pairwise_fault end values") &&
+                Has(t, "ends_pairwise_fault: the game's end values: every combination would be") &&
+                Has(t, "ends_pairwise_fault: END VALUES NOT COMPARED: ") && Has(t, "e.g. (0, "),
+            t);
+        // With the limit lowered to 20, even the pairwise ones are more: none fed.
         o.gameRanges = report("ends_too_many", "0,0,0,0,0,0,0,0,0", "10,10,10,10,10,10,10,10,10");
+        o.maxEndCombos = 20;
+        g_count = 2000;
         v = Run({{Reg("ends_too_many", &NoFault, reinterpret_cast<const void *>(&NoFaultOurs), Cdecl(9), Kind::kPure,
                       {}, 0xffffffffu, 1),
-                  GenAB}},
+                  GenWide}},
                 &t, o);
-        Row("more combinations of end values than this program feeds: INCOMPLETE, none fed",
+        o.maxEndCombos = 0;
+        Row("more combinations of end values than this program feeds, the pairwise ones too: INCOMPLETE, none fed",
             v.kind == Verdict::kIncomplete && Has(v.line, "ends_too_many end values") &&
-                Has(t, "10077696 combinations in a report that took them past the 2097152 this program feeds") &&
+                Has(t, "ends_too_many: the game's end values: every combination would be 10077696, past the 20") &&
+                Has(t, "combinations in a report that took them past the 20 this program feeds") &&
                 !Has(t, "ends_too_many: the game's end values: 0 combination"),
             t);
+        // Within the limit: every combination as before, no pairwise.
+        o.gameRanges = report("ends_within", "0,0,0,0,0,0", "10,10,10,10,10,10");
+        v = Run({{Reg("ends_within", &NoFault, reinterpret_cast<const void *>(&NoFaultOurs), Cdecl(6), Kind::kPure,
+                      {}, 0xffffffffu, 1),
+                  GenWide}},
+                &t, o);
+        g_count = 200;
+        Row("end values within the limit (6^6 = 46656): every combination, no pairwise",
+            v.kind == Verdict::kSame && !Has(t, "pairwise instead") &&
+                Has(t, "ends_within: the game's end values: 46656 combination(s) from 1 report(s), 46656 compared"),
+            t);
+    }
+    // ---- the pairwise combinations themselves: every pairing of two arguments' values in some row
+    {
+        // Every pairing of two arguments' values in some row, and only the arguments' own values.
+        const auto covers = [](const std::vector<std::vector<std::int32_t>> &values,
+                               const std::vector<std::vector<std::int32_t>> &rows, std::string *why) {
+            for (const auto &r : rows) {
+                for (size_t a = 0; a < values.size(); ++a) {
+                    if (std::find(values[a].begin(), values[a].end(), r[a]) == values[a].end()) {
+                        *why = "a value that is not the argument's";
+                        return false;
+                    }
+                }
+            }
+            for (size_t a = 0; a < values.size(); ++a) {
+                for (size_t b = a + 1; b < values.size(); ++b) {
+                    for (std::int32_t x : values[a]) {
+                        for (std::int32_t y : values[b]) {
+                            bool in = false;
+                            for (const auto &r : rows) {
+                                in = in || (r[a] == x && r[b] == y);
+                            }
+                            if (!in) {
+                                *why = "arguments " + std::to_string(a + 1) + " and " + std::to_string(b + 1) +
+                                       ": the pairing " + std::to_string(x) + ", " + std::to_string(y) + " in no row";
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+            *why = std::to_string(rows.size()) + " rows";
+            return true;
+        };
+        const auto check = [&covers](const std::vector<std::vector<std::int32_t>> &values, std::string *why) {
+            std::vector<std::int32_t> lo, hi;
+            for (const auto &v : values) {
+                lo.push_back(v[v.size() > 1 ? 1 : 0]);
+                hi.push_back(v[v.size() > 2 ? v.size() - 2 : v.size() - 1]);
+            }
+            const auto rows = PairwiseEnds(values, lo, hi);
+            if (rows != PairwiseEnds(values, lo, hi)) {
+                *why = "not the same rows twice";
+                return false;
+            }
+            if (rows.size() < 2 || rows[0] != lo || rows[1] != hi) {
+                *why = "the first two rows are not all smallest and all largest";
+                return false;
+            }
+            return covers(values, rows, why);
+        };
+        const std::vector<std::int32_t> six = {-1, 0, 1, 9, 10, 11};
+        struct Shape {
+            const char *what;
+            std::vector<std::vector<std::int32_t>> values;
+        } shapes[] = {
+            {"eight arguments of six values", std::vector<std::vector<std::int32_t>>(8, six)},
+            {"nine arguments of six values", std::vector<std::vector<std::int32_t>>(9, six)},
+            {"two arguments of six values", std::vector<std::vector<std::int32_t>>(2, six)},
+            {"five arguments of 3, 4, 6, 6, 5 values",
+             {{4, 5, 6}, {-2, -1, 0, 1}, six, {100, 101, 102, 200, 201, 202}, {7, 8, 9, 30, 31}}},
+        };
+        for (const Shape &sh : shapes) {
+            std::string why;
+            const bool ok = check(sh.values, &why);
+            Row((std::string("the pairwise combinations of ") + sh.what + ": every pairing of two arguments' values "
+                 "in a row, all smallest and all largest first, the same rows twice").c_str(),
+                ok, why);
+        }
+        // The check sees a row missing: a row is added only for a pairing in no row yet, so without the last row that
+        // pairing is in none.
+        const std::vector<std::vector<std::int32_t>> v8(8, six);
+        std::vector<std::vector<std::int32_t>> rows = PairwiseEnds(v8, std::vector<std::int32_t>(8, 0),
+                                                                   std::vector<std::int32_t>(8, 10));
+        rows.pop_back();
+        std::string why;
+        Row("the pairwise check sees a table one row short (eight arguments of six values, the last row left out)",
+            !covers(v8, rows, &why), why);
     }
     {
         const Replaced *r = Reg("bad_bytes", &PAdd, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2), Kind::kPure,
@@ -1408,11 +1686,34 @@ int SelfTest()
         g_innerCalls = 5000;
         TestOptions many;
         many.calleeArgs = {{"inner", 2}};
+        many.maxEvents = 4096;
         v = Run({{RegCalls("calls_many", &OuterMany, V(&OuterManyOurs), Kind::kPure, 1, {inner()}), GenFew}}, &t,
                 many);
-        g_innerCalls = 2;
         Row("a call that enters its callee more often than the record holds: INVALID, not compared by the count",
-            v.kind == Verdict::kInvalid && Has(v.line, "more calls than the record holds"), t);
+            v.kind == Verdict::kInvalid && Has(v.line, "more calls than the record holds (4096)"), t);
+        // The record's size: the same 5,000 entries fit the default, and an entry past the 4,096th is compared.
+        TestOptions fits;
+        fits.calleeArgs = {{"inner", 2}};
+        v = Run({{RegCalls("calls_many_fit", &OuterMany, V(&OuterManyOurs), Kind::kPure, 1, {inner()}), GenFew}}, &t,
+                fits);
+        Row("the same 5,000 entries with the default record: compared (SAME), every entry counted",
+            v.kind == Verdict::kSame && Has(t, "inner 20000 (with 2 arguments)"), t);
+        v = Run({{RegCalls("calls_many_late", &OuterMany, V(&OuterManyOursLate), Kind::kPure, 1, {inner()}), GenFew}},
+                &t, fits);
+        Row("ours gives a callee another argument only at entry 4,501, the result the same: DIFFERENT, by the record "
+            "alone",
+            v.kind == Verdict::kDifferent && Has(t, "call 4501: the original"), t);
+        many.maxEvents = 5000;
+        v = Run({{RegCalls("calls_many_edge", &OuterMany, V(&OuterManyOursLate), Kind::kPure, 1, {inner()}), GenFew}},
+                &t, many);
+        Row("a record of exactly as many entries as the call makes: compared, the late argument caught (DIFFERENT)",
+            v.kind == Verdict::kDifferent && Has(t, "call 4501: the original"), t);
+        many.maxEvents = 4999;
+        v = Run({{RegCalls("calls_many_short", &OuterMany, V(&OuterManyOurs), Kind::kPure, 1, {inner()}), GenFew}},
+                &t, many);
+        Row("a record one entry short of the call: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "more calls than the record holds (4999)"), t);
+        g_innerCalls = 2;
     }
     // ---- imports a call goes on from, the allocation model, memory handed in
     {
@@ -1641,6 +1942,93 @@ int SelfTest()
                 &t, o);
         Row("coverage of code that is not in the image: INVALID",
             v.kind == Verdict::kInvalid && Has(v.line, "COVERAGE: INVALID"), t);
+    }
+    // ---- once-only registrations: an Effect callee
+    {
+        const core::site::Site &show = SiteAt("show", static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(&Show)));
+        const auto once = [&](const char *name, int(__cdecl *orig)(int), int(__cdecl *ours)(int), Kind kind,
+                              std::vector<Callee> callees) {
+            return TestFunction{RegWritesCalls(name, orig, V(ours), kind, Declared(), std::move(callees)), GenAB};
+        };
+        TestOptions o;
+        o.kindRules = true;
+        v = Run({once("effect_same", &EOrig, &EOurs, Kind::kOnce, {Effect(show, Cdecl(2), Value, Bytes(8))})}, &t, o);
+        Row("an Effect callee that writes outside the declared memory: counted, not judged (SAME); its arguments "
+            "compared from the registration, a pointer by the bytes it points to",
+            v.kind == Verdict::kSame && Has(t, "effect_same: Effect callees: the original entered 200; they changed ") &&
+                !Has(t, "they changed 0 byte(s)") && Has(t, "show 200 (with 2 arguments)") &&
+                Has(t, " once "),
+            t);
+        TestOptions plain;
+        plain.calleeArgs = {{"show", 2}};
+        v = Run({once("effect_as_twice", &EOrig, &EOurs, Kind::kStateful, {Twice(show)})}, &t, plain);
+        Row("the same callee as Twice of a stateful registration: its write is judged, INVALID (range), as before",
+            v.kind == Verdict::kInvalid && Has(v.line, "range: effect_as_twice wrote outside its declared memory"), t);
+        v = Run({once("own_before", &EOrigOwnBefore, &EOursOwnBefore, Kind::kOnce,
+                      {Effect(show, Cdecl(2), Value, Bytes(8))})},
+                &t, o);
+        Row("the once-only function itself writes outside its declared memory before the Effect callee: INVALID "
+            "(range)",
+            v.kind == Verdict::kInvalid && Has(v.line, "range: own_before wrote outside its declared memory"), t);
+        v = Run({once("own_after", &EOrigOwnAfter, &EOursOwnAfter, Kind::kOnce,
+                      {Effect(show, Cdecl(2), Value, Bytes(8))})},
+                &t, o);
+        Row("  ... after it returned: INVALID (range) too",
+            v.kind == Verdict::kInvalid && Has(v.line, "range: own_after wrote outside its declared memory"), t);
+        v = Run({once("own_over", &EOrigOwnOver, &EOursOwnOver, Kind::kOnce,
+                      {Effect(show, Cdecl(2), Value, Bytes(8))})},
+                &t, o);
+        Row("  ... the very bytes the Effect callee wrote, changed again by the function afterwards: INVALID (range)",
+            v.kind == Verdict::kInvalid && Has(v.line, "range: own_over wrote outside its declared memory"), t);
+        v = Run({once("effect_ours_own", &EOrig, &EOursOwnBefore, Kind::kOnce,
+                      {Effect(show, Cdecl(2), Value, Bytes(8))})},
+                &t, o);
+        Row("only ours writes outside the declared memory around the Effect callee: DIFFERENT",
+            v.kind == Verdict::kDifferent, t);
+        v = Run({once("effect_value", &EOrig, &EOurs, Kind::kOnce, {Effect(show, Cdecl(2), Value, Value)})}, &t, o);
+        Row("the pointer argument compared by value (ours hands the same bytes in from another place): DIFFERENT, "
+            "by the record of the calls alone",
+            v.kind == Verdict::kDifferent && Has(t, "the calls made differ, the result is the same") &&
+                !Has(t, "the memory written differs"),
+            t);
+        v = Run({once("effect_bytes", &EOrig, &EOursOtherBytes, Kind::kOnce,
+                      {Effect(show, Cdecl(2), Value, Bytes(8))})},
+                &t, o);
+        Row("the bytes the pointer points to differ (the callee does not read that one): DIFFERENT, by the record "
+            "alone",
+            v.kind == Verdict::kDifferent && Has(t, "the calls made differ, the result is the same") &&
+                !Has(t, "the memory written differs"),
+            t);
+        v = Run({once("effect_ignore", &EOrig, &EOursOtherBytes, Kind::kOnce,
+                      {Effect(show, Cdecl(2), Value, Ignore)})},
+                &t, o);
+        Row("  ... with that argument not compared at all: not seen (SAME)", v.kind == Verdict::kSame, t);
+        v = Run({once("effect_id", &EOrig, &EOursOtherId, Kind::kOnce, {Effect(show, Cdecl(2), Value, Bytes(8))})},
+                &t, o);
+        Row("ours gives the Effect callee another value: DIFFERENT", v.kind == Verdict::kDifferent, t);
+        v = Run({once("effect_twice", &EOrig, &EOursTwice, Kind::kOnce, {Effect(show, Cdecl(2), Value, Bytes(8))})},
+                &t, o);
+        Row("ours enters the Effect callee twice: DIFFERENT", v.kind == Verdict::kDifferent, t);
+        v = Run({once("effect_in_stateful", &EOrig, &EOurs, Kind::kStateful,
+                      {Effect(show, Cdecl(2), Value, Bytes(8))})},
+                &t, o);
+        Row("an Effect callee in a stateful registration: INVALID (the registrations' kinds, as the game's install)",
+            v.kind == Verdict::kInvalid && Has(v.line, "the registrations:") && Has(v.line, "only a once-only"), t);
+        const Replaced *innerOnce = RegWritesCalls("inner_once", &EOrig, V(&EOurs), Kind::kOnce, Declared(),
+                                                   {Effect(show, Cdecl(2), Value, Bytes(8))});
+        TestOptions both = o;
+        both.alsoRegistered = {innerOnce};
+        v = Run({once("outer_of_once", &EOuter, &EOuterOurs, Kind::kStateful, {Ours(*innerOnce)})}, &t, both);
+        Row("a stateful registration that calls a once-only one: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "must be once-only itself"), t);
+        TestOptions pureRule;
+        pureRule.kindRules = true;
+        pureRule.calleeArgs = {{"inner", 2}};
+        v = Run({{RegCalls("pure_twice", &OuterOrig, V(&OuterOurs), Kind::kPure, 1, {inner()}), GenAB}}, &t,
+                pureRule);
+        Row("a pure registration with a callee that runs twice, in a run that judges the kinds: INVALID (the game's "
+            "install would refuse it)",
+            v.kind == Verdict::kInvalid && Has(v.line, "is pure but calls"), t);
     }
     std::printf("SELF-TEST: %s (%d of %d rows gave their result)\n", g_failed ? "FAILED" : "PASSED", g_rows - g_failed,
                 g_rows);

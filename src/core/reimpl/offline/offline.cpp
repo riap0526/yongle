@@ -32,10 +32,12 @@ constexpr int kKeepDiffs = 20;
 constexpr long kCheckEvery = 2048; // compared calls between two whole-image checks
 constexpr u32 kSentinel = 0x5eed5eedu;
 // The game's argument ranges (offline.h): compared calls each bucket needs per unit of the scale, how many buckets an
-// argument has, and how many combinations of the game's end values are fed at most (more is INCOMPLETE, not fed).
+// argument has, and how many combinations of the game's end values are fed at most (a function whose every combination
+// would be more gets the pairwise ones instead; pairwise ones that are still more are INCOMPLETE, not fed).
 constexpr long kBucketCalls = 20;
 constexpr int kBuckets = 64;
 constexpr unsigned long long kMaxEndCombos = 1ull << 21;
+unsigned long long g_maxEndCombos = kMaxEndCombos; // a self-test row may lower it
 
 // A 32-bit value's bucket, in the order of the values: 0 for -2^31, 31 for -1, 32 for 0, 33 for 1, 63 for
 // 2^30 .. 2^31 - 1.
@@ -159,7 +161,13 @@ DWORD g_ownBase = 0, g_ownEnd = 0;
 // --- what a call does besides its result: the callees it enters and the imports it reaches, in order
 
 constexpr int kEventArgs = kMaxArgs;
-constexpr size_t kMaxEvents = 4096;
+// How many entries one call's record holds (--max-events). A call that makes more is not compared: its run is INVALID,
+// never a comparison of the first entries only. The default is large enough for a call that puts several thousand
+// loads into storage one at a time (each one enters a few callees); the largest a run may ask for keeps the two
+// records under about 150 MB.
+constexpr size_t kDefaultMaxEvents = 65536;
+constexpr size_t kLargestMaxEvents = size_t{1} << 20;
+size_t g_maxEvents = kDefaultMaxEvents;
 struct Event {
     u8 kind;  // 0: a callee entered; 1: an import reached
     u8 count; // the arguments recorded
@@ -169,7 +177,18 @@ struct Event {
 };
 struct EventLog {
     size_t n = 0, dropped = 0;
-    Event e[kMaxEvents];
+    size_t cap = 0;     // entries e holds
+    Event *e = nullptr; // store's entries
+    std::vector<Event> store;
+    // Sized before a call runs (the stubs that record never allocate: they run inside the call).
+    void Size(size_t want)
+    {
+        if (cap != want) {
+            store.assign(want, Event{});
+            e = store.data();
+            cap = want;
+        }
+    }
 };
 EventLog *g_log = nullptr; // the running side's (null: nothing is recorded)
 
@@ -184,8 +203,36 @@ struct Patch {
     const void *ours = nullptr; // a registration's implementation
     void *trampoline = nullptr;
     bool record = false; // a callee of the function being compared
+    bool effect = false; // an Effect callee: each argument recorded as its way says; what it writes counted apart
+    ArgRecord ways[kMaxArgs] = {};
     u8 patched[8] = {};  // the entry's bytes with the patch in
 };
+
+// Effect callees (of once-only registrations). What such a callee writes while it runs need not be in the caller's
+// declared memory: it is counted, not judged. So the written pages are taken at each entry of an outermost Effect
+// callee and at its return (the write watch read and reset there): the stretches outside are judged as any call is,
+// against the pages as the last Effect callee left them. The return is caught by putting an address of ours in place
+// of the callee's return address at its entry. Nothing here allocates: it runs inside the call.
+constexpr int kFxMaxDepth = 64, kFxMaxRef = 256;
+constexpr size_t kFxMaxPages = 8192;
+struct Fx {
+    bool on = false;   // the run patches an Effect callee
+    int depth = 0;     // Effect callees running now, one inside the other
+    long entered = 0;  // outermost Effect callees entered in this side
+    bool overflow = false;
+    DWORD outside = 0; // the first byte written outside the declared memory in a stretch that is the function's own
+    long samePages = 0;
+    long effectBytes = 0; // bytes the Effect callees changed outside the declared memory
+    u32 returns[kFxMaxDepth];
+    size_t pageCount = 0;
+    u32 pages[kFxMaxPages]; // every page written in this side so far
+    int refCount = 0;
+    u32 refPage[kFxMaxRef]; // pages an Effect callee wrote, with their content when it returned
+    u8 *ref = nullptr;
+};
+Fx g_fx;
+void (*g_fxStretch)(bool effect) = nullptr; // the run's: the stretch that just ended, judged or counted
+u8 *g_fxReturnStub = nullptr;
 std::vector<Patch> g_patches;
 long g_ledToOurs = 0; // entries that went on into our implementation (the pass where everything is ours)
 void *g_patchTarget[kMaxPatches]; // where each stub goes on: the trampoline (the original), or ours
@@ -320,10 +367,23 @@ __attribute__((force_align_arg_pointer)) void __cdecl CalleeEntered(u32 i, const
     if (p.ours && g_patchTarget[i] == p.ours) {
         ++g_ledToOurs;
     }
+    if (p.effect && g_fxStretch && g_fxReturnStub) {
+        if (g_fx.depth >= kFxMaxDepth) {
+            g_fx.overflow = true;
+        }
+        else {
+            if (g_fx.depth == 0) {
+                g_fxStretch(false); // what was written up to here is the function's own
+                ++g_fx.entered;
+            }
+            g_fx.returns[g_fx.depth++] = frame[9];
+            const_cast<u32 *>(frame)[9] = reinterpret_cast<u32>(g_fxReturnStub);
+        }
+    }
     if (!p.record || !l) {
         return;
     }
-    if (l->n >= kMaxEvents) {
+    if (l->n >= l->cap) {
         ++l->dropped;
         return;
     }
@@ -333,6 +393,27 @@ __attribute__((force_align_arg_pointer)) void __cdecl CalleeEntered(u32 i, const
     int n = 0;
     for (; n < p.args && n < kEventArgs - 1; ++n) {
         e.args[n] = frame[10 + n];
+        if (p.effect && p.ways[n].kind == Rec::kIgnore) {
+            e.args[n] = 0;
+        }
+        else if (p.effect && p.ways[n].kind == Rec::kBytes) {
+            // The bytes the argument points to, as a hash (the pointer itself may differ between the sides); memory
+            // that cannot be read is recorded as that.
+            const u8 *at = reinterpret_cast<const u8 *>(static_cast<std::uintptr_t>(frame[10 + n]));
+            MEMORY_BASIC_INFORMATION m{};
+            const DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                                   PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+            u32 h = 0xffffffffu;
+            if (VirtualQuery(at, &m, sizeof(m)) && m.State == MEM_COMMIT && (m.Protect & readable) &&
+                !(m.Protect & PAGE_GUARD) &&
+                static_cast<const u8 *>(m.BaseAddress) + m.RegionSize - at >= static_cast<std::ptrdiff_t>(p.ways[n].bytes)) {
+                h = 2166136261u;
+                for (u32 k = 0; k < p.ways[n].bytes; ++k) {
+                    h = (h ^ at[k]) * 16777619u;
+                }
+            }
+            e.args[n] = h;
+        }
     }
     if (p.thiscall) {
         e.args[n++] = frame[6];
@@ -342,6 +423,21 @@ __attribute__((force_align_arg_pointer)) void __cdecl CalleeEntered(u32 i, const
     ++l->n;
 }
 
+// From the stub an Effect callee returns to: the stretch that ended is the callee's; gives back where the callee was
+// to return.
+__attribute__((force_align_arg_pointer)) u32 __cdecl EffectReturned()
+{
+    if (g_fx.depth <= 0) {
+        g_fx.overflow = true; // (never: every return here was put in by an entry)
+        return 0;
+    }
+    const u32 to = g_fx.returns[--g_fx.depth];
+    if (g_fx.depth == 0 && g_fxStretch) {
+        g_fxStretch(true);
+    }
+    return to;
+}
+
 // From an import slot's stub. 1: the import has a model, g_importReturn is what it gives back and the stub returns
 // to the caller taking the arguments off the stack; 0: the call ends here.
 __attribute__((force_align_arg_pointer)) int __cdecl ImportEntered(u32 slot, const u32 *frame)
@@ -349,7 +445,7 @@ __attribute__((force_align_arg_pointer)) int __cdecl ImportEntered(u32 slot, con
     const Import &im = g_imports[slot];
     Event *e = nullptr;
     if (EventLog *l = g_log) {
-        if (l->n >= kMaxEvents) {
+        if (l->n >= l->cap) {
             ++l->dropped;
         }
         else {
@@ -827,6 +923,10 @@ struct Side {
     EventLog log;           // the callees entered and the imports reached
     int blockCount = 0;     // what the allocation model handed out in this side
     Buffer blocks[kMaxBlocks];
+    // A side in which an Effect callee ran: judged stretch by stretch while it ran (Fx).
+    bool fx = false;
+    DWORD fxOutside = 0;
+    long fxSamePages = 0, fxEffectBytes = 0, fxEntered = 0;
 };
 
 struct Diff {
@@ -853,6 +953,9 @@ struct Stats {
     // calls they made.
     std::vector<long> calleeEntered;
     long importsPassed = 0, callsOnlyDifferences = 0, ledToOurs = 0;
+    // Effect callees: how many the original entered (outermost), and the bytes they changed outside the declared
+    // memory (counted, not judged).
+    long effectEntered = 0, effectBytes = 0;
     // A coverage run: the calls of the original, by how they ended.
     long coverCalls = 0, coverReturned = 0;
     u32 tailSentinel = kSentinel;
@@ -877,6 +980,7 @@ struct Fn {
     std::vector<s32> endValues;   // the combinations, the registration's arguments each
     std::vector<char> endCompared; // each combination compared in the first pass
     unsigned long long endsTooMany = 0; // a report's combinations when there were more than this program feeds
+    unsigned long long endsPairwiseOf = 0; // every combination (all reports), when that was too many: pairwise instead
     int endReports = 0;
     bool gameRange = false; // the union of the reports' ranges, for the domain of the end values
     s32 gameMin[kMaxArgs] = {}, gameMax[kMaxArgs] = {};
@@ -1214,6 +1318,16 @@ public:
         // game's address of every registration leads to our implementation while ours runs.
         g_heap.next = g_heap.low + (ours && skewAllocation ? 32u : 0u);
         g_heap.n = 0;
+        g_fx.depth = 0;
+        g_fx.entered = 0;
+        g_fx.overflow = false;
+        g_fx.outside = 0;
+        g_fx.samePages = 0;
+        g_fx.effectBytes = 0;
+        g_fx.pageCount = 0;
+        g_fx.refCount = 0;
+        fxSelf = this;
+        g_fxStretch = g_fx.on ? &FxStretchOf : nullptr;
         side->log.n = 0;
         side->log.dropped = 0;
         g_log = &side->log;
@@ -1246,7 +1360,117 @@ public:
         side->fault = g_fault;
         side->blockCount = g_heap.n;
         std::memcpy(side->blocks, g_heap.blocks, sizeof(Buffer) * static_cast<size_t>(g_heap.n));
-        Pages(&side->pages);
+        side->fx = g_fx.on && g_fx.entered > 0;
+        if (side->fx) {
+            // The last stretch: the callee's own when the call ended inside it (a fault, an import, the time limit).
+            FxStretch(g_fx.depth > 0);
+            side->pages.assign(g_fx.pages, g_fx.pages + g_fx.pageCount);
+            std::sort(side->pages.begin(), side->pages.end());
+            side->fxOutside = g_fx.outside;
+            side->fxSamePages = g_fx.samePages;
+            side->fxEffectBytes = g_fx.effectBytes;
+            side->fxEntered = g_fx.entered;
+            if (g_fx.overflow) {
+                Fail(std::string(cur->reg->name) + ": more Effect callees inside one another, or more pages written "
+                     "around them, than the tool follows");
+            }
+        }
+        else {
+            Pages(&side->pages);
+        }
+        g_fxStretch = nullptr;
+    }
+
+    // --- Effect callees: the stretches of a side (Fx)
+    static inline Session *fxSelf = nullptr;
+    std::vector<u32> fxPages;
+    static void FxStretchOf(bool effect)
+    {
+        fxSelf->FxStretch(effect);
+    }
+    // (During the call the side's blocks are still the allocation model's own.)
+    bool InDeclaredNow(DWORD a) const
+    {
+        if (InDeclared(a)) {
+            return true;
+        }
+        for (int i = 0; i < g_heap.n; ++i) {
+            if (a >= g_heap.blocks[i].address && a - g_heap.blocks[i].address < g_heap.blocks[i].size) {
+                return true;
+            }
+        }
+        return false;
+    }
+    bool PageHasDeclaredNow(u32 p) const
+    {
+        if (PageHasDeclared(p)) {
+            return true;
+        }
+        const DWORD lo = base + p * kPage, hi = lo + kPage;
+        for (int i = 0; i < g_heap.n; ++i) {
+            if (g_heap.blocks[i].address < hi && g_heap.blocks[i].address + g_heap.blocks[i].size > lo) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // The pages written since the last stretch ended. The function's own stretch: every byte changed must be
+    // declared, and no page written is wholly undeclared (as OutsideDeclared, against the pages as the last Effect
+    // callee left them). An Effect callee's stretch: the bytes it changed outside the declared memory are counted,
+    // and the pages as it left them are what the next stretch is judged against.
+    void FxStretch(bool effect)
+    {
+        Pages(&fxPages); // (reserved before the run: no allocation here)
+        for (u32 p : fxPages) {
+            bool known = false;
+            for (size_t i = 0; i < g_fx.pageCount && !known; ++i) {
+                known = g_fx.pages[i] == p;
+            }
+            if (!known) {
+                if (g_fx.pageCount < kFxMaxPages) {
+                    g_fx.pages[g_fx.pageCount++] = p;
+                }
+                else {
+                    g_fx.overflow = true;
+                }
+            }
+            int slot = -1;
+            for (int i = 0; i < g_fx.refCount; ++i) {
+                if (g_fx.refPage[i] == p) {
+                    slot = i;
+                }
+            }
+            const u8 *now = img + p * kPage;
+            const u8 *was = slot >= 0 ? g_fx.ref + static_cast<size_t>(slot) * kPage : shadow + p * kPage;
+            if (!effect) {
+                if (std::memcmp(now, was, kPage) == 0) {
+                    ++g_fx.samePages;
+                    if (!PageHasDeclaredNow(p) && !g_fx.outside) {
+                        g_fx.outside = base + p * kPage;
+                    }
+                    continue;
+                }
+                for (DWORD k = 0; k < kPage && !g_fx.outside; ++k) {
+                    if (now[k] != was[k] && !InDeclaredNow(base + p * kPage + k)) {
+                        g_fx.outside = base + p * kPage + k;
+                    }
+                }
+                continue;
+            }
+            for (DWORD k = 0; k < kPage; ++k) {
+                g_fx.effectBytes += now[k] != was[k] && !InDeclaredNow(base + p * kPage + k);
+            }
+            if (slot < 0 && g_fx.refCount < kFxMaxRef) {
+                slot = g_fx.refCount++;
+                g_fx.refPage[slot] = p;
+            }
+            if (slot < 0) {
+                g_fx.overflow = true;
+                continue;
+            }
+            std::memcpy(g_fx.ref + static_cast<size_t>(slot) * kPage, now, kPage);
+        }
+        ResetWatch();
     }
 
     // Memory that is the call's own besides the registration's: what the input handed in, and what the allocation
@@ -1537,6 +1761,8 @@ public:
             FlushInstructionCache(GetCurrentProcess(), img, size);
         }
         static Side so, sn;
+        so.log.Size(g_maxEvents);
+        sn.log.Size(g_maxEvents);
         const int nm = cur->reg->branches.count;
         static std::vector<long> perCall;
         perCall.assign(static_cast<size_t>(nm), 0);
@@ -1679,10 +1905,15 @@ public:
         }
         long sameO = 0, sameN = 0;
         curSide = &so;
-        const DWORD outO = OutsideDeclared(so.pages, oc.data(), &sameO);
+        const DWORD outO = so.fx ? so.fxOutside : OutsideDeclared(so.pages, oc.data(), &sameO);
         curSide = &sn;
-        const DWORD outN = OutsideDeclared(sn.pages, nc.data(), &sameN);
+        const DWORD outN = sn.fx ? sn.fxOutside : OutsideDeclared(sn.pages, nc.data(), &sameN);
         curSide = nullptr;
+        if (so.fx) {
+            sameO = so.fxSamePages;
+            st.effectEntered += so.fxEntered;
+            st.effectBytes += so.fxEffectBytes;
+        }
         // The allocation model must have given the two sides the same block for the same request: anything else is
         // the model's error, and what the sides wrote through those addresses was not compared.
         for (size_t i = 0; i < so.log.n && i < sn.log.n; ++i) {
@@ -1699,7 +1930,7 @@ public:
         }
         if (so.log.dropped || sn.log.dropped) {
             Fail(std::string(cur->reg->name) + ": a call made more calls than the record holds (" +
-                 std::to_string(kMaxEvents) + "): they were not compared");
+                 std::to_string(so.log.cap) + "): they were not compared");
         }
         // The memory an input hands in must be scratch memory this function's inputs were given.
         for (int i = 0; i < in.bufferCount; ++i) {
@@ -2209,6 +2440,7 @@ struct RunConfig {
     std::string reserved;
     std::vector<CalleeArgs> calleeArgs;
     std::vector<const Replaced *> registrations; // every registration of the build (also those not compared now)
+    bool kindRules = true; // the registrations' kinds judged as the game's install judges them
 };
 
 Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string *json)
@@ -2234,7 +2466,9 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
         totalCompared += st.compared;
         totalDiffs += st.differences;
         std::snprintf(line, sizeof(line), "%-31s %-8s %9ld %9ld %9ld %9ld %6ld %7ld %6ld %6ld %3d/%-3d %8ld\n",
-                      f.reg->name, f.reg->impl.kind == Kind::kPure ? "pure" : "stateful", st.calls, st.compared,
+                      f.reg->name,
+                      f.reg->impl.kind == Kind::kPure ? "pure" : f.reg->impl.kind == Kind::kOnce ? "once" : "stateful",
+                      st.calls, st.compared,
                       st.comparedInDomain, st.comparedOutOfDomain, st.differences, st.bothFault, st.truncated,
                       st.voided, reached, nm, st.sameValuePages);
         out += line;
@@ -2278,6 +2512,12 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             details.push_back(std::string("  ") + f.reg->name + ": outside the domain, writes outside the declared " +
                               "memory: original " + std::to_string(st.rangeOutsideOutOfDomain) +
                               " call(s), ours alone with the same value " + std::to_string(st.oursOutsideSameValue));
+        }
+        if (st.effectEntered || st.effectBytes) {
+            details.push_back(std::string("  ") + f.reg->name + ": Effect callees: the original entered " +
+                              std::to_string(st.effectEntered) + "; they changed " + std::to_string(st.effectBytes) +
+                              " byte(s) outside the declared memory (counted, not judged; the two sides' bytes are "
+                              "compared as all others)");
         }
         if (st.eaxOutsideMask || st.ecxDiffs || st.edxDiffs || st.flagsDiffs) {
             std::snprintf(line, sizeof(line),
@@ -2431,11 +2671,19 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             }
         }
         // The game's end values: every combination compared at least once (in the first pass).
+        if (f.endsPairwiseOf) {
+            std::snprintf(line, sizeof(line),
+                          "  %s: the game's end values: every combination would be %llu, past the %llu this program "
+                          "feeds: pairwise instead (every two arguments' end values in every pairing, all smallest, all "
+                          "largest)",
+                          f.reg->name, f.endsPairwiseOf, g_maxEndCombos);
+            details.push_back(line);
+        }
         if (f.endsTooMany) {
             std::snprintf(line, sizeof(line),
                           "  %s: the game's end values: %llu combinations in a report that took them past the %llu this "
                           "program feeds",
-                          f.reg->name, f.endsTooMany, kMaxEndCombos);
+                          f.reg->name, f.endsTooMany, g_maxEndCombos);
             details.push_back(line);
             incomplete.push_back(std::string(f.reg->name) + " end values");
         }
@@ -2663,13 +2911,28 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
         for (size_t i = 0; i < cfg.gameReportFiles.size(); ++i) {
             j += std::string(i ? "," : "") + JsonString(cfg.gameReportFiles[i]);
         }
+        // The imports the original reached, by slot (the text's line in its order), so that the results of
+        // runs on parts of the functions can be put together into the one a single run gives.
+        j += "],\"imports_reached\":[";
+        bool firstImport = true;
+        for (size_t i = 0; i < s.importReached.size() && i < g_imports.size(); ++i) {
+            if (s.importReached[i] || s.importEnded[i]) {
+                j += std::string(firstImport ? "" : ",") + "{\"slot\":" + std::to_string(i) + ",\"name\":" +
+                     JsonString(g_imports[i].name) + ",\"reached\":" + std::to_string(s.importReached[i]) +
+                     ",\"ended\":" + std::to_string(s.importEnded[i]) + ",\"model\":" +
+                     (g_imports[i].model >= 0 && g_imports[i].bytes >= 0 ? "true" : "false") + "}";
+                firstImport = false;
+            }
+        }
         j += "],\"verdict\":" + JsonString(v.line) + ",\"functions\":[";
         for (size_t i = 0; i < s.fns.size(); ++i) {
             const Fn &f = s.fns[i];
             const Stats &st = f.st;
             j += std::string(i ? "," : "") + "{\"switch\":" + JsonString(f.reg->name);
             j += ",\"address\":" + std::to_string(f.reg->address);
-            j += ",\"kind\":" + JsonString(f.reg->impl.kind == Kind::kPure ? "pure" : "stateful");
+            j += ",\"kind\":" + JsonString(f.reg->impl.kind == Kind::kPure   ? "pure"
+                                            : f.reg->impl.kind == Kind::kOnce ? "once"
+                                                                              : "stateful");
             j += ",\"calls\":" + std::to_string(st.calls) + ",\"compared\":" + std::to_string(st.compared);
             j += ",\"compared_in_domain\":" + std::to_string(st.comparedInDomain);
             j += ",\"compared_outside_domain\":" + std::to_string(st.comparedOutOfDomain);
@@ -2695,6 +2958,8 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             j += ",\"pages_written\":" + std::to_string(st.pagesWritten) +
                  ",\"same_value_pages\":" + std::to_string(st.sameValuePages);
             j += ",\"outside_declared_outside_domain\":" + std::to_string(st.rangeOutsideOutOfDomain);
+            j += ",\"effect_entered\":" + std::to_string(st.effectEntered) +
+                 ",\"effect_outside_declared_bytes\":" + std::to_string(st.effectBytes);
             j += ",\"seconds\":" + std::to_string(st.seconds);
             j += ",\"marks\":[";
             for (size_t k = 0; k < st.marks.size(); ++k) {
@@ -2723,7 +2988,8 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             }
             j += "],\"end_values\":{\"combinations\":" + std::to_string(f.endCompared.size()) + ",\"compared\":" +
                  std::to_string(endsCompared) + ",\"reports\":" + std::to_string(f.endReports) + ",\"too_many\":" +
-                 std::to_string(f.endsTooMany) + ",\"differences\":" +
+                 std::to_string(f.endsTooMany) + ",\"pairwise_of\":" + std::to_string(f.endsPairwiseOf) +
+                 ",\"differences\":" +
                  std::to_string(f.ends.differences + f.endsAll.differences) + "}";
             j += ",\"diffs\":[";
             for (size_t k = 0; k < st.diffs.size(); ++k) {
@@ -2771,6 +3037,20 @@ void InstallPatches(Session &s, const RunConfig &cfg)
     if (!any || s.coverage) {
         return;
     }
+    // What needs no memory to judge: the kinds of the registrations and of their callees (as the game's install).
+    if (cfg.kindRules) {
+        std::vector<const Replaced *> every = cfg.registrations;
+        for (const Fn &f : s.fns) {
+            if (std::find(every.begin(), every.end(), f.reg) == every.end()) {
+                every.push_back(f.reg);
+            }
+        }
+        const std::string why = RegistrationRules(every.data(), static_cast<int>(every.size()));
+        if (!why.empty()) {
+            s.Fail("the registrations: " + why);
+        }
+    }
+    g_fx.on = false;
     const auto add = [&](DWORD address, const char *name, int args, bool thiscall, const void *ours) {
         for (size_t i = 0; i < g_patches.size(); ++i) {
             if (g_patches[i].address == address) {
@@ -2817,6 +3097,18 @@ void InstallPatches(Session &s, const RunConfig &cfg)
                     s.Fail(std::string(f.reg->name) + ": its callee " + r->name +
                            " is not one of the build's registrations (it could not be made ours)");
                 }
+            }
+            else if (c.kind == CalleeKind::kEffect) {
+                // Its arguments and how each is compared come from the registration.
+                bytesMatch(c.site->name, c.site->address, c.site->expect);
+                info.name = c.site->name;
+                info.args = c.convention.args;
+                info.patch = add(c.site->address, c.site->name, info.args, c.convention.conv == Conv::kThiscall,
+                                 nullptr);
+                Patch &p = g_patches[static_cast<size_t>(info.patch)];
+                p.effect = true;
+                std::memcpy(p.ways, c.record, sizeof(p.ways));
+                g_fx.on = true;
             }
             else {
                 bytesMatch(c.site->name, c.site->address, c.site->expect);
@@ -2872,6 +3164,30 @@ void InstallPatches(Session &s, const RunConfig &cfg)
         g_patchCode = static_cast<u8 *>(VirtualAlloc(nullptr, kMaxPatches * 32, MEM_RESERVE | MEM_COMMIT,
                                                      PAGE_EXECUTE_READWRITE));
     }
+    if (g_fx.on && !g_fxReturnStub) {
+        // Where an Effect callee returns to: a slot for the real return address, everything saved, EffectReturned
+        // (the address into the slot), everything put back, ret.
+        g_fxReturnStub = static_cast<u8 *>(VirtualAlloc(nullptr, 64, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
+        g_fx.ref = static_cast<u8 *>(VirtualAlloc(nullptr, static_cast<size_t>(kFxMaxRef) * kPage,
+                                                  MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (g_fxReturnStub && g_fx.ref) {
+            u8 *p = g_fxReturnStub;
+            for (int x : {0x6a, 0x00, 0x9c, 0x60, 0xfc, 0xe8}) { // push 0; pushfd; pushad; cld; call
+                *p++ = static_cast<u8>(x);
+            }
+            const u32 rel = reinterpret_cast<u32>(&EffectReturned) - (reinterpret_cast<u32>(p) + 4);
+            std::memcpy(p, &rel, 4);
+            p += 4;
+            for (int x : {0x89, 0x44, 0x24, 0x24, 0x61, 0x9d, 0xc3}) { // mov [esp+36], eax; popad; popfd; ret
+                *p++ = static_cast<u8>(x);
+            }
+            FlushInstructionCache(GetCurrentProcess(), g_fxReturnStub, 64);
+        }
+        else {
+            s.Fail("no memory for the Effect callees' return");
+        }
+    }
+    s.fxPages.reserve(s.watchBuf.size());
     const MH_STATUS init = MH_Initialize();
     if (!g_patchCode || g_patches.size() > static_cast<size_t>(kMaxPatches) ||
         (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED)) {
@@ -2914,6 +3230,7 @@ void RemovePatches(Session &s)
         MH_RemoveHook(target);
     }
     g_patches.clear();
+    g_fx.on = false;
     for (Fn &f : s.fns) {
         f.ownPatch = -1;
     }
@@ -2980,18 +3297,29 @@ void MapCoverage(Session &s)
 
 // The combinations of the game's end values of a registration (offline.h): each report's smallest and largest value of
 // each argument, each plus and minus one (those that are 32-bit values), every combination; the same combination from
-// two reports once.
+// two reports once. When every combination of the reports would be more than this program feeds (a report that
+// alone is more, or the reports one after another going past it), each report gets the pairwise combinations instead
+// (PairwiseEnds); pairwise ones going past it are left out and the function's end values are INCOMPLETE.
 void PrepareEnds(Fn &f, const RunConfig &cfg)
 {
     const int n = std::min(f.reg->convention.args, kMaxArgs);
     std::vector<std::vector<s32>> combos;
+    struct Report {
+        std::vector<std::vector<s32>> values;
+        std::vector<s32> lo, hi;
+        unsigned long long count = 1; // every combination (at most the limit plus one)
+        unsigned long long all = 1;   // every combination (at most 2^62)
+    };
+    std::vector<Report> reports;
     for (const auto &g : cfg.gameRanges) {
         if (g.first != f.reg->name || !g.second.argSeen || g.second.args != f.reg->convention.args || n == 0) {
             continue;
         }
         ++f.endReports;
-        std::vector<std::vector<s32>> values(static_cast<size_t>(n));
-        unsigned long long count = 1;
+        Report r;
+        std::vector<std::vector<s32>> &values = r.values;
+        values.resize(static_cast<size_t>(n));
+        unsigned long long &count = r.count;
         for (int a = 0; a < n; ++a) {
             for (long long base : {static_cast<long long>(g.second.argMin[a]), static_cast<long long>(g.second.argMax[a])}) {
                 for (long long d = -1; d <= 1; ++d) {
@@ -3004,7 +3332,10 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
             auto &v = values[static_cast<size_t>(a)];
             std::sort(v.begin(), v.end());
             v.erase(std::unique(v.begin(), v.end()), v.end());
-            count = std::min<unsigned long long>(count * v.size(), kMaxEndCombos + 1);
+            count = std::min<unsigned long long>(count * v.size(), g_maxEndCombos + 1);
+            r.all = std::min<unsigned long long>(r.all * v.size(), 1ull << 62);
+            r.lo.push_back(g.second.argMin[a]);
+            r.hi.push_back(g.second.argMax[a]);
             if (!f.gameRange) {
                 f.gameMin[a] = g.second.argMin[a];
                 f.gameMax[a] = g.second.argMax[a];
@@ -3015,14 +3346,35 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
             }
         }
         f.gameRange = true;
-        if (count > kMaxEndCombos || combos.size() + count > kMaxEndCombos) {
-            unsigned long long all = 1;
-            for (const auto &v : values) {
-                all = std::min<unsigned long long>(all * v.size(), 1ull << 62);
+        reports.push_back(std::move(r));
+    }
+    // Would every combination be fed? (The reports one after another, as they are fed below.)
+    bool pairwise = false;
+    unsigned long long fed = 0, every = 0;
+    for (const Report &r : reports) {
+        every = std::min<unsigned long long>(every + r.all, 1ull << 62);
+        if (r.count > g_maxEndCombos || fed + r.count > g_maxEndCombos) {
+            pairwise = true;
+        }
+        else {
+            fed += r.count;
+        }
+    }
+    if (pairwise) {
+        f.endsPairwiseOf = every;
+    }
+    for (const Report &r : reports) {
+        const std::vector<std::vector<s32>> &values = r.values;
+        if (pairwise) {
+            const std::vector<std::vector<s32>> rows = PairwiseEnds(values, r.lo, r.hi);
+            if (combos.size() + rows.size() > g_maxEndCombos) {
+                f.endsTooMany = std::max<unsigned long long>(f.endsTooMany, rows.size());
+                continue;
             }
-            f.endsTooMany = std::max(f.endsTooMany, all);
+            combos.insert(combos.end(), rows.begin(), rows.end());
             continue;
         }
+        const unsigned long long count = r.count;
         std::vector<size_t> at(static_cast<size_t>(n), 0);
         for (unsigned long long k = 0; k < count; ++k) {
             std::vector<s32> c(static_cast<size_t>(n));
@@ -3325,6 +3677,7 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     const auto cfgOwned = std::make_unique<RunConfig>();
     RunConfig &cfg = *cfgOwned;
     cfg.calleeArgs = o.calleeArgs;
+    cfg.kindRules = o.kindRules;
     for (const TestFunction &t : o.functions) {
         cfg.registrations.push_back(t.reg);
     }
@@ -3340,6 +3693,10 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     }
     const DWORD keep = g_timeoutMs;
     g_timeoutMs = o.timeoutMs;
+    const size_t keepEvents = g_maxEvents;
+    g_maxEvents = o.maxEvents ? o.maxEvents : kDefaultMaxEvents;
+    const unsigned long long keepEndCombos = g_maxEndCombos;
+    g_maxEndCombos = o.maxEndCombos ? o.maxEndCombos : kMaxEndCombos;
     const TrialSpec keepTrial = g_trial;
     if (o.trial && !o.functions.empty()) {
         g_trial = TrialSpec{};
@@ -3354,8 +3711,10 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     RunWatched([&] { RunFunctions(s, cfg); });
     g_trial = keepTrial;
     g_timeoutMs = keep;
+    g_maxEvents = keepEvents;
     std::string t;
     Verdict v = s.coverage ? DecideCoverage(s, &t, nullptr) : Decide(s, cfg, &t, nullptr);
+    g_maxEndCombos = keepEndCombos; // after the verdict, which prints it
     // The image (and the memory after it) must be as it was at the start.
     bool asAtStart = true;
     s.ForRegions([&](DWORD off, DWORD n) {
@@ -3384,12 +3743,15 @@ void Usage()
         "                       [--report <file.json>] [--seed <n>] [--scale <n>] [--only <switch>] [--timeout <ms>]\n"
         "                       [--repro <switch> <phase> <input> [--save <file>]] [--max-seconds <n>]\n"
         "                       [--coverage] [--inputs own|generic|generic-wide|code] [--far] [--no-all-ours] [--stop-after <n>]\n"
+        "                       [--max-events <n>] [--list-registrations]\n"
         "       offline_compare --self-test\n"
         "       offline_compare --hang-test\n"
         "--only takes one switch or several with commas. --coverage measures which of the original's code the\n"
         "inputs run instead of comparing (its last line is COVERAGE: ...). --inputs generic or code leaves the\n"
         "hand-written inputs out (generic-wide gives far arguments also to functions that write memory: they may then\n"
         "write anywhere, this program's memory included; for finding out why a run does not end). --max-seconds ends a run that does not end (default 7200; the run is INVALID).\n"
+        "--max-events is how many callee entries and import calls one call's record holds (default 65536); a call\n"
+        "that makes more makes the run INVALID.\n"
         "       offline_compare --exe <the game's exe> --trial <address>:<cdecl|stdcall|thiscall>:<n>\n"
         "                       [--trial-patch <address>:<old hex>:<new hex>] [--trial-pointer <argument>:<size>]...\n"
         "                       [--trial-cover <address>]... [--model <dll>!<function>=<value>]... (and the above)\n"
@@ -3562,7 +3924,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     std::string reproName;
     int reproPhase = -1;
     long reproSeq = -1;
-    bool coverage = false, farInputs = false, noAllOurs = false;
+    bool coverage = false, farInputs = false, noAllOurs = false, listRegistrations = false;
     long stopAfter = 0;
     int inputMode = 0;
     std::vector<ImportModel> models;
@@ -3656,9 +4018,19 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         }
         else if (a == L"--max-seconds") next();
         else if (a == L"--coverage") coverage = true;
+        else if (a == L"--list-registrations") listRegistrations = true;
         else if (a == L"--far") farInputs = true;
         else if (a == L"--no-all-ours") noAllOurs = true;
         else if (a == L"--stop-after") stopAfter = std::wcstol(next().c_str(), nullptr, 10);
+        else if (a == L"--max-events") {
+            const unsigned long n = std::wcstoul(next().c_str(), nullptr, 10);
+            if (n == 0 || n > kLargestMaxEvents) {
+                std::printf("--max-events takes 1 .. %zu\n", kLargestMaxEvents);
+                Usage();
+                return 4;
+            }
+            g_maxEvents = n;
+        }
         else if (a == L"--inputs") {
             const std::wstring m = next();
             inputMode = m == L"generic" ? 1 : m == L"code" ? 2 : m == L"generic-wide" ? 3 : m == L"own" ? 0 : -1;
@@ -3788,6 +4160,14 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
                                               Branches(0));
         cfg.registrations.push_back(trialReg.get());
         s.fns.push_back(Fn{trialReg.get(), nullptr, nullptr, Stats{}, Stats{}, {}});
+    }
+    if (listRegistrations) {
+        // The registrations in the order a run compares them (a driver that runs parts of them puts the parts'
+        // results together in this order).
+        for (int i = 0; i < game.count; ++i) {
+            std::printf("%s\n", game.list[i]->name);
+        }
+        return 0;
     }
     const std::string onlyList = "," + Narrow(only) + ",";
     for (int i = 0; i < game.count && !g_trial.on; ++i) {
@@ -4003,6 +4383,115 @@ int Main(const Game &game)
         return ok == launches ? 0 : 3;
     }
     return StartChild(base, size, false);
+}
+
+std::vector<std::vector<std::int32_t>> PairwiseEnds(const std::vector<std::vector<std::int32_t>> &values,
+                                                    const std::vector<std::int32_t> &lo,
+                                                    const std::vector<std::int32_t> &hi)
+{
+    const size_t n = values.size();
+    std::vector<std::vector<std::int32_t>> rows;
+    if (n == 0 || lo.size() != n || hi.size() != n) {
+        return rows;
+    }
+    for (const auto &v : values) {
+        if (v.empty()) {
+            return rows;
+        }
+    }
+    const auto index = [&](size_t a, std::int32_t x) {
+        const auto &v = values[a];
+        return static_cast<size_t>(std::lower_bound(v.begin(), v.end(), x) - v.begin());
+    };
+    // covered[a * n + b] (a < b): one flag per pairing of a's value i and b's value j, at i * size(b) + j.
+    std::vector<std::vector<char>> covered(n * n);
+    long long open = 0;
+    for (size_t a = 0; a < n; ++a) {
+        for (size_t b = a + 1; b < n; ++b) {
+            covered[a * n + b].assign(values[a].size() * values[b].size(), 0);
+            open += static_cast<long long>(values[a].size() * values[b].size());
+        }
+    }
+    const auto flag = [&](size_t a, size_t ia, size_t b, size_t ib) -> char & {
+        return a < b ? covered[a * n + b][ia * values[b].size() + ib] : covered[b * n + a][ib * values[a].size() + ia];
+    };
+    const auto add = [&](const std::vector<size_t> &row) {
+        std::vector<std::int32_t> out(n);
+        for (size_t a = 0; a < n; ++a) {
+            out[a] = values[a][row[a]];
+            for (size_t b = a + 1; b < n; ++b) {
+                char &c = flag(a, row[a], b, row[b]);
+                if (!c) {
+                    c = 1;
+                    --open;
+                }
+            }
+        }
+        rows.push_back(std::move(out));
+    };
+    std::vector<size_t> row(n);
+    for (const auto *ends : {&lo, &hi}) {
+        for (size_t a = 0; a < n; ++a) {
+            row[a] = std::min(index(a, (*ends)[a]), values[a].size() - 1);
+        }
+        add(row);
+    }
+    std::uint32_t seed = 1;
+    const auto draw = [&seed](size_t k) {
+        seed = seed * 1103515245u + 12345u;
+        return static_cast<size_t>((seed >> 16) % k);
+    };
+    while (open > 0) {
+        // The first pairing in no row yet (in the order of the arguments and their values).
+        size_t fa = 0, fb = 0, fi = 0, fj = 0;
+        bool found = false;
+        for (size_t a = 0; a < n && !found; ++a) {
+            for (size_t b = a + 1; b < n && !found; ++b) {
+                for (size_t i = 0; i < values[a].size() && !found; ++i) {
+                    for (size_t j = 0; j < values[b].size() && !found; ++j) {
+                        if (!flag(a, i, b, j)) {
+                            fa = a, fb = b, fi = i, fj = j;
+                            found = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (!found) {
+            break; // cannot happen while open > 0
+        }
+        std::vector<long long> set(n, -1);
+        set[fa] = static_cast<long long>(fi);
+        set[fb] = static_cast<long long>(fj);
+        for (size_t c = 0; c < n; ++c) {
+            if (set[c] >= 0) {
+                continue;
+            }
+            long best = -1;
+            std::vector<size_t> ties;
+            for (size_t ic = 0; ic < values[c].size(); ++ic) {
+                long gain = 0;
+                for (size_t d = 0; d < n; ++d) {
+                    if (d != c && set[d] >= 0 && !flag(c, ic, d, static_cast<size_t>(set[d]))) {
+                        ++gain;
+                    }
+                }
+                if (gain > best) {
+                    best = gain;
+                    ties.clear();
+                }
+                if (gain == best) {
+                    ties.push_back(ic);
+                }
+            }
+            set[c] = static_cast<long long>(ties[draw(ties.size())]);
+        }
+        for (size_t a = 0; a < n; ++a) {
+            row[a] = static_cast<size_t>(set[a]);
+        }
+        add(row);
+    }
+    return rows;
 }
 
 } // namespace core::reimpl::offline
