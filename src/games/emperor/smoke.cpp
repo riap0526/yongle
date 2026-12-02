@@ -1,6 +1,7 @@
 #include "games/emperor/smoke.h"
 
 #include "core/log.h"
+#include "core/settings/settings.h"
 #include "games/emperor/message_list.h"
 #include "games/emperor/site.h"
 
@@ -99,12 +100,43 @@ bool Lose(char *why, int size)
     return true;
 }
 
+// The building preview (the colorblind mode's shots): the building tool as the sidebar sets it, with the cursor where the
+// script's last click left it; nothing is built without a click.
+const Var<int> kBuildTool{0x88ebdc};
+const struct {
+    const char *name;
+    int tool;
+} kPreviews[] = {{"preview_small", 2}, {"preview_large", 53}, {"preview_bronzeware", 42}, {"preview_monument", 0x4d},
+               {"preview_kiln", 43},  {"preview_none", 0}}; // 2 x 2 and 5 x 5 tiles; feng shui values 2 and 5
+
+bool Preview(const char *name)
+{
+    for (const auto &p : kPreviews) {
+        if (std::strcmp(name, p.name) == 0) {
+            *kBuildTool = p.tool;
+            return true;
+        }
+    }
+    for (const char *value : {"on", "off"}) {
+        if (std::strncmp(name, "colorblind_", 11) == 0 && std::strcmp(name + 11, value) == 0) {
+            core::settings::Request(core::settings::Find("video", "colorblind_mode"), value, false); // not saved
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
-const char kActions[] = "win lose message_list";
+const char kActions[] =
+    "win lose message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
+    "colorblind_on colorblind_off";
 
 bool Action(const char *name, char *why, int size)
 {
+    if (Preview(name)) {
+        return true;
+    }
     if (std::strcmp(name, "message_list") == 0) {
         emperor::message_list::LogState(); // the list's counts, for a run that fills it (message_list_full)
         return true;

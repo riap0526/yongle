@@ -11,8 +11,11 @@
 // mode's size in shots\ next to the DLL (also while the panel is open), keep the key from the game, and save
 // nothing once the primary surface is gone. The test deletes the files it made.
 // The test window covers the monitor for about a second (black), as the game's window would.
-// Input goes to the test window as messages only, so using the computer meanwhile does not disturb the test (nor
-// the test the user). The parts that need real input -- the screenshot and report keys with present=display (the
+// Input goes to the test window as messages only, and the key state the DLL reads (GetKeyState, GetAsyncKeyState) is a
+// made-up one of the test's: both functions are hooked here before the DLL is loaded, so the DLL's hooks end in ours. The
+// real state of the thread does not do: Windows changes it when somebody types or switches windows meanwhile, and a
+// Ctrl+Insert of the test then reached the DLL as a plain Insert. So that this stays so, the test sets the thread's real
+// state to the opposite of the made-up one each time (a key held or let go on the real keyboard). The parts that need real input -- the screenshot and report keys with present=display (the
 // output thread reads the key state itself, only while the window is in front: real key presses and Alt to take the
 // foreground) and the frozen cursor (SetCursorPos moves the real cursor) -- run only with the environment variable
 // YONGLE_TEST_INTERACTIVE=1 (run_tests.ps1 -Interactive, with nobody at the computer); otherwise they are SKIPPED.
@@ -21,6 +24,8 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <ddraw.h>
+
+#include <MinHook.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -120,22 +125,60 @@ WORD Pixel(IDirectDrawSurface *s, LONG x, LONG y)
     return v;
 }
 
-void SetCtrl(bool down)
+// The made-up key state (not with YONGLE_TEST_INTERACTIVE=1: real keys then).
+bool g_fakeKeys = false;
+BYTE g_keyState[256];
+using KeyState_fn = SHORT(WINAPI *)(int);
+KeyState_fn o_GetKeyState, o_GetAsyncKeyState;
+
+SHORT FakeKey(int vk)
 {
+    return vk >= 0 && vk < 256 && (g_keyState[vk] & 0x80) ? static_cast<SHORT>(0x8000) : 0;
+}
+
+SHORT WINAPI GetKeyState_fake(int vk)
+{
+    return g_fakeKeys ? FakeKey(vk) : o_GetKeyState(vk);
+}
+
+SHORT WINAPI GetAsyncKeyState_fake(int vk)
+{
+    return g_fakeKeys ? FakeKey(vk) : o_GetAsyncKeyState(vk);
+}
+
+// Before the DLL is loaded (its own hooks on the two functions then end in ours).
+bool FakeKeys()
+{
+    g_fakeKeys = MH_Initialize() == MH_OK &&
+                 MH_CreateHookApi(L"user32", "GetKeyState", reinterpret_cast<void *>(&GetKeyState_fake),
+                                  reinterpret_cast<void **>(&o_GetKeyState)) == MH_OK &&
+                 MH_CreateHookApi(L"user32", "GetAsyncKeyState", reinterpret_cast<void *>(&GetAsyncKeyState_fake),
+                                  reinterpret_cast<void **>(&o_GetAsyncKeyState)) == MH_OK &&
+                 MH_EnableHook(MH_ALL_HOOKS) == MH_OK;
+    return g_fakeKeys;
+}
+
+void SetKey(int vk, int leftVk, bool down)
+{
+    if (g_fakeKeys) {
+        g_keyState[vk] = g_keyState[leftVk] = down ? 0x80 : 0;
+    }
+    const bool real = g_fakeKeys ? !down : down; // the opposite: the real keyboard disturbs as much as it can
     BYTE keys[256];
     GetKeyboardState(keys);
-    keys[VK_CONTROL] = down ? 0x80 : 0;
-    keys[VK_LCONTROL] = down ? 0x80 : 0;
+    keys[vk] = real ? 0x80 : 0;
+    keys[leftVk] = real ? 0x80 : 0;
     SetKeyboardState(keys);
+}
+
+void SetCtrl(bool down)
+{
+    SetKey(VK_CONTROL, VK_LCONTROL, down);
 }
 
 void SetShift(bool down)
 {
-    BYTE keys[256];
-    GetKeyboardState(keys);
-    keys[VK_SHIFT] = down ? 0x80 : 0;
-    keys[VK_LSHIFT] = down ? 0x80 : 0;
-    SetKeyboardState(keys);
+    SetKey(VK_SHIFT, VK_LSHIFT, down);
 }
 
 int LogCount(const char *text)
@@ -465,6 +508,11 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "usage: %s <ddraw.dll>\n", argv[0]);
         return 2;
     }
+    const char *interactive = std::getenv("YONGLE_TEST_INTERACTIVE");
+    g_interactive = interactive && std::strcmp(interactive, "1") == 0;
+    if (!g_interactive) {
+        Check(FakeKeys(), "the key state is the test's own (hooked before the DLL is loaded)");
+    }
     HMODULE mod = LoadLibraryA(argv[1]);
     if (!mod) {
         std::printf("LoadLibrary failed: %lu\n", GetLastError());
@@ -487,8 +535,6 @@ int main(int argc, char **argv)
     // loaded), and before that the screen size is DPI-virtualised.
     const int realW = GetSystemMetrics(SM_CXSCREEN), realH = GetSystemMetrics(SM_CYSCREEN);
     const bool expectPanel = argc > 2 && std::strncmp(argv[2], "panel", 5) == 0;
-    const char *interactive = std::getenv("YONGLE_TEST_INTERACTIVE");
-    g_interactive = interactive && std::strcmp(interactive, "1") == 0;
     g_ctrlF12 = argc > 2 && std::strcmp(argv[2], "panel-ctrlf12") == 0;
 
     IDirectDraw *dd = nullptr;

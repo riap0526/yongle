@@ -64,6 +64,7 @@
 #include "games/emperor/options_entry.h"
 #include "games/emperor/options_original.h"
 #include "games/emperor/options_window.h"
+#include "games/emperor/preview_colors.h"
 #include "games/emperor/resolution.h"
 #include "games/emperor/scroll.h"
 #include "games/emperor/sound.h"
@@ -526,6 +527,7 @@ extern "C" void emperor_register_settings(void)
     core::sound::layer1::RegisterSettings("The original game comes with these recordings but never played them.");
     emperor::intro::RegisterSettings();
     emperor::zoom::RegisterSettings();
+    emperor::preview_colors::RegisterSettings(); // [video] colorblind_mode
     emperor::city_picture::RegisterSettings();
     emperor::keys::RegisterSettings(); // 0.2.0 item 7: [keys], one setting per action
     // The settings file this version ships: an older file gets its descriptions (CMake embeds the file).
@@ -618,6 +620,7 @@ extern "C" void emperor_attach(void)
     emperor::keys::Attach();             // 0.2.0 item 7: the key bindings (F6 opens the options window)
     emperor::intro::Attach(); // 0.2.0: [ui] intro_movie (Emperor.ini is not changed)
     emperor::message_list::Attach(); // [gameplay] message_list_full: the oldest message removed when the list is full
+    emperor::preview_colors::Attach(); // [video] colorblind_mode
     // Settings this layer applies when they change in our panel (core/settings/settings.h).
     if (scroll) {
         core::settings::OnChange(core::settings::Find("gameplay", "smooth_scroll"), &ApplySmooth);

@@ -32,6 +32,12 @@ CHOICES(kEmpireMapBackground,
         {"map", "The same map, blurred and darkened.", "Blurred map"},
         {"city", "Your city as it was when you opened the map, standing still, as if the map were a window over it."});
 
+CHOICES(kColorblind,
+        {"off", "Green: you can build here. Yellow: you can build here, but the feng shui is poor. Red: you can't build "
+                "here."},
+        {"on", "Blue: you can build here. Orange with stripes: you can build here, but the feng shui is poor. Dark gray: "
+               "you can't build here."});
+
 // Yongle's own: its game's files and folders, the empire map, auto defend.
 const Text kTexts[] = {
     {"ui", "intro_movie", "Whether the game plays its intro movie when it starts. If PlayIntroMovie=no is set in "
@@ -40,6 +46,9 @@ const Text kTexts[] = {
     {"video", "menu_screens", "What is around the main menu, the choice of emperor and campaign, briefings, high "
                                 "scores, victory and defeat.",
      kMenus, N(kMenus)},
+    {"video", "colorblind_mode", "Colors that are easier to tell apart with color blindness, for the building preview "
+                                 "while you place a building.",
+     kColorblind, N(kColorblind)},
     {"video", "empire_map", "How the empire map is shown on a screen larger than the map.", kEmpireMap,
      N(kEmpireMap)},
     {"video", "empire_map_scale", "How large the map is, in percent of its own size. Auto: as large as fits.",

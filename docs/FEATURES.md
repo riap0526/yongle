@@ -56,6 +56,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
   ![The city zoomed out to 50 %, with the zoom message](../screenshots/city-zoom.webp)
 
+- **Colorblind mode.** While you place a building, the original shows green where you can build, yellow where you can build but the feng shui is poor, and red where you can't build. With color blindness, these can look the same. With Colorblind mode on (Options > Video > City), they are blue, orange with stripes, and dark gray. The tiles that large monuments mark are darker blue or light gray. Off by default. Nothing else in the game changes color.
 - **Steady game speed.** In the original, a big city at a high resolution runs slower, because the simulation waits for the drawing. Yongle catches up on the missed simulation steps (like Augustus), so the game runs at the speed you set at any resolution. Time spent in a window or the Pause menu is not caught up, so the city doesn't jump when you close it.
 - **Predictable 100 % speed.** In the original, 100 % runs as fast as your computer can draw. By default Yongle limits it to a steady speed, one step above 90 % (you can switch back to the original).
 - **The city keeps running while you scroll** (the original pauses it; you can switch this back).

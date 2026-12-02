@@ -93,6 +93,7 @@ set(CORE_SOURCES
     src/core/display/moved_rect.cpp
     src/core/display/scaled_rect.cpp
     src/core/display/city_zoom.cpp
+    src/core/display/preview_colors.cpp
     src/core/display/city_strips.cpp
     src/core/display/common_sizes.cpp
     src/core/capture/screenshot.cpp
@@ -222,7 +223,7 @@ add_dependencies(test_entry ddraw)
 # (mode set, primary + 16-bit back buffer, Lock/Blt/BltFast/colorfill, the virtual display hooks).
 add_executable(test_emu proxy/ddraw/test_emu.cpp)
 target_link_options(test_emu PRIVATE -static)
-target_link_libraries(test_emu PRIVATE dxguid)
+target_link_libraries(test_emu PRIVATE dxguid minhook)
 
 # Offline test of core/scroll (the smooth scroller on Augustus's speed easing).
 add_executable(test_scroll proxy/ddraw/test_scroll.cpp src/core/scroll/smooth_scroll.cpp)
@@ -518,6 +519,14 @@ add_executable(test_message_list proxy/ddraw/test_message_list.cpp src/core/sim/
     src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(test_message_list PRIVATE src)
 target_link_options(test_message_list PRIVATE -static)
+
+# Offline test of core/display/preview_colors: the colorblind mode's preview colors with fake drawing functions, hooked for
+# real (shared by both games).
+add_executable(test_preview_colors proxy/ddraw/test_preview_colors.cpp src/core/display/preview_colors.cpp
+    src/core/hook/hook.cpp src/core/diag/guard.cpp src/core/log.cpp)
+target_include_directories(test_preview_colors PRIVATE src)
+target_link_options(test_preview_colors PRIVATE -static)
+target_link_libraries(test_preview_colors PRIVATE minhook)
 
 # The chosen game's own offline tests (game_add_tests in its game.cmake).
 game_add_tests()

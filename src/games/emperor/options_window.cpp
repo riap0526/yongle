@@ -244,6 +244,7 @@ std::vector<co::Page> BuildPages()
         co::Category c{"City", {}};
         Add(c.rows, "video", "city_zoom");
         Add(c.rows, "video", "city_zoom_shrink");
+        Add(c.rows, "video", "colorblind_mode");
         display.categories.push_back(std::move(c));
     }
     {
