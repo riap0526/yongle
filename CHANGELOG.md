@@ -7,6 +7,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 ### Added
 
 - **New messages when the message list is full.** The game keeps at most 1,000 messages. Once the list was full, the original dropped every new message, so requests, tributes and other news never appeared. Now the oldest message is removed to make room. You can switch back in Options > General > Messages.
+- **Check for updates.** Options > General shows your version of Yongle and has a button that opens the page of the latest version in your browser. Yongle itself does not use the internet.
 
 ## 0.2.1 (2026-11-23)
 

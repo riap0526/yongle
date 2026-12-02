@@ -7,6 +7,7 @@
 #include "core/log.h"
 #include "core/options/hotkeys_page.h"
 #include "core/platform/files.h"
+#include "core/platform/shell_open.h"
 #include "core/settings/settings.h"
 #include "core/ui/hotkey.h"
 
@@ -647,7 +648,7 @@ void DrawSettings(float scale)
     ImGui::TextDisabled("%s's files: %s", core_game()->product, core_files_folder_utf8());
     ImGui::SameLine();
     if (ImGui::SmallButton("Open folder")) {
-        core_files_open_folder();
+        core::platform::ShellOpen(core_files_folder(), "open folder");
     }
     ConfirmWindow(scale);
 }

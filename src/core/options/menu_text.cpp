@@ -59,4 +59,11 @@ const char *const kKeyNoteWindow =
     "{product} also uses this key to switch between window and full screen; that no longer works with it.";
 const char *const kKeyNoteResolution = "{product} also uses this key to change the resolution; that no longer works with it.";
 
+const char *const kUpdatesTitle = "Updates";
+const char *const kUpdatesVersion = "%s %s";
+const char *const kUpdatesButton = "Check for updates";
+const char *const kUpdatesTip = "Opens the page of the latest version in your browser, so you can compare it with your "
+                                "version. {product} itself does not use the internet.";
+const char *const kUpdatesFailed = "Your browser could not be opened. The page is:\n%s";
+
 } // namespace core::options::menu_text

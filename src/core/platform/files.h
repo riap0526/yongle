@@ -44,9 +44,6 @@ void core_files_bring_over(const wchar_t *name);
 /* After the log is open: the decision, its reasons and what was copied, one line each. */
 void core_files_log(void);
 
-/* Opens the folder in Explorer, on a thread of its own (any thread; logged). */
-void core_files_open_folder(void);
-
 #ifdef __cplusplus
 }
 

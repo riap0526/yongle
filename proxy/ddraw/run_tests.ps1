@@ -15,6 +15,8 @@
 #               pause menu, the picture under it put back, an error while drawing) (no DLL)
 #   test_game_options core/options/game_options: the game's own options as rows on a fake game, a new player's
 #               speeds (no DLL; makes and removes test_game_options_tmp\)
+#   test_latest_page core/options/updates: the version line and "Check for updates" with a fake opener (no DLL; nothing
+#               is opened)
 #   test_display_dialog core/options/display_dialog: the Display options dialog on a fake game layer (scale steps,
 #               what it draws, its buttons, Cancel / OK / closed without OK) (no DLL; writes and removes engine.ini)
 #   test_ini   core/settings/ini_text: changing values in the ini, keeping everything else (no DLL)
@@ -142,6 +144,7 @@ Run 'test_hotkey' 'emulated' @()
 Run 'test_options' 'emulated' @()
 Run 'test_options_host' 'emulated' @()
 Run 'test_game_options' 'emulated' @()
+Run 'test_latest_page' 'emulated' @()
 Run 'test_display_dialog' 'emulated' @()
 Run 'test_ini' 'emulated' @()
 Run 'test_settings' 'emulated' @()

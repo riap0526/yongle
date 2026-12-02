@@ -71,6 +71,7 @@ set(CORE_SOURCES
     src/core/platform/dpi.cpp
     src/core/platform/timing.cpp
     src/core/platform/files.cpp
+    src/core/platform/shell_open.cpp
     src/core/platform/affinity.cpp
     src/core/platform/parallel.cpp
     src/core/platform/exe_identity.cpp
@@ -140,6 +141,7 @@ set(CORE_SOURCES
     src/core/options/game_options.cpp
     src/core/options/display_dialog.cpp
     src/core/options/setting_rows.cpp
+    src/core/options/updates.cpp
     src/core/options/hotkeys_page.cpp
     src/core/options/options_host.cpp
     src/core/ui/scroll_repeat.cpp
@@ -561,6 +563,15 @@ add_executable(test_game_options proxy/ddraw/test_game_options.cpp src/core/opti
     src/core/diag/guard.cpp src/core/log.cpp src/core/platform/files.cpp src/core/game.cpp)
 target_include_directories(test_game_options PRIVATE src)
 target_link_options(test_game_options PRIVATE -static)
+
+# Offline test of core/options/updates: the options window's version line and "Check for updates" with a fake opener
+# (nothing is opened). Not named after "updates": Windows asks for administrator rights for such a 32-bit exe.
+add_executable(test_latest_page proxy/ddraw/test_latest_page.cpp src/core/options/updates.cpp src/core/options/window.cpp
+    src/core/options/setting_rows.cpp src/core/options/option_text.cpp src/core/options/menu_text.cpp
+    src/core/settings/settings.cpp src/core/settings/ini_text.cpp src/core/ui/hotkey.cpp src/core/diag/guard.cpp
+    src/core/log.cpp src/core/platform/files.cpp src/core/platform/shell_open.cpp src/core/game.cpp)
+target_include_directories(test_latest_page PRIVATE src)
+target_link_options(test_latest_page PRIVATE -static)
 
 # Offline test of core/options/display_dialog: the Display options dialog's scale steps and status lines, and on
 # a fake game layer what it draws, what its buttons set and what Cancel or closing it puts back.

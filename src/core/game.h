@@ -34,6 +34,9 @@ typedef struct core_game_info {
     /* Nonzero: the game layer supports the smoke test's background mode (core/diag/background.h; it gives the
        watchdog the flags that decide whether the game's loop runs). 0: a background run is refused. */
     int background_runs;
+    /* The web page of the latest version ("https://..."; ASCII), which the options window opens in the player's
+       browser (core/options/updates). Built in, never read from a file; NULL: no such button. */
+    const char *latest_page;
 } core_game_info;
 
 /* Provided by the game layer (src/games/<game>/game.cpp); only the entry point calls it. */

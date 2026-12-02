@@ -73,6 +73,7 @@ enum class Kind {
     CheckSlider, // a checkbox before the label on the first line (toggle), the slider on the second (value)
     Key,         // label left, two key strips on the right: value the first key, toggle the alternative (KeyCode,
                  // 0 none); a click waits for a new key (Backspace leaves it empty)
+    Button,      // label left, a text button on the right (press); note's lines under them in red
     Columns,     // column titles over Key rows: label left, rightLabel / rightLabel2 over the keys, a line under
 };
 
@@ -103,6 +104,9 @@ struct Row {
     int shownIfValue = 0;                  // ... has this draft value
     bool restart = false;                  // takes effect after a restart: a red "*" after the label
     bool relayout = false;                 // the screen is laid out again: Apply asks to keep it (15 s, else reverts)
+    std::string button;                    // Button: the button's text
+    void (*press)() = nullptr;             // Button: at a click, at once (no draft; Apply and the like do not touch it)
+    std::string (*note)() = nullptr;       // Button: asked while drawn; "" none, at most kNoteLines lines ('\n')
     std::string rightLabel, rightLabel2;   // Columns: the titles over the keys (first, alternative)
 };
 
@@ -215,6 +219,7 @@ private:
     enum class Hit {
         None, Tab, CategoryButton, RowLabel, RowCheck, ArrowLess, ArrowMore, ChoiceValue, Track, ScrollUp, ScrollDown,
         ScrollTrack, Hotkeys, Defaults, CancelButton, Ok, ApplyButton, KeyStrip, KeyStrip2, Keep, Revert,
+        RowButton,
     };
     struct Button {
         Hit hit;

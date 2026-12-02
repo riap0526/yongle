@@ -9,6 +9,7 @@
 #include "core/options/options_host.h"
 #include "core/options/pause_menu.h"
 #include "core/options/setting_rows.h"
+#include "core/options/updates.h"
 #include "core/options/window.h"
 #include "core/ui/hotkey.h"
 #include "games/emperor/options_original.h"
@@ -185,6 +186,7 @@ std::vector<co::Page> BuildPages()
         Add(c.rows, "ui", "intro_movie");
         Add(c.rows, "ui", "info_window");
         Add(c.rows, "ui", "minimap_picture_scale");
+        core::options::updates::Rows(c.rows);
         general.categories.push_back(std::move(c));
     }
     {

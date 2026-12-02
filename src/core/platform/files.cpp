@@ -527,37 +527,3 @@ extern "C" void core_files_bring_over(const wchar_t *name)
                  files::Utf8(target).c_str(), read ? "write" : "read", error);
     }
 }
-
-namespace {
-
-DWORD WINAPI OpenFolderThread(void *)
-{
-    using Exec = HINSTANCE(WINAPI *)(HWND, const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t *, int);
-    using Init = HRESULT(WINAPI *)(void *, DWORD);
-    HMODULE ole = LoadLibraryW(L"ole32.dll"); // ShellExecute wants COM on its thread
-    auto init = ole ? reinterpret_cast<Init>(reinterpret_cast<void *>(GetProcAddress(ole, "CoInitializeEx"))) : nullptr;
-    if (init) {
-        init(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    }
-    HMODULE shell = LoadLibraryW(L"shell32.dll");
-    auto exec = shell ? reinterpret_cast<Exec>(reinterpret_cast<void *>(GetProcAddress(shell, "ShellExecuteW")))
-                      : nullptr;
-    const intptr_t r = exec ? reinterpret_cast<intptr_t>(exec(nullptr, L"open", core_files_folder(), nullptr, nullptr,
-                                                               SW_SHOWNORMAL))
-                            : 0;
-    core_log("files: open folder %s -> %ld", core_files_folder_utf8(), static_cast<long>(r));
-    return 0;
-}
-
-} // namespace
-
-extern "C" void core_files_open_folder(void)
-{
-    HANDLE t = CreateThread(nullptr, 0, &OpenFolderThread, nullptr, 0, nullptr);
-    if (t) {
-        CloseHandle(t);
-    }
-    else {
-        core_log("files: open folder: CreateThread error %lu", GetLastError());
-    }
-}

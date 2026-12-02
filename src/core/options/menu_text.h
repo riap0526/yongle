@@ -37,4 +37,10 @@ const char *KeySection(int section);
 // filled in by core/options/hotkeys_page).
 extern const char *const kKeyNoteWindow, *const kKeyNoteResolution;
 
+// The options window's version line and "Check for updates" (core/options/updates): the section's title, the line (printf
+// format: the product, its version), the button, its tooltip ({product}) and the red lines under it when Windows could
+// not open the page (printf format: the address; a new line at '\n').
+extern const char *const kUpdatesTitle, *const kUpdatesVersion, *const kUpdatesButton, *const kUpdatesTip,
+    *const kUpdatesFailed;
+
 } // namespace core::options::menu_text

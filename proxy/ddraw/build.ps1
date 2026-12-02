@@ -3,14 +3,24 @@
 # Output: build\<game>\ddraw.dll, ddraw.syms, the game's settings file and the offline tests. Copy ddraw.dll into the
 # game's folder yourself; keep an unmodified copy of the game.
 #   -Game     the game (a folder in src\games\ with a game.cmake); default emperor
+#   -Matched  zeus only: build the matched functions (src\games\zeus\reimpl\matched\) into ddraw.dll, for a test build;
+#             without it they are left out (a release never has them). Every build says which, so a build directory
+#             that was configured the other way is set back.
 param(
     [string]$Game = 'emperor',
     [string]$Toolchain = 'C:\tools\llvm-mingw-20261006-ucrt-x86_64',
-    [string]$CMake = 'C:\tools\cmake-4.4.4-windows-x86_64\bin\cmake.exe'
+    [string]$CMake = 'C:\tools\cmake-4.4.4-windows-x86_64\bin\cmake.exe',
+    [switch]$Matched
 )
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 if (-not (Test-Path (Join-Path $root "src\games\$Game\game.cmake"))) { throw "No game '$Game' (src\games\$Game\game.cmake)" }
+$gameOptions = @()
+if ($Game -eq 'zeus') {
+    $gameOptions = @("-DZEUS_MATCHED=$(if ($Matched) { 'ON' } else { 'OFF' })")
+    "matched functions in ddraw.dll: $(if ($Matched) { 'yes (a test build)' } else { 'no' })"
+}
+elseif ($Matched) { throw "-Matched is for zeus only" }
 $out = Join-Path $root "build\$Game"
 $env:PATH = (Join-Path $Toolchain 'bin') + ';' + $env:PATH
 
@@ -36,7 +46,7 @@ if (-not (Test-Path (Join-Path $root 'build\sdl3-i686-install\lib\cmake\SDL3')))
 & $CMake -S $root -B $out -G 'MinGW Makefiles' `
     "-DCMAKE_TOOLCHAIN_FILE=$(Join-Path $root 'tools\cmake\llvm-mingw-i686.cmake')" `
     "-DLLVM_MINGW_ROOT=$($Toolchain -replace '\\','/')" `
-    "-DENGINE_GAME=$Game" @sdl
+    "-DENGINE_GAME=$Game" @sdl @gameOptions
 if ($LASTEXITCODE -ne 0) { throw "configure failed ($LASTEXITCODE)" }
 & $CMake --build $out -j 8
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }

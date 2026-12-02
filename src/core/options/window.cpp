@@ -21,6 +21,8 @@ constexpr int kLabelSlack = 16; // a name is hit this much past its end (its "*"
 constexpr int kTipRedLine = 16, kTipRedW = 340; // the restart line's height (the red font is the normal size);
                                                   // its width: one line in the widest font (Zeus's, 334 px)
 constexpr int kKeyW = 144, kKeyGap = 8; // a key's strip (9 tiles); the first key, then the alternative at the right
+constexpr int kRowButtonW = 192; // a Button row's button (12 tiles), its right end as the arrows'
+constexpr int kNoteLines = 2, kNoteLine = 18; // the room under a Button row for its note
 constexpr int kNoteH = 22;   // the line under Key rows: the last wait's result
 constexpr unsigned kConfirmMs = 15000;
 constexpr int kConfirmX = 120, kConfirmY = 168, kConfirmW = 400, kConfirmH = 144, kConfirmButtonW = 112;
@@ -262,6 +264,7 @@ int Window::Height(const Row &r)
     case Kind::CheckSlider: return 54;
     case Kind::Key: return 32;
     case Kind::Columns: return 30;
+    case Kind::Button: return 32 + kNoteLines * kNoteLine;
     }
     return 28;
 }
@@ -501,6 +504,14 @@ Window::Target Window::HitTest(int x, int y)
                 return {Hit::RowCheck, pl.row};
             }
             break;
+        case Kind::Button:
+            if (In(x, y, right - kRowButtonW, pl.y - 2, kRowButtonW, 25)) {
+                return {Hit::RowButton, pl.row};
+            }
+            if (In(x, y, left, pl.y - 6, tw, 32)) {
+                return {Hit::RowLabel, pl.row};
+            }
+            break;
         case Kind::Choice:
             if (In(x, y, right - kChoiceW, pl.y - 2, kArrow, kArrow)) {
                 return {Hit::ArrowLess, pl.row};
@@ -638,6 +649,11 @@ Action Window::Activate(const Target &t, int)
         endedVk_ = 0;
         note_ = texts_.clearHint;
         noteError_ = false;
+        break;
+    case Hit::RowButton:
+        if (Current().rows[t.index].press) {
+            Current().rows[t.index].press();
+        }
         break;
     case Hit::Keep: Answer(true); break;
     case Hit::Revert: Answer(false); break;
@@ -827,6 +843,7 @@ std::string Window::TipText()
     const Row &r = Current().rows[tip_.index];
     switch (tip_.hit) {
     case Hit::RowLabel:
+    case Hit::RowButton:
     case Hit::RowCheck: return r.help;
     case Hit::KeyStrip:
     case Hit::KeyStrip2: return capture_ >= 0 ? "" : texts_.keyTip;
@@ -952,6 +969,19 @@ void Window::Rows(Painter &p)
             p.Check(left, y, d.value != 0);
             p.Text(label, left + 24, y + 1, Font::Label);
             break;
+        case Kind::Button: {
+            p.Text(label, left, y + 3, Font::Label);
+            TextButton(p, r.button.c_str(), right - kRowButtonW, y - 2, kRowButtonW, 0, Font::Normal,
+                       hover_ == Target{Hit::RowButton, pl.row});
+            const std::string note = r.note ? r.note() : "";
+            size_t from = 0;
+            for (int k = 0; k < kNoteLines && from < note.size(); ++k) {
+                const size_t end = std::min(note.find('\n', from), note.size());
+                p.Text(note.substr(from, end - from).c_str(), left, y + 32 + k * kNoteLine, Font::Disabled);
+                from = end + 1;
+            }
+            break;
+        }
         case Kind::Choice: {
             p.Text(label, left, y + 3, Font::Label);
             int x = right - kChoiceW, sw = (kChoiceW - 2 * kArrow - 4) / kTile * kTile;
