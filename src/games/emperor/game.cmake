@@ -26,6 +26,7 @@ set(GAME_SOURCES
     src/games/emperor/ui_fixes.cpp
     src/games/emperor/scroll_arrows.cpp
     src/games/emperor/message_box.cpp
+    src/games/emperor/side_extras.cpp
     src/games/emperor/china_map.cpp
     src/games/emperor/display_options.cpp
     src/games/emperor/options_window.cpp
@@ -55,6 +56,7 @@ macro(game_add_tests)
         src/games/emperor/ui_fixes.cpp src/games/emperor/china_map.cpp src/games/emperor/display_options.cpp
         src/games/emperor/scroll_arrows.cpp src/core/ui/scroll_repeat.cpp
         src/games/emperor/message_box.cpp src/core/ui/message_rows.cpp
+        src/games/emperor/side_extras.cpp src/core/ui/side_extras.cpp
         src/games/emperor/options_window.cpp src/games/emperor/options_text.cpp
         src/games/emperor/options_original.cpp src/games/emperor/options_entry.cpp src/core/ui/dropdown_hit.cpp
         src/core/options/window.cpp

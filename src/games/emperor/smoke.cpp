@@ -1,6 +1,7 @@
 #include "games/emperor/smoke.h"
 
 #include "core/log.h"
+#include "core/ui/side_extras.h"
 #include "core/settings/settings.h"
 #include "games/emperor/message_list.h"
 #include "games/emperor/site.h"
@@ -129,12 +130,20 @@ bool Preview(const char *name)
 } // namespace
 
 const char kActions[] =
-    "win lose message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
+    "win lose side_pause message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
     "colorblind_on colorblind_off";
 
 bool Action(const char *name, char *why, int size)
 {
     if (Preview(name)) {
+        return true;
+    }
+    // The game paused, or let go on, on a screen where the script has no button for it: what side_extras shows there.
+    if (std::strcmp(name, "side_pause") == 0) {
+        if (!core::ui::side_extras::PauseForRun()) {
+            std::snprintf(why, size, "side_pause: side_extras is not attached, or no city in progress");
+            return false;
+        }
         return true;
     }
     if (std::strcmp(name, "message_list") == 0) {

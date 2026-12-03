@@ -12,7 +12,7 @@ namespace core::diag::perf {
 
 enum class Thread { Game, Output };
 
-constexpr int kMaxPhases = 16;
+constexpr int kMaxPhases = 20;
 constexpr int kHistory = 240;
 
 // Registers a phase (start-up, before the threads time anything); total: the phase that holds the others of its

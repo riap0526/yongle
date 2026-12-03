@@ -148,6 +148,7 @@ set(CORE_SOURCES
     src/core/ui/scroll_repeat.cpp
     src/core/ui/dropdown_hit.cpp
     src/core/ui/message_rows.cpp
+    src/core/ui/side_extras.cpp
     src/core/ui/settings_view.cpp
     src/core/ui/perf_view.cpp
     src/core/settings/settings.cpp
@@ -512,6 +513,13 @@ target_link_options(test_dropdown_hit PRIVATE -static)
 add_executable(test_message_rows proxy/ddraw/test_message_rows.cpp src/core/ui/message_rows.cpp)
 target_include_directories(test_message_rows PRIVATE src)
 target_link_options(test_message_rows PRIVATE -static)
+
+# Offline test of core/ui/side_extras: the speed and the pause button below the side panel on a fake game: what fits at
+# every height, what is drawn is what is clicked, drawn again only on a change, automatic runs, a fault (no game, no DLL).
+add_executable(test_side_extras proxy/ddraw/test_side_extras.cpp src/core/ui/side_extras.cpp
+    src/core/options/menu_text.cpp src/core/diag/guard.cpp src/core/diag/perf.cpp src/core/log.cpp)
+target_include_directories(test_side_extras PRIVATE src)
+target_link_options(test_side_extras PRIVATE -static)
 
 # Offline test of core/sim/message_list: a full message list with the oldest message removed, on both games' layouts
 # with fake game functions (shared by both games).

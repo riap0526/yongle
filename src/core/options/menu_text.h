@@ -25,6 +25,9 @@ extern const char *const kCategoryMessages; // the options window's General > Me
 extern const char *const kCategoryDifficulty, *const kMenuDifficulty, *const kMenuAutoDefendOn,
     *const kMenuAutoDefendOff, *const kAutoDefendLocked;
 
+// The button below the side panel (core/ui/side_extras): while the game runs, while it is paused.
+extern const char *const kSidePause, *const kSideResume;
+
 // The Hotkeys window and "keep this setting?" (core/options Window::Texts; %s / %d as there).
 extern const char *const kHotkeysTitle, *const kColumnAction, *const kColumnKey, *const kColumnAlternative,
     *const kPressKey, *const kKeyNotChanged, *const kKeyNotUsable, *const kKeyInUse, *const kKeyReserved,

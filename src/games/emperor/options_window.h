@@ -25,6 +25,11 @@ constexpr int kPageGeneral = 0, kPageVideo = 1, kPageAudio = 2;
 // returns to (nothing is drawn on the WM_PAINT frames of a display change).
 void OnPresent(unsigned long caller);
 
+// The window's painter for drawing at screen places: the game's clip reset to the screen, the origin at 0, 0. Only
+// when attached (HasPainter). Game thread.
+bool HasPainter();
+core::options::Painter *OnScreen();
+
 // For the offline test (src/games/emperor/test_restore.cpp): the Hotkeys window's page as it would be built now.
 std::vector<core::options::Page> KeyPagesForTest();
 

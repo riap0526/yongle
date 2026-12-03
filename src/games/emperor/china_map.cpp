@@ -157,13 +157,13 @@ void __cdecl CampaignClick_detour()
 void __cdecl CampaignDraw_detour()
 {
     map_screen::CampaignDraw([] { Original(o_CampaignDraw, kCampaignDraw)(); });
-    emperor::resolution::DrawSidebarFiller();
+    emperor::resolution::DrawSidebarFiller(false); // no city is being played there
 }
 
 void __cdecl FrameDraw_detour()
 {
     Original(o_FrameDraw, kFrameDraw)();
-    emperor::resolution::DrawSidebarFiller();
+    emperor::resolution::DrawSidebarFiller(true);
 }
 
 core::sim::Speed0Gate g_animGate; // shared with Zeus's world map (core/sim/ui_anim.h)

@@ -27,4 +27,8 @@ void AttachForTest();
 // The game's text (EmperorText.eng group, index; lang_get_string 0x5278b0), "" when there is none.
 std::string GameText(int group, int index);
 
+// Game thread: the game speed in percent, and changing it as the game's own Speed options do (no check of the value).
+int GameSpeed();
+void SetGameSpeed(int percent);
+
 } // namespace emperor::options_original

@@ -77,6 +77,10 @@ CHOICES(kMessageListFull,
         {"remove_oldest", "The oldest message is removed to make room, so new messages keep appearing."},
         {"original", "New messages are dropped, as in the original game: requests and other news never appear."});
 
+CHOICES(kSideExtras,
+        {"on", "The game speed with arrows to change it, and a pause button."},
+        {"off", "No controls: the space is filled like the rest of the side panel."});
+
 CHOICES(kMessageModes,
         {"full", "The whole message, written out in full."},
         {"condensed", "A shorter message, in fewer and plainer words."},
@@ -89,6 +93,8 @@ const Text kShared[] = {
     {"ui", "minimap_picture_scale", "How large the minimap screenshot saved with its key is (see Hotkeys), in times "
                                     "the minimap in the game. It does not change the minimap beside the city.",
      kMinimapScale, N(kMinimapScale), false, "Minimap screenshot: size"},
+    {"ui", "side_extras", "Controls below the side panel, when the game is drawn taller than about 820 pixels.", kSideExtras,
+     N(kSideExtras)},
     {"gameplay", "keep_speed", "At a high resolution or in a large city, the original game runs slower than the speed "
                                "you set: the months take longer. On: the game keeps the speed you set. Off: as in the "
                                "original. On a fast computer with a small city, you may see no difference.",

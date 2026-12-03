@@ -45,6 +45,7 @@
 #include "core/output/sdl_output.h"
 #include "core/platform/timing.h"
 #include "core/settings/settings.h"
+#include "core/ui/side_extras.h"
 #include "core/sim/pace.h"
 #include "core/sim/panel_pause.h"
 #include "core/ui/panel.h"
@@ -76,6 +77,7 @@
 #include "games/emperor/smoke.h"
 #include "games/emperor/scroll_arrows.h"
 #include "games/emperor/message_box.h"
+#include "games/emperor/side_extras.h"
 #include "games/emperor/ui_fixes.h"
 #include "ini_template.h" // generated from src/games/emperor/emperor_engine.ini (CMakeLists.txt)
 
@@ -250,6 +252,7 @@ int DrawOnlyFrame()
 {
     emperor::resolution::OnLoop();
     emperor::fullscreen::OnLoop();
+    core::ui::side_extras::EveryLoop();
     core::diag::GameFrameBegin();
     const int r = Original(o_LoopStep, kLoopStep)();
     core::diag::GameFrameEnd();
@@ -279,6 +282,7 @@ int __cdecl LoopStep_detour()
     emperor::fullscreen::OnLoop();
     emperor::ui_fixes::OnLoop();
     emperor::display_options::OnLoop();
+    core::ui::side_extras::EveryLoop(); // what it shows is out of date on another screen: drawn again
     emperor::sound::OnLoop(); // sounds paused while away go on; ambient sounds per second; counts
     core::diag::GameFrameBegin(); // frame check (core/diag/report.h): presents within one pass
     core::diag::env::NoteCore(core::diag::env::Thread::Game);
@@ -529,6 +533,7 @@ extern "C" void emperor_register_settings(void)
     emperor::zoom::RegisterSettings();
     emperor::preview_colors::RegisterSettings(); // [video] colorblind_mode
     emperor::city_picture::RegisterSettings();
+    core::ui::side_extras::RegisterSettings(); // [ui] side_extras
     emperor::keys::RegisterSettings(); // 0.2.0 item 7: [keys], one setting per action
     // The settings file this version ships: an older file gets its descriptions (CMake embeds the file).
     core::settings::SetTemplate(emperor::kIniTemplate);
@@ -615,6 +620,7 @@ extern "C" void emperor_attach(void)
     emperor::options_original::Attach(); // the game's own options; a new player's starting speeds
     static const core::sound::master_volume::VolumeGame kVolume(&emperor::options_original::ReapplyVolumes);
     core::sound::master_volume::Attach(kVolume); // [audio] master_volume: the game sets its stream volumes again
+    emperor::side_extras::Attach(resolution); // [ui] side_extras: below the side panel, drawn with the window's painter
     emperor::game_menu::Attach();        // Esc and the pause menu (after the window; before the File menu)
     emperor::options_entry::Attach();    // after the window and options_original: the menus open the window
     emperor::keys::Attach();             // 0.2.0 item 7: the key bindings (F6 opens the options window)

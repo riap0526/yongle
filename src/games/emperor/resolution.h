@@ -7,6 +7,8 @@
 #include "core/config.h"
 #include "games/emperor/site.h"
 
+#include <vector>
+
 namespace emperor::resolution {
 
 // Checks the sites and installs the hooks and code patches (emulated DirectDraw only: the real one cannot set
@@ -31,8 +33,17 @@ bool FrontEnd();
 double CityScale();
 
 // The leather below (and right of) the sidebar, as after the city screen's sidebar, for another screen's
-// sidebar that the game draws only down to 768: the China map's. Game thread, after that sidebar was drawn.
-void DrawSidebarFiller();
+// sidebar that the game draws only down to 768: the China map's (city: opened from a city being played) and the
+// campaign map's. Game thread, after that sidebar was drawn.
+void DrawSidebarFiller(bool city);
+
+// Called each time one of these sidebars has been drawn (nullptr: nothing). below: the space below 768 is there and the
+// leather is on it; controls: the sidebar of a city being played. Game thread.
+void SetAfterSidebar(void (*after)(bool below, bool controls));
+
+// An entry of the player's own China_Interface pack, w x h, as RGB565 in memory. False (logged): not read, or of
+// another size.
+bool ReadInterfaceEntry(int entry, int w, int h, std::vector<unsigned short> *px);
 
 // Where the building information window opens ([ui] info_window): the game's own rule (moved with the centre
 // of the city area), centred in the city area, or beside the cursor. Takes effect from the next window opened.

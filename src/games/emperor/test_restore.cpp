@@ -40,6 +40,8 @@
 #include "games/emperor/options_window.h"
 #include "games/emperor/resolution.h"
 #include "games/emperor/scroll.h"
+#include "games/emperor/side_extras.h"
+#include "core/ui/side_extras.h"
 #include "games/emperor/site.h"
 #include "games/emperor/smoke.h"
 #include "games/emperor/ui_fixes.h"
@@ -2892,6 +2894,174 @@ void SidePanelMessages()
     Check(g_msg.listInput == 1 && g_msg.open == 0, "afterwards: the game's own input");
 }
 
+// [ui] side_extras with Emperor's addresses (core/ui/side_extras has its own test): the block drawn through the game's
+// functions with the game's clip and line height put back, the speed and the pause flag changed as the game's own
+// Speed options and its P key change them (the flag's one byte, then city_warnings_layout), nothing in the editors or on other screens.
+struct SideFakes {
+    int resets = 0, texts = 0, images = 0, clips = 0, content = 0, bottom = 0;
+} g_side;
+int __cdecl FakeSideText(const char *, int, int, int, int, int)
+{
+    ++g_side.texts;
+    At<int>(0x10c72c8) = 12; // text_draw leaves the font's line height
+    return 0;
+}
+int __cdecl FakeSideWidth(const char *text, int)
+{
+    return static_cast<int>(std::strlen(text)) * 6;
+}
+void __cdecl FakeSideClip()
+{
+    ++g_side.clips;
+    for (DWORD a = 0x10c7318; a < 0x10c7318 + 16; a += 4) {
+        At<int>(a) = 7777;
+    }
+}
+void __cdecl FakeSideReset()
+{
+    ++g_side.resets;
+}
+void __cdecl FakeSideContent()
+{
+    ++g_side.content;
+}
+int g_bottomAnswer = 0;
+int __cdecl FakeSideBottom()
+{
+    ++g_side.bottom;
+    return g_bottomAnswer;
+}
+
+void SideExtras()
+{
+    using Void_fn = void(__cdecl *)();
+    using Int_fn = int(__cdecl *)();
+    Thunk(0x528430, reinterpret_cast<const void *>(&FakeSideText));
+    Thunk(0x527a80, reinterpret_cast<const void *>(&FakeSideWidth));
+    Thunk(0x5bf860, reinterpret_cast<const void *>(&FakeSideClip));
+    Thunk(0x548000, reinterpret_cast<const void *>(&FakeSideReset));
+    Thunk(0x53b460, reinterpret_cast<const void *>(&FakeSideContent));
+    Thunk(0x53b630, reinterpret_cast<const void *>(&FakeSideBottom));
+    int n = 0;
+    const emperor::Detour *d = emperor::side_extras::Detours(&n);
+    Check(n == 2, "two hooks");
+    const Void_fn content = reinterpret_cast<Void_fn>(d[0].detour);
+    const Int_fn bottom = reinterpret_cast<Int_fn>(d[1].detour);
+    emperor::side_extras::AttachForTest();
+    At<int>(0x10de0dc) = 80;
+    At<int>(0x10de120) = 80;
+    At<int>(0x10c72c8) = 33;
+    for (int i = 0; i < 4; ++i) {
+        At<int>(0x10c7318 + 4 * i) = 100 + i;
+    }
+    Res<Void_fn>("sidebar_draw_panels")(); // the leather, then the block
+    Check(g_side.texts == 2 && g_side.clips >= 1 && g_draws.calls > 0, "drawn after the leather (the percent, Pause)");
+    Check(At<int>(0x10c72c8) == 33 && At<int>(0x10c7318) == 100 && At<int>(0x10c7324) == 103,
+          "the game's clip and line height put back");
+    g_side.texts = 0;
+    content();
+    Check(g_side.content == 1 && g_side.texts == 0, "every frame: the game's content, nothing changed, nothing drawn");
+    // Panel (1678 + 9, 773) 217 wide; no words from the game here: the arrows' row alone at 783, from 1687 + 17, the
+    // right arrow 24 + 48 further, the button's right end 18 before the panel's.
+    const auto click = [&](int x, int y) {
+        At<int>(0x10de0a0) = x;
+        At<int>(0x10de09c) = y;
+        At<char>(0x10de06f) = 1;
+        At<char>(0x10de06c) = 1;
+        content(); // the game draws a frame, then asks for its input
+        const int first = bottom();
+        At<char>(0x10de06f) = 0;
+        At<char>(0x10de06c) = 0;
+        At<char>(0x10de070) = 1;
+        content();
+        const int r = bottom();
+        At<char>(0x10de070) = 0;
+        content();
+        return first == 0 ? r : -1;
+    };
+    Check(click(1704 + 5, 790) == 1 && At<int>(0x10de0dc) == 70 && At<int>(0x10de120) == 70,
+          "slower: the speed and the remembered speed (game_speed_step)");
+    At<int>(0x10bc348) = 5;
+    At<int>(0x10bc358) = 1;
+    Check(click(1704 + 72 + 5, 790) == 1 && At<int>(0x10de0dc) == 80 && At<int>(0x10de120) == 70,
+          "faster while the game does not keep the speed: the remembered one stays");
+    At<int>(0x10bc348) = 0;
+    At<BYTE>(0x10de0d1) = 0x5a; // the byte after the flag
+    Check(click(1687 + 217 - 18 - 20, 790) == 1 && At<BYTE>(0x10de0d0) == 1 && At<BYTE>(0x10de0d1) == 0x5a &&
+              g_side.resets == 1,
+          "pause: the flag's byte, then city_warnings_layout");
+    Check(click(1687 + 217 - 18 - 20, 790) == 1 && At<BYTE>(0x10de0d0) == 0 && g_side.resets == 2, "resume: the same");
+    g_bottomAnswer = 0x101;
+    Check(click(1704 + 5, 790) == -1 && At<int>(0x10de0dc) == 80, "a button of the game's acted: the game's answer, not ours");
+    g_bottomAnswer = 0;
+    Check(click(1700, 400) == 0, "elsewhere on the side panel: the game's");
+    At<int>(0x88ec38) = 1;
+    Check(click(1704 + 5, 790) == 0 && At<int>(0x10de0dc) == 80, "an editor: nothing of ours");
+    At<int>(0x88ec38) = 0;
+    // Every other screen of the city with the side panel: shown, not clicked.
+    for (const int screen : {3, 5, 7, 8, 9, 0x11, 0x2d, 0x48, 0x49}) {
+        At<char>(aGameScreen) = static_cast<char>(screen);
+        g_side.texts = 0;
+        Res<Void_fn>("sidebar_draw_panels")();
+        char what[80];
+        std::snprintf(what, sizeof(what), "screen 0x%02x: shown, not clicked", screen);
+        Check(g_side.texts == 2 && click(1704 + 5, 790) == 0 && At<int>(0x10de0dc) == 80, what);
+    }
+    At<BYTE>(0x10de0d0) = 1; // the P key in front of a company
+    At<BYTE>(0x10de036) = 0;
+    core::ui::side_extras::EveryLoop();
+    Check(At<BYTE>(0x10de036) == 1, "... paused there: the background asked for (screen_redraw)");
+    At<BYTE>(0x10de0d0) = 0;
+    At<char>(aGameScreen) = 0x14;
+    g_side.texts = 0;
+    emperor::resolution::DrawSidebarFiller(true);
+    Check(g_side.texts == 2 && click(1704 + 5, 790) == 0, "the map of China: shown, not clicked");
+    At<char>(aGameScreen) = 0x34;
+    g_side.texts = 0;
+    g_draws.calls = 0;
+    emperor::resolution::DrawSidebarFiller(false);
+    Check(g_side.texts == 0 && g_draws.calls > 8 && click(1704 + 5, 790) == 0, "the campaign map: the panel without the block");
+    At<char>(aGameScreen) = 1;
+    At<int>(0x13f8e20) = 1; // the city without its side panel
+    Check(click(1704 + 5, 790) == 0 && At<int>(0x10de0dc) == 80, "the side panel hidden: nothing of ours");
+    At<int>(0x13f8e20) = 0;
+}
+
+// The panel's frame: its rows, and (with the player's own pack) its pixels on the screen.
+void SidePanelFrame()
+{
+    namespace sx = emperor::side_extras;
+    Check(sx::FrameRow(0, 303) == 70 && sx::FrameRow(7, 303) == 77 && sx::FrameRow(8, 303) == 80 &&
+              sx::FrameRow(293, 303) == 365 && sx::FrameRow(294, 303) == 380 && sx::FrameRow(302, 303) == 388 &&
+              sx::FrameRow(8 + 297, 1383) == 377 && sx::FrameRow(8 + 298, 1383) == 377 &&
+              sx::FrameRow(8 + 596, 1383) == 80 && sx::FrameRow(44, 45) == 388 && sx::FrameRow(35, 45) == 107,
+          "the top edge, the inside there and back, the bottom edge, at any height");
+    const char *pack = std::getenv("TEST_RESTORE_PACK");
+    if (!pack || !*pack) {
+        std::printf("  (skipped: TEST_RESTORE_PACK does not name China_Interface.sg3)\n");
+        return;
+    }
+    wchar_t path[MAX_PATH];
+    MultiByteToWideChar(CP_ACP, 0, pack, -1, path, MAX_PATH);
+    core::assets::Sg3Pack sg;
+    std::vector<WORD> map;
+    Check(sg.Open(path) && sg.Decode565(1656, 0, &map), "entry 1656 read from the pack");
+    emperor::resolution::SetInterfacePackForTest(path);
+    Thunk(0x5bf860, reinterpret_cast<const void *>(&FakeSideClip));
+    sx::AttachForTest();
+    FillScreen(0x0000);
+    emperor::resolution::DrawSidebarFiller(false);
+    bool same = true;
+    for (int y = 773; y < 1076; ++y) {
+        for (int x = 0; x < 217; ++x) {
+            same = same && Px(1678 + 9 + x, y) == map[static_cast<size_t>(sx::FrameRow(y - 773, 303)) * 226 + 9 + x];
+        }
+    }
+    Check(same, "the carved panel on the leather, (9, 773) 217 x 303, every pixel the picture's");
+    Check(Px(1678 + 1, 900) != 0 && Px(1678 + 1, 1078) != 0 && Px(1678 + 100, 770) != 0 && Px(1678 + 100, 1078) != 0,
+          "the leather left of it, above and below");
+}
+
 struct Scenario {
     const char *name;
     void (*run)();
@@ -2918,6 +3088,7 @@ const Scenario kScenarios[] = {
     {"difficulty_options", &DifficultyOptions},
     {"key_page", &KeyPage},
     {"side_panel_messages", &SidePanelMessages},
+    {"side_extras", &SideExtras}, {"side_panel_frame", &SidePanelFrame},
 };
 
 } // namespace

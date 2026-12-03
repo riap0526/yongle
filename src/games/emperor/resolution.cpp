@@ -529,12 +529,8 @@ struct Backdrop {
 Backdrop g_backdrop;
 const wchar_t *g_packForTest = nullptr;
 
-bool LoadBackdrop()
+bool ReadEntry(int entry, int w, int h, std::vector<WORD> *px)
 {
-    if (g_backdrop.tried) {
-        return g_backdrop.ok;
-    }
-    g_backdrop.tried = true;
     wchar_t path[MAX_PATH];
     DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
     while (len > 0 && path[len - 1] != L'\\') {
@@ -549,12 +545,24 @@ bool LoadBackdrop()
         std::swprintf(path, MAX_PATH, L"%ls", g_packForTest);
     }
     core::assets::Sg3Pack pack;
-    int w = 0, h = 0;
-    if (!pack.Open(path) || !pack.Size(kBackdropEntry, &w, &h) || w != kSidebarWidth || h != 768 ||
-        !pack.Decode565(kBackdropEntry, 0, &g_backdrop.px)) {
-        core_log("resolution: sidebar backdrop (China_Interface entry %d, %dx%d) not read: the filler is drawn whole "
+    int hasW = 0, hasH = 0;
+    if (pack.Open(path) && pack.Size(entry, &hasW, &hasH) && hasW == w && hasH == h && pack.Decode565(entry, 0, px)) {
+        return true;
+    }
+    core_log("resolution: China_Interface entry %d (%dx%d, not %dx%d) not read", entry, hasW, hasH, w, h);
+    return false;
+}
+
+bool LoadBackdrop()
+{
+    if (g_backdrop.tried) {
+        return g_backdrop.ok;
+    }
+    g_backdrop.tried = true;
+    if (!ReadEntry(kBackdropEntry, kSidebarWidth, 768, &g_backdrop.px)) {
+        core_log("resolution: sidebar backdrop (China_Interface entry %d) not read: the filler is drawn whole "
                  "with the game's image_draw (its band then shows at y 768)",
-                 kBackdropEntry, w, h);
+                 kBackdropEntry);
         return false;
     }
     g_backdrop.ok = true;
@@ -663,11 +671,22 @@ void DrawFiller(bool city)
 
 // sidebar_draw_panels 0x53b3a0: the sidebar's upper panel (0x27f) at y 0 and lower panel (0x274) at y 458, which
 // ends at 768. Below that and right of the sidebar the backdrop is drawn.
+void (*g_afterSidebar)(bool below, bool controls) = nullptr;
+
+// The space below a sidebar has been filled (filled), or it is as the game left it.
+void TellAfterSidebar(bool filled, bool controls)
+{
+    if (g_afterSidebar) {
+        g_afterSidebar(filled && *kSmallTiles == 0 && *kScreenHeight > 768, controls);
+    }
+}
+
 void __cdecl SidebarDraw_detour()
 {
     Original(o_SidebarDraw, kSidebarDraw)();
     int w = *kScreenWidth, h = *kScreenHeight;
     if ((w <= 1024 && h <= 768) || !core::diag::Enabled(g_filler)) {
+        TellAfterSidebar(false, true);
         return;
     }
     if (!core::diag::Guarded(g_filler, [](void *) { DrawFiller(true); }, nullptr)) {
@@ -676,7 +695,10 @@ void __cdecl SidebarDraw_detour()
             logged = true;
             core_log("resolution: the space below and right of the sidebar is no longer filled after an error");
         }
+        TellAfterSidebar(false, true); // a space drawn by nobody: nothing is put on it
+        return;
     }
+    TellAfterSidebar(true, true);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1202,15 +1224,28 @@ void OnLoop()
     switching::OnLoop();
 }
 
-void DrawSidebarFiller()
+void SetAfterSidebar(void (*after)(bool below, bool controls))
+{
+    g_afterSidebar = after;
+}
+
+bool ReadInterfaceEntry(int entry, int w, int h, std::vector<unsigned short> *px)
+{
+    return ReadEntry(entry, w, h, px);
+}
+
+void DrawSidebarFiller(bool city)
 {
     const int w = *kScreenWidth, h = *kScreenHeight;
     if ((w <= 1024 && h <= 768) || !core::diag::Enabled(g_filler)) {
+        TellAfterSidebar(false, city);
         return;
     }
-    if (!core::diag::Guarded(g_filler, [](void *) { DrawFiller(false); }, nullptr)) {
+    const bool filled = core::diag::Guarded(g_filler, [](void *) { DrawFiller(false); }, nullptr);
+    if (!filled) {
         core_log("resolution: the space below the sidebar is no longer filled after an error");
     }
+    TellAfterSidebar(filled, city);
 }
 
 bool FrontEnd()

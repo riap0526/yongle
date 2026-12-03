@@ -116,6 +116,7 @@ int FontId(co::Font f)
 {
     switch (f) {
     case co::Font::Gold:
+    case co::Font::SideValue:
     case co::Font::Accent: // one set of fonts for the light and the dark ground (white and gold on brown)
     case co::Font::Value: return Id(kFontGold);
     case co::Font::Title: return Id(kFontTitle);
@@ -187,6 +188,11 @@ std::vector<co::Page> BuildPages()
         Add(c.rows, "ui", "info_window");
         Add(c.rows, "ui", "minimap_picture_scale");
         core::options::updates::Rows(c.rows);
+        general.categories.push_back(std::move(c));
+    }
+    {
+        co::Category c{"Interface", {}};
+        Add(c.rows, "ui", "side_extras");
         general.categories.push_back(std::move(c));
     }
     {
@@ -299,6 +305,7 @@ std::vector<co::Page> BuildKeyPages()
 }
 
 GamePainter g_painter;
+bool g_attached = false;
 
 // Keys nobody may choose: Enter (the game's, not offered), the game's keys for
 // development and multiplayer (Ctrl+A, Alt+D, Alt+Z, Alt+T, Ctrl+Alt+C, Numpad2; comma and period are not hotkey keys),
@@ -430,6 +437,19 @@ bool IsOpen()
     return oh::IsOpen();
 }
 
+bool HasPainter()
+{
+    return g_attached;
+}
+
+co::Painter *OnScreen()
+{
+    Function<Void_fn>(kClipReset)();
+    g_painter.ox = 0;
+    g_painter.oy = 0;
+    return &g_painter;
+}
+
 void OnPresent(unsigned long caller)
 {
     oh::OnPresent(caller);
@@ -452,6 +472,7 @@ bool Attach()
     }
     ot::Register(); // Yongle's own texts, before the shared ones
     oh::Attach(kOptionsGame);
+    g_attached = true;
     return true;
 }
 

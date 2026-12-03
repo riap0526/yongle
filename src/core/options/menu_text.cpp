@@ -26,6 +26,9 @@ const char *const kMenuAutoDefendOff = "Auto Defend - OFF";
 // Short enough for the games' widest notice box (Zeus's: 460 pixels).
 const char *const kAutoDefendLocked = "Auto defend can't be changed during an attack.";
 
+const char *const kSidePause = "Pause";
+const char *const kSideResume = "Resume";
+
 const char *const kHotkeysTitle = "Hotkeys";
 const char *const kColumnAction = "Action";
 const char *const kColumnKey = "Hotkey";

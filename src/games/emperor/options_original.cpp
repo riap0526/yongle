@@ -364,6 +364,16 @@ void ReapplyVolumes()
     go::ReapplyVolumes();
 }
 
+int GameSpeed()
+{
+    return Speed(0);
+}
+
+void SetGameSpeed(int percent)
+{
+    SetSpeed(0, percent);
+}
+
 std::string GameText(int group, int index)
 {
     if (!g_langOk) {

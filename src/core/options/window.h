@@ -31,6 +31,9 @@ enum class Font {
     Label,    // on the dark ground of the list: the rows' names
     Accent,   // emphasis on the dark ground: section titles, a slider's number, the line under Key rows
     Value,    // in a strip: a choice's value, a key
+    SideLabel,  // below the side panel (core/ui/side_extras), on its dark ground: the words
+    SideValue,  // ... the numbers
+    SideButton, // ... on its text buttons
 };
 
 enum class Arrow { Left, Right, Up, Down };
