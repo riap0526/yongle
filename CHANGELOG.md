@@ -7,9 +7,13 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 ### Added
 
 - **New messages when the message list is full.** The game keeps at most 1,000 messages. Once the list was full, the original dropped every new message, so requests, tributes and other news never appeared. Now the oldest message is removed to make room. You can switch back in Options > General > Messages.
-- **Game speed and pause below the side panel.** When the game is drawn taller than about 820 pixels, the space below the side panel shows the game speed, with arrows to change it, and a Pause button that works like the P key. You can turn them off in Options > General > Interface.
+- **Game speed, pause and info below the side panel.** When the game is drawn taller than about 820 pixels, the space below the side panel shows the game speed, a Pause button, unemployment, enemy armies on their way, and your heroes' moods. The taller, the more is shown. Turn it off in Options > General > Interface.
 - **Colorblind mode.** Colors that are easier to tell apart while you place a building. In the game, green, yellow and red show where you can build, where the feng shui is poor and where you can't build. With the new setting on, they are blue, orange with stripes and dark gray. Off by default: Options > Video > City.
 - **Check for updates.** Options > General shows your version of Yongle and has a button that opens the page of the latest version in your browser. Yongle itself does not use the internet.
+
+### Fixed
+
+- The log file could grow by gigabytes when the game was left running for days. Now it stays small.
 
 ## 0.2.1 (2026-11-23)
 

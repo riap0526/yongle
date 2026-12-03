@@ -34,6 +34,9 @@ enum class Font {
     SideLabel,  // below the side panel (core/ui/side_extras), on its dark ground: the words
     SideValue,  // ... the numbers
     SideButton, // ... on its text buttons
+    SideRowName,  // ... the rows under them (core/ui/side_rows), in the side panel's own small letters: the names
+    SideRowValue, // ... the values
+    SideRowWarning, // ... what is wrong
 };
 
 enum class Arrow { Left, Right, Up, Down };

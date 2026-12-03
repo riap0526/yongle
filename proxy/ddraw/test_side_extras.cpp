@@ -14,11 +14,19 @@
 //   setting    off and on again while playing: a redraw each time
 //   automatic  an automatic run never shows it, unless its environment asks (padded too)
 //   fault      a fault in a drawing: off, the game's values put back, a redraw, nothing of ours afterwards
+//   ladder     core/ui/side_rows: at every height from 768 to 1440 what is shown is what the approved mockups show, item by
+//              item, for heroes and gods of every length; every item inside the panel; texts too wide: never drawn
+//   words      the unemployed, the army: every case and the values that make no sense
+//   rows       the rows read at most every 250 ms, drawn again only when one changed, over their own rows kept; never a
+//              redraw for them, nothing drawn over another screen; the block is not drawn again for them nor they for it
+//   rows fault a fault in reading them: only they are off; the block is still drawn and clicked
 // Writes test_side_extras.log.
 #include "core/diag/guard.h"
 #include "core/log.h"
 #include "core/settings/settings.h"
 #include "core/ui/side_extras.h"
+#include "core/ui/side_rows.h"
+#include "test_side_rows_cases.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -99,6 +107,7 @@ bool g_city = true, g_window = false; // g_window: a window over the city
 int g_speed = 90, g_paused = 0, g_toggles = 0, g_redraws = 0, g_sets = 0;
 int g_clip = 5; // a value of the game's that drawing changes
 int g_labelW = 80, g_valueW = 31, g_wordW = 42;
+int g_rowW = 50;
 bool g_fault = false;
 se::Mouse g_mouse;
 
@@ -140,7 +149,12 @@ struct Fake : co::Painter {
     }
     void Knob(int, int) override {}
     void Thumb(int, int) override {}
-    void Line(int, int, int) override {}
+    int lines = 0;
+    void Line(int x, int y, int w) override
+    {
+        ++lines;
+        Fill(x, y, w, 3);
+    }
     void Text(const char *t, int x, int y, co::Font f) override
     {
         ++texts;
@@ -152,6 +166,9 @@ struct Fake : co::Painter {
     }
     int TextWidth(const char *, co::Font f) override
     {
+        if (f == co::Font::SideRowName || f == co::Font::SideRowValue || f == co::Font::SideRowWarning) {
+            return g_rowW;
+        }
         return f == co::Font::SideLabel ? g_labelW : f == co::Font::SideValue ? g_valueW : g_wordW;
     }
     void TipBox(int, int, int, int) override {}
@@ -194,8 +211,25 @@ co::Painter &Begin(core::diag::Restore &keep)
 }
 void Redraw() { ++g_redraws; }
 
+namespace sr = core::ui::side_rows;
+const sr::Look kZeusRows(13, 13, 13, -3, -3, 8), kEmperorRows(14, 13, 15, 0, 0, 11);
+core::diag::Feature g_rowsFeature{"side panel rows (test)"};
+sr::Data g_data;
+int g_reads = 0;
+bool g_readFault = false;
+unsigned long long g_now = 1000;
+unsigned long long TestClock() { return g_now; }
+void ReadRows(sr::Data *out)
+{
+    ++g_reads;
+    if (g_readFault) {
+        *reinterpret_cast<volatile int *>(0x10) = 1;
+    }
+    *out = g_data;
+}
+
 const se::Game kGame("test", g_feature, kLook, &ShownNow, &City, &Canvas, &DrawPanel, &Mouse, &Speed, &SetSpeed, &Paused, &Toggle, &Label,
-                     &Begin, &Redraw);
+                     &Begin, &Redraw, g_rowsFeature, kZeusRows, &ReadRows);
 
 void NewScreen(int h)
 {
@@ -581,6 +615,301 @@ void Fault()
     Check(!Ink() && !Click(l.faster) && g_sets == 0, "afterwards: nothing of ours");
 }
 
+// ---- the rows ----
+
+int CaseWidth(bool zeus, const std::string &text, sr::Letters letters)
+{
+    for (const TextWidth &t : kWidths) {
+        if (t.zeus == zeus && t.letters == letters && text == t.text) {
+            return t.width;
+        }
+    }
+    std::printf("  FAIL: no width for \"%s\"\n", text.c_str());
+    ++g_failures;
+    return 0;
+}
+
+std::string AsText(const sr::Layout &l)
+{
+    if (l.items.empty()) {
+        return "";
+    }
+    std::string s = "p" + std::to_string(l.pitch) + " h" + std::to_string(l.height);
+    for (const sr::Item &i : l.items) {
+        s += "|";
+        switch (i.kind) {
+        case sr::Kind::Gap: s += "g" + std::to_string(i.h); break;
+        case sr::Kind::Line: s += "line"; break;
+        case sr::Kind::Title: s += "[" + i.row.name + "]"; break;
+        case sr::Kind::Row:
+            s += i.row.name + (i.row.warnName ? "!" : "") + "=" + i.row.value + (i.row.warnValue ? "!" : "") +
+                 (i.lines == 2 ? "/2" : "");
+            break;
+        }
+    }
+    return s;
+}
+
+using Pairs = std::vector<std::pair<const char *, const char *>>;
+const char *const kMoods[] = {"Angry", "Unhappy", "Neglected", "Contented", "Pleased", "Happy", "Joyful", "Exalted"};
+
+sr::Block Heroes(const Pairs &moods)
+{
+    sr::Block b{"Heroes", {}, {}, {}};
+    int upset = 0;
+    for (const auto &m : moods) {
+        const bool bad = std::find_if(kMoods, kMoods + 3, [&](const char *w) { return std::strcmp(w, m.second) == 0; }) != kMoods + 3;
+        upset += bad;
+        b.rows.push_back(sr::Row{m.first, m.second, false, bad});
+    }
+    for (int k = 0; k < 8; ++k) {
+        const auto n = std::count_if(moods.begin(), moods.end(), [&](const auto &m) { return std::strcmp(m.second, kMoods[k]) == 0; });
+        if (n) {
+            b.counted.push_back(sr::Row{kMoods[k], std::to_string(n), k < 3, k < 3});
+        }
+    }
+    if (upset) {
+        b.upset = sr::Row{"Heroes", std::to_string(upset) + " discontented", false, true};
+    }
+    return b;
+}
+
+sr::Block Plain(const char *title, const Pairs &rows)
+{
+    sr::Block b{title, {}, {}, {}};
+    for (const auto &r : rows) {
+        b.rows.push_back(sr::Row{r.first, r.second});
+    }
+    return b;
+}
+
+void Ladder()
+{
+    const Pairs twelve{{"Nu Wa", "Happy"}, {"Shen Nong", "Joyful"}, {"Huang Di", "Joyful"}, {"Xi Wang Mu", "Contented"},
+                       {"Zao Jun", "Pleased"}, {"Guan Di", "Contented"}, {"Guan Yin", "Contented"},
+                       {"Bodhidharma", "Contented"}, {"Sun Wu Kong", "Pleased"}, {"Confucius", "Contented"},
+                       {"Sun Tzu", "Contented"}, {"Mencius", "Contented"}};
+    Pairs upset = twelve;
+    upset[1].second = "Angry";
+    upset[2].second = "Neglected";
+    const Pairs built{{"Apollo", "will help"}, {"Hermes", "finishing up"}, {"Athena", "will help"}, {"Hephaestus", "being built"}};
+    const Pairs willing{{"Demeter", "will help"}, {"Apollo", "will help"}, {"Artemis", "will help"}, {"Ares", "will help"}};
+    const Pairs six{{"Hephaestus", "needs sacrifice"}, {"Aphrodite", "just blessed"}, {"Poseidon", "with others"},
+                    {"Dionysus", "not yet"}, {"Artemis", "too busy"}, {"Athena", "almost ready"}};
+    const Pairs three{{"Hercules", "Residing in city"}, {"Bellerophon", "can be called"}, {"Jason", "Away on quest"}};
+    const Pairs brief{{"Hercules", "In the city"}, {"Bellerophon", "Can come"}, {"Jason", "On a quest"}};
+    const sr::Row army{"Enemy army", "6 months"}, longArmy{"Enemy army", "24 months"}, none{"No known threats", ""},
+        attack{"Enemies attacking!", "", true, false};
+    const sr::Row idle{"Unemployed", "12 (3%)"}, many{"Unemployed", "562 (8%)"}, nobody{"Unemployed", "0 (0%)"},
+        needed{"Workers needed", "12345"};
+    const struct {
+        const char *name;
+        bool zeus;
+        int width;
+        sr::Data data;
+    } cases[] = {
+        {"emperor, twelve, two upset", false, 182, {idle, army, {Heroes(upset)}}},
+        {"emperor, twelve, none upset", false, 182, {idle, army, {Heroes(twelve)}}},
+        {"emperor, two, one upset", false, 182, {idle, army, {Heroes({{"Nu Wa", "Happy"}, {"Shen Nong", "Unhappy"}})}}},
+        {"emperor, under attack", false, 182, {idle, attack, {Heroes(upset)}}},
+        {"emperor, no heroes", false, 182, {nobody, none, {Heroes({})}}},
+        {"zeus, gods and heroes", true, 152, {many, none, {Plain("Gods", built), Plain("Heroes", three)}}},
+        {"zeus, gods and heroes, short words", true, 152, {many, none, {Plain("Gods", built), Plain("Heroes", brief)}}},
+        {"zeus, four gods", true, 152, {{"Unemployed", "17 (0%)"}, none, {Plain("Gods", willing), Plain("Heroes", {})}}},
+        {"zeus, heroes only", true, 152, {many, none, {Plain("Gods", {}), Plain("Heroes", three)}}},
+        {"zeus, under attack", true, 152, {many, attack, {Plain("Gods", built), Plain("Heroes", three)}}},
+        {"zeus, the longest", true, 152, {needed, longArmy, {Plain("Gods", six), Plain("Heroes", three)}}},
+        {"zeus, the longest, the original side panel", true, 155, {needed, longArmy, {Plain("Gods", six), Plain("Heroes", three)}}},
+        {"zeus, nothing", true, 152, {nobody, none, {}}},
+    };
+    int compared = 0;
+    for (const auto &c : cases) {
+        const sr::Look &look = c.zeus ? kZeusRows : kEmperorRows;
+        const sr::Measure measure = [&](const std::string &t, sr::Letters l) { return CaseWidth(c.zeus, t, l); };
+        const char *want = nullptr;
+        for (int h = 768; h <= 1440; ++h) {
+            for (const Expected &e : kExpected) {
+                if (std::strcmp(e.name, c.name) == 0 && e.from == h) {
+                    want = e.layout;
+                }
+            }
+            const int room = c.zeus ? h - 768 - 8 - 46 : h - 4 - 11 - (773 + 62);
+            const sr::Layout l = sr::Choose(c.data, look, c.width, room, measure);
+            const std::string got = AsText(l);
+            if (!want || got != want) {
+                std::printf("  FAIL: %s at %d rows:\n    got  %s\n    want %s\n", c.name, h, got.c_str(), want ? want : "(no such case)");
+                ++g_failures;
+                break;
+            }
+            int sum = 0;
+            bool inside = l.height <= room || l.items.empty();
+            for (const sr::Item &i : l.items) {
+                sum += i.h;
+                inside = inside && (i.kind != sr::Kind::Row || i.lines == 2 || i.row.value.empty() ||
+                                    measure(i.row.name, i.row.warnName ? sr::Letters::Warning : sr::Letters::Name) + 8 +
+                                            measure(i.row.value, i.row.warnValue ? sr::Letters::Warning : sr::Letters::Value) <=
+                                        c.width);
+            }
+            if (!inside || sum != l.height) {
+                std::printf("  FAIL: %s at %d rows: not inside the panel\n", c.name, h);
+                ++g_failures;
+                break;
+            }
+            ++compared;
+        }
+    }
+    Check(compared == 13 * (1440 - 768 + 1), "every case at every height");
+
+    const sr::Measure ten = [](const std::string &t, sr::Letters) { return static_cast<int>(t.size()) * 10; };
+    const sr::Data wide{{"Unemployed", "0"}, {"No threats", ""}, {Plain("Gods", {{"A name too wide for it", "x"}})}};
+    Check(AsText(sr::Choose(wide, kZeusRows, 152, 600, ten)) == "p13 h39|g8|Unemployed=0|g5|No threats=",
+          "a name wider than the panel: its block is left out, at any height");
+    Check(AsText(sr::Choose({{}, {"Army", "1"}, {}}, kZeusRows, 152, 600, ten)) == "p13 h21|g8|Army=1", "no row of the unemployed: the army at the top");
+    Check(AsText(sr::Choose({{"Idle", "1"}, {}, {}}, kZeusRows, 152, 600, ten)) == "p13 h21|g8|Idle=1", "no row of the army: no space for it");
+    Check(sr::Choose({}, kZeusRows, 152, 600, ten).items.empty(), "no rows at all: nothing");
+}
+
+void Words()
+{
+    sr::Row r;
+    Check(sr::Unemployed(12, 3, 0, &r) && r == sr::Row{"Unemployed", "12 (3%)"}, "the unemployed");
+    Check(sr::Unemployed(0, 0, 15, &r) && r == sr::Row{"Workers needed", "15"}, "workers needed");
+    Check(sr::Unemployed(0, 0, 0, &r) && r == sr::Row{"Unemployed", "0 (0%)"}, "neither, nobody living there");
+    Check(!sr::Unemployed(-1, 0, 0, &r) && r.name.empty() && !sr::Unemployed(0, 101, 0, &r) && !sr::Unemployed(0, -1, 0, &r) &&
+              !sr::Unemployed(0, 0, -1, &r),
+          "no such numbers: no row");
+    Check(sr::Army(0, 0, &r) && r == sr::Row{"No known threats", ""}, "no army");
+    Check(sr::Army(0, 6, &r) && r == sr::Row{"Enemy army", "6 months"} && sr::Army(0, 1, &r) && r.value == "1 month",
+          "an army's months");
+    Check(sr::Army(3, 6, &r) && r == sr::Row{"Enemies attacking!", "", true, false}, "in the city: first");
+    Check(!sr::Army(0, 601, &r) && r.name.empty() && sr::Army(0, 600, &r) && !sr::Army(-1, 0, &r) && !sr::Army(0, -1, &r),
+          "no such numbers: no row");
+}
+
+void RowsTest()
+{
+    NewScreen(1080);
+    g_city = true;
+    g_window = false;
+    g_mouse = se::Mouse{};
+    g_speed = 90;
+    g_paused = 0;
+    g_data = sr::Data{{"Unemployed", "12 (3%)"}, {"Enemy army", "6 months"}, {Plain("Gods", {{"Ares", "will help"}, {"Zeus", "not yet"}})}};
+    g_now += 1000;
+    g_reads = g_redraws = 0;
+    SpaceDrawn();
+    Check(g_reads == 1 && g_painter.texts == 3 + 2 + 2 + 1 + 4 && g_painter.lines == 1, "the rows drawn with the space");
+    const se::Layout l = Now();
+    const std::vector<unsigned short> before = g_screen;
+    bool inside = true;
+    int lowest = 0;
+    for (int y = 0; y < g_h; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            if (g_screen[static_cast<size_t>(y) * kW + x] == kInk) {
+                inside = inside && Panel().Has(x, y);
+                lowest = y;
+            }
+        }
+    }
+    Check(inside && lowest > l.area.y + l.area.h + 60, "... inside the panel, under the block");
+    g_painter.Clear();
+    for (int i = 0; i < 100; ++i) {
+        g_now += 2;
+        se::EveryDraw();
+    }
+    Check(g_reads == 1 && g_painter.texts == 0, "200 ms: not read again");
+    g_now += 50;
+    se::EveryDraw();
+    se::EveryDraw();
+    Check(g_reads == 2 && g_painter.texts == 0, "250 ms: read once; nothing changed, nothing drawn");
+    g_rowW = 20; // narrower: nothing of the wider rows may stay
+    g_data.unemployed.value = "9 (2%)";
+    g_now += 250;
+    se::EveryDraw();
+    Check(g_painter.texts == 9 && g_painter.arrows == 0 && g_painter.words[1] == "9 (2%)", "one changed: the rows drawn again, not the block");
+    Check(g_screen[static_cast<size_t>(l.area.y + l.area.h - 4 + 8 - 3 + 2) * kW + l.area.x + 4 + 30] == kSpace, "... the rows under them put back first");
+    g_data.blocks.clear();
+    g_now += 250;
+    se::EveryDraw();
+    lowest = 0;
+    for (int y = 0; y < g_h; ++y) {
+        lowest = g_screen[static_cast<size_t>(y) * kW + l.area.x + 6] == kInk ? y : lowest;
+    }
+    Check(lowest < l.area.y + l.area.h - 4 + 8 + 2 * 13 + 5, "... fewer rows: the others are gone");
+    g_painter.Clear();
+    At(l.faster, false, false, false);
+    se::EveryDraw();
+    Check(g_painter.arrows == 2 && g_painter.texts == 2 + 1, "an arrow lights: the block drawn again, not the rows");
+    Check(Click(l.faster) && g_speed == 100 && Click(l.pause) && g_paused == 1 && Click(l.pause), "the buttons act with the rows there");
+    g_mouse = se::Mouse{};
+    se::EveryDraw();
+    Check(g_redraws == 0, "no redraw asked for");
+
+    g_window = true; // a window over the city
+    SpaceDrawn();
+    const std::vector<unsigned short> window = g_screen;
+    g_data.army.value = "5 months";
+    for (int i = 0; i < 20; ++i) {
+        g_now += 250;
+        se::EveryLoop();
+        se::EveryDraw();
+    }
+    Check(g_redraws == 0 && g_screen == window, "another screen, a row changed: nothing asked for, nothing drawn over it");
+    g_painter.Clear();
+    SpaceDrawn();
+    Check(std::find(g_painter.words.begin(), g_painter.words.end(), "5 months") != g_painter.words.end(), "... drawn with the space");
+    g_window = false;
+    SpaceDrawn(false);
+    g_painter.Clear();
+    g_now += 250;
+    se::EveryDraw();
+    Check(!Ink() && g_painter.texts == 0, "the campaign map: no rows");
+
+    NewScreen(842);
+    SpaceDrawn();
+    Check(g_painter.texts == 3, "842 rows: the block alone");
+    NewScreen(843);
+    SpaceDrawn();
+    Check(g_painter.texts == 3 + 2, "843 rows: the army");
+    g_speed = 95;
+    NewScreen(1080);
+    SpaceDrawn();
+    Check(g_painter.texts == 4 && g_painter.arrows == 0, "no such speed: the rows stay");
+    g_speed = 90;
+    se::EveryDraw();
+    core::settings::g_apply(0, "off", false);
+    SpaceDrawn();
+    g_now += 250;
+    g_reads = 0;
+    se::EveryDraw();
+    Check(!Ink() && g_reads == 0, "the setting off: nothing drawn, nothing read");
+    core::settings::g_apply(0, "on", false);
+    SpaceDrawn();
+    Check(LogCount("test: side extras: rows: Unemployed=12 (3%); Enemy army=6 months; [Gods]; Ares=will help; Zeus=not yet") == 1,
+          "what is read is logged when it changed");
+    Check(before.size() == g_screen.size(), "the same screen");
+}
+
+void RowsFault()
+{
+    g_redraws = 0;
+    g_readFault = true;
+    g_now += 250;
+    se::EveryDraw();
+    g_readFault = false;
+    Check(!core::diag::Enabled(g_rowsFeature) && core::diag::Enabled(g_feature) && se::On() && g_redraws == 1 && g_clip == 5 &&
+              LogCount("no rows of information after an error") == 1,
+          "a fault in reading the rows: only they are off, the space drawn again");
+    SpaceDrawn();
+    g_reads = 0;
+    g_now += 250;
+    g_speed = 90;
+    se::EveryDraw();
+    Check(g_painter.arrows >= 2 && g_panels == 1 && g_reads == 0 && Click(Now().faster) && g_speed == 100,
+          "afterwards: the panel, the speed and the pause button as before");
+    g_data = sr::Data{};
+}
+
 } // namespace
 
 int main()
@@ -590,6 +919,7 @@ int main()
     core::diag::InstallExceptionLog();
     se::RegisterSettings();
     core::settings::g_apply(0, "on", true);
+    se::SetClockForTest(&TestClock);
     se::Attach(kGame, true, nullptr);
     Layouts();
     Drawing();
@@ -598,6 +928,10 @@ int main()
     Values();
     Setting();
     Automatic();
+    Ladder();
+    Words();
+    RowsTest();
+    RowsFault();
     Fault();
     std::printf("RESULT: %s (%d failure(s))\n", g_failures ? "FAIL" : "PASS", g_failures);
     return g_failures ? 1 : 0;

@@ -4,6 +4,8 @@
 #include "core/log.h"
 #include "core/platform/timing.h"
 
+#include <climits>
+
 namespace core::ddlog {
 
 namespace {
@@ -11,6 +13,19 @@ namespace {
 std::atomic<Stat *> g_stats{nullptr};
 std::atomic<DWORD> g_lastSummary{0};
 std::atomic<long> g_isLostCalls{0};
+
+// One more, up to the largest value, where it stays. Games poll some methods (IsLost) millions of times a second: counted
+// past it, the number would be below 0, and every later call would look like one of the first and be logged.
+long CountUp(std::atomic<long> &n)
+{
+    long v = n.load(std::memory_order_relaxed);
+    while (v < LONG_MAX) {
+        if (n.compare_exchange_weak(v, v + 1)) {
+            return v + 1;
+        }
+    }
+    return v;
+}
 
 } // namespace
 
@@ -24,9 +39,9 @@ Stat::Stat(const char *i, const char *m) : iface(i), method(m)
 
 bool Hit(Stat &s, HRESULT hr)
 {
-    long n = ++s.calls;
+    long n = CountUp(s.calls);
     if (FAILED(hr)) {
-        ++s.failures;
+        CountUp(s.failures);
         s.lastFailure = hr;
     }
     return n <= kDetailCalls;
@@ -195,7 +210,7 @@ void NotePresent(const char *how, unsigned srcId, SIZE srcSize, const RECT &sr, 
 
 void CountIsLost()
 {
-    ++g_isLostCalls;
+    CountUp(g_isLostCalls);
 }
 
 } // namespace core::ddlog

@@ -418,6 +418,201 @@ int __cdecl EOursTwice(int a)
 }
 using EFn = int(__cdecl *)(int);
 volatile EFn g_eInner = &EOrig;
+
+// --- an Effect callee that leaves the address of a local of its own in a global (StackAddress)
+//
+// LeaveShow(id) stores it in D()[410] (declared by nobody) or D()[15] (declared). Ours calls it with the stack deeper
+// than the original does, so the number left differs and is the same local. What it stores besides that is a mode the
+// caller sets: each side can be given its own.
+enum LeaveMode {
+    kLeaveLocal,    // the address of its local
+    kLeaveNext,     // ... plus 1
+    kLeaveConstant, // a number that is no address
+    kLeaveArgument, // the address of its own argument: the same distance from its entry in both sides, not in its frame
+    // (The program is linked high and everything below its image is reserved as no-access, so its stacks are above
+    // 0x60000000 and the subtraction does not wrap.)
+    kLeaveFar,       // an address the same distance below its entry in both sides, under the thread's stack
+    kLeaveNothing,   // nothing (only the other words)
+    kLeaveMeasure,   // nothing at all: only g_leaveEntry is set
+    kLeaveTwo,       // the address of its local in D()[412] as well
+    kLeaveUnaligned, // ... in the four bytes over the end of the first data page instead (kLeaveAcross)
+    kLeaveBelow,     // an address a fixed distance below its entry, the same for LeaveShow2
+    kLeaveShifted,   // the address of its local plus g_leaveShift
+};
+constexpr DWORD kLeaveAcross = kData + 0xffe;
+volatile int g_leaveMode = kLeaveLocal, g_leaveWhere = 410;
+volatile u32 g_leaveEntry = 0, g_leaveShift = 0; // the address of the last call's argument (measured); an offset
+// What ours makes different besides: 7 D()[409] and D()[411], 8 D()[411] alone, 9 a word of another page alone.
+volatile u32 g_leaveOther = 0;
+__attribute__((noinline)) int __cdecl LeaveShow(int id)
+{
+    volatile int local[4];
+    local[0] = id;
+    const u32 at = static_cast<u32>(reinterpret_cast<std::uintptr_t>(&local[0]));
+    const u32 argument = static_cast<u32>(reinterpret_cast<std::uintptr_t>(&id));
+    g_leaveEntry = argument;
+    if (g_leaveMode == kLeaveMeasure) {
+        return local[0];
+    }
+    if (g_leaveMode == kLeaveUnaligned) {
+        std::memcpy(reinterpret_cast<void *>(static_cast<std::uintptr_t>(kLeaveAcross)), &at, 4);
+    }
+    else if (g_leaveMode != kLeaveNothing) {
+        if (g_leaveMode == kLeaveTwo) {
+            D()[412] = at;
+        }
+        D()[g_leaveWhere] = g_leaveMode == kLeaveLocal || g_leaveMode == kLeaveTwo ? at
+                            : g_leaveMode == kLeaveShifted  ? at + g_leaveShift
+                            : g_leaveMode == kLeaveBelow    ? argument - 40
+                            : g_leaveMode == kLeaveNext     ? at + 1
+                            : g_leaveMode == kLeaveConstant ? 0x1234u
+                            : g_leaveMode == kLeaveArgument ? argument
+                                                            : argument - 0x10000000u;
+    }
+    D()[409] = static_cast<u32>(id) + (g_leaveOther == 7 ? 7 : 0);
+    D()[411] = static_cast<u32>(id) + (g_leaveOther == 7 || g_leaveOther == 8 ? 7 : 0);
+    *reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kOtherPage)) =
+        static_cast<u32>(id) + (g_leaveOther == 9 ? 9 : 0);
+    return local[0];
+}
+__attribute__((noinline)) int __cdecl LeaveShow2(int id) // the same from another Effect callee
+{
+    volatile int local[4];
+    local[0] = id + 1;
+    D()[410] = g_leaveMode == kLeaveBelow ? static_cast<u32>(reinterpret_cast<std::uintptr_t>(&id)) - 40
+                                          : static_cast<u32>(reinterpret_cast<std::uintptr_t>(&local[0]));
+    if (g_leaveMode == kLeaveBelow) { // the other words as LeaveShow writes them: only the dword can differ
+        D()[409] = static_cast<u32>(id);
+        D()[411] = static_cast<u32>(id);
+        *reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kOtherPage)) = static_cast<u32>(id);
+    }
+    return local[0];
+}
+using LeaveFn = int(__cdecl *)(int);
+volatile LeaveFn g_leaveShow = &LeaveShow, g_leaveShow2 = &LeaveShow2;
+// An Effect callee that calls another one, which leaves the address.
+__attribute__((noinline)) int __cdecl LeaveOuter(int id)
+{
+    return g_leaveShow(id) + 1;
+}
+// Not an Effect callee: calls one (a function of the exe between the compared function and the Effect callee).
+__attribute__((noinline)) int __cdecl LeaveBetween(int id)
+{
+    return g_leaveShow(id) + 2;
+}
+// Calls the Effect callee with the stack deeper than its caller would.
+__attribute__((noinline)) int __cdecl LeaveDeeper(int id)
+{
+    volatile u8 pad[200];
+    pad[id & 63] = 1;
+    return g_leaveShow(id) + pad[id & 63];
+}
+// An Effect callee that leaves without its return.
+void *g_leaveJump[5];
+__attribute__((noinline)) int __cdecl LeaveEscape(int id)
+{
+    D()[409] = static_cast<u32>(id);
+    __builtin_longjmp(g_leaveJump, 1);
+}
+volatile LeaveFn g_leaveOuter = &LeaveOuter, g_leaveBetween = &LeaveBetween, g_leaveEscape = &LeaveEscape;
+__attribute__((noinline)) int __cdecl LeaveEscapeBody(int a)
+{
+    if (__builtin_setjmp(g_leaveJump) == 0) {
+        g_leaveEscape(a);
+    }
+    D()[0] = 1;
+    return 0;
+}
+int __cdecl LeaveEscapeOrig(int a)
+{
+    return LeaveEscapeBody(a);
+}
+int __cdecl LeaveEscapeOurs(int a)
+{
+    Branch(0);
+    return LeaveEscapeBody(a);
+}
+// How much deeper LeaveDeeper enters LeaveShow than a direct call does.
+u32 LeaveDepth()
+{
+    g_leaveMode = kLeaveMeasure;
+    g_leaveShow(0);
+    const u32 direct = g_leaveEntry;
+    LeaveDeeper(0);
+    return direct - g_leaveEntry;
+}
+// Not an Effect callee: leaves the address of its local in D()[15], which the caller declares.
+__attribute__((noinline)) int __cdecl LeaveOwn(int id)
+{
+    volatile int local[4];
+    local[0] = id + 2;
+    D()[15] = static_cast<u32>(reinterpret_cast<std::uintptr_t>(&local[0]));
+    return local[0];
+}
+volatile LeaveFn g_leaveOwn = &LeaveOwn;
+// kOwn: 1 the function calls LeaveOwn first; 2 it changes the dword the callee left by 4; 3 it calls LeaveShow2, not
+// LeaveShow; 4 it calls LeaveShow a second time, which leaves nothing; 5 the same, the second one deeper; 6 it calls
+// LeaveOuter; 7 it reads address 0x20 afterwards for an odd a; 8 LeaveShow for an odd a, LeaveOwn for an even one; 9 it calls
+// LeaveBetween; 10 it changes the dword by -1.
+template <int kMode, int kOther, int kWhere, int kOwn> int __cdecl LeaveBody(int a)
+{
+    D()[a & 7] = static_cast<u32>(a);
+    g_leaveMode = kMode;
+    g_leaveOther = kOther;
+    g_leaveWhere = kWhere;
+    if (kOwn == 1) {
+        g_leaveOwn(a);
+    }
+    if (kOwn == 3) {
+        g_leaveShow2(a + 1);
+    }
+    else if (kOwn == 6) {
+        g_leaveOuter(a + 1);
+    }
+    else if (kOwn == 9) {
+        g_leaveBetween(a + 1);
+    }
+    else if (kOwn == 8 && !(a & 1)) {
+        g_leaveOwn(a);
+    }
+    else {
+        g_leaveShow(a + 1);
+    }
+    if (kOwn == 2) {
+        D()[kWhere] = D()[kWhere] + 4;
+    }
+    if (kOwn == 10) {
+        D()[kWhere] = D()[kWhere] - 1;
+    }
+    if (kOwn == 4 || kOwn == 5) {
+        g_leaveMode = kLeaveNothing;
+        if (kOwn == 4) {
+            g_leaveShow(a + 1);
+        }
+        else {
+            LeaveDeeper(a + 1);
+        }
+    }
+    if (kOwn == 7 && (a & 1)) {
+        a += *reinterpret_cast<volatile int *>(static_cast<std::uintptr_t>(0x20));
+    }
+    return a;
+}
+template <int kMode, int kOther, int kWhere, int kOwn> __attribute__((noinline)) int __cdecl LeaveInner(int a)
+{
+    return LeaveBody<kMode, kOther, kWhere, kOwn>(a);
+}
+template <int kMode, int kOther, int kWhere, int kOwn> int __cdecl LeaveOrig(int a)
+{
+    return LeaveInner<kMode, kOther, kWhere, kOwn>(a);
+}
+template <int kMode, int kOther, int kWhere, int kOwn> int __cdecl LeaveOurs(int a)
+{
+    Branch(0);
+    volatile u8 deeper[400];
+    deeper[a & 63] = 1;
+    return LeaveInner<kMode, kOther, kWhere, kOwn>(a) + deeper[a & 63] - 1;
+}
 int __cdecl EOuter(int a)
 {
     return g_eInner(a) + 1;
@@ -2029,6 +2224,219 @@ int SelfTest()
         Row("a pure registration with a callee that runs twice, in a run that judges the kinds: INVALID (the game's "
             "install would refuse it)",
             v.kind == Verdict::kInvalid && Has(v.line, "is pure but calls"), t);
+    }
+    // ---- the address of a local an Effect callee leaves in a global (StackAddress)
+    {
+        const auto at = [](int(__cdecl *f)(int)) { return static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(f)); };
+        const core::site::Site &show = SiteAt("leave_show", at(&LeaveShow));
+        const core::site::Site &show2 = SiteAt("leave_show2", at(&LeaveShow2));
+        // (Each registration lists only the Effect callee it enters: one never entered would be INCOMPLETE.)
+        const core::site::Site &outer = SiteAt("leave_outer", at(&LeaveOuter));
+        const core::site::Site &between = SiteAt("leave_between", at(&LeaveBetween));
+        const core::site::Site &escape = SiteAt("leave_escape", at(&LeaveEscape));
+        const auto many = [&](const char *name, int(__cdecl *orig)(int), int(__cdecl *ours)(int), Kind kind,
+                              std::vector<Callee> callees) {
+            return TestFunction{RegWritesCalls(name, orig, V(ours), kind, Declared(), std::move(callees)), GenAB};
+        };
+        const auto one = [&](const char *name, int(__cdecl *orig)(int), int(__cdecl *ours)(int), bool second) {
+            return TestFunction{RegWritesCalls(name, orig, V(ours), Kind::kOnce, Declared(),
+                                               {second ? Effect(show2, Cdecl(1), Value) : Effect(show, Cdecl(1), Value)}),
+                                GenAB};
+        };
+        const DWORD dword = kData + 410 * 4, declared = kData + 15 * 4;
+        TestOptions none, listed, other, inDeclared, byOther;
+        none.kindRules = listed.kindRules = other.kindRules = inDeclared.kindRules = byOther.kindRules = true;
+        listed.stackAddresses = {{dword, "leave_show"}};
+        other.stackAddresses = {{dword + 8, "leave_show"}};
+        inDeclared.stackAddresses = {{declared, "leave_show"}};
+        const TestFunction same =
+            one("leave_same", &LeaveOrig<kLeaveLocal, 0, 410, 0>, &LeaveOurs<kLeaveLocal, 0, 410, 0>, false);
+        v = Run({same}, &t, listed);
+        Row("an Effect callee leaves its local's address in a listed dword: the number differs, the same local: SAME, "
+            "counted and printed with the address",
+            v.kind == Verdict::kSame &&
+                Has(t, "leave_same: STACK ADDRESS LEFT at 0x00403668 by leave_show: ") &&
+                Has(t, "in 200 call(s), with every registration ours 200"),
+            t);
+        v = Run({same}, &t, none);
+        Row("  ... with nothing listed: DIFFERENT, and the difference says what it looks like",
+            v.kind == Verdict::kDifferent && Has(t, "a stack address an Effect callee left at 0x00403668?") &&
+                !Has(t, "STACK ADDRESS LEFT"),
+            t);
+        v = Run({same}, &t, other);
+        Row("  ... the same distance from the entry, another dword listed: DIFFERENT",
+            v.kind == Verdict::kDifferent && Has(t, "a stack address an Effect callee left at 0x00403668?"), t);
+        v = Run({one("leave_next", &LeaveOrig<kLeaveLocal, 0, 410, 0>, &LeaveOurs<kLeaveNext, 0, 410, 0>, false)}, &t,
+                listed);
+        Row("  ... the distance from the entry one more in ours: DIFFERENT",
+            v.kind == Verdict::kDifferent && !Has(t, "STACK ADDRESS LEFT"), t);
+        v = Run({one("leave_constant", &LeaveOrig<kLeaveLocal, 0, 410, 0>, &LeaveOurs<kLeaveConstant, 0, 410, 0>,
+                     false)},
+                &t, listed);
+        Row("  ... a stack address in the original's side, another number in ours: DIFFERENT",
+            v.kind == Verdict::kDifferent && !Has(t, "STACK ADDRESS LEFT"), t);
+        v = Run({one("leave_argument", &LeaveOrig<kLeaveArgument, 0, 410, 0>, &LeaveOurs<kLeaveArgument, 0, 410, 0>,
+                     false)},
+                &t, listed);
+        Row("  ... listed, the same distance, but above the entry (the callee's argument, its caller's side): "
+            "DIFFERENT",
+            v.kind == Verdict::kDifferent && !Has(t, "STACK ADDRESS LEFT"), t);
+        v = Run({one("leave_far", &LeaveOrig<kLeaveFar, 0, 410, 0>, &LeaveOurs<kLeaveFar, 0, 410, 0>, false)}, &t,
+                listed);
+        Row("  ... listed, the same distance, below the thread's stack: DIFFERENT",
+            v.kind == Verdict::kDifferent && !Has(t, "STACK ADDRESS LEFT"), t);
+        v = Run({one("leave_neighbours", &LeaveOrig<kLeaveLocal, 0, 410, 0>, &LeaveOurs<kLeaveLocal, 7, 410, 0>,
+                     false)},
+                &t, listed);
+        Row("  ... the words on either side of the listed dword differ too: DIFFERENT (at the first of them)",
+            v.kind == Verdict::kDifferent && Has(t, "first different byte 0x00403664"), t);
+        v = Run({one("leave_after", &LeaveOrig<kLeaveLocal, 0, 410, 0>, &LeaveOurs<kLeaveLocal, 8, 410, 0>, false)}, &t,
+                listed);
+        Row("  ... the word after the listed dword differs too: DIFFERENT (there)",
+            v.kind == Verdict::kDifferent && Has(t, "first different byte 0x0040366c"), t);
+        v = Run({one("leave_own_after", &LeaveOrig<kLeaveLocal, 0, 15, 2>, &LeaveOurs<kLeaveLocal, 0, 15, 2>, false)},
+                &t, inDeclared);
+        Row("  ... the function itself changes the listed dword after the callee left it (a declared one, the same "
+            "change in both sides): DIFFERENT",
+            v.kind == Verdict::kDifferent && !Has(t, "STACK ADDRESS LEFT"), t);
+        v = Run({one("leave_own_before", &LeaveOrig<kLeaveNothing, 0, 15, 1>, &LeaveOurs<kLeaveNothing, 0, 15, 1>,
+                     false)},
+                &t, inDeclared);
+        Row("  ... left by something that is not an Effect callee, before one ran and wrote on the same page: "
+            "DIFFERENT",
+            v.kind == Verdict::kDifferent && !Has(t, "STACK ADDRESS LEFT"), t);
+        v = Run({one("leave_declared", &LeaveOrig<kLeaveLocal, 0, 15, 0>, &LeaveOurs<kLeaveLocal, 0, 15, 0>, false)},
+                &t, inDeclared);
+        Row("  ... (for the two above: left in that dword by the callee alone: SAME)",
+            v.kind == Verdict::kSame && Has(t, "STACK ADDRESS LEFT at 0x0040303c"), t);
+        const TestFunction second =
+            one("leave_by_other", &LeaveOrig<kLeaveLocal, 0, 410, 3>, &LeaveOurs<kLeaveLocal, 0, 410, 3>, true);
+        TestOptions wrongCallee = listed;
+        wrongCallee.alsoRegistered = {same.reg}; // (leave_show is an Effect callee of the build)
+        v = Run({second}, &t, wrongCallee);
+        Row("  ... in the listed dword, but by another Effect callee than the listed one: DIFFERENT",
+            v.kind == Verdict::kDifferent && Has(t, "a stack address an Effect callee left at 0x00403668?"), t);
+        byOther.stackAddresses = {{dword, "leave_show2"}};
+        v = Run({second}, &t, byOther);
+        Row("  ... (with that one listed: SAME)",
+            v.kind == Verdict::kSame && Has(t, "STACK ADDRESS LEFT at 0x00403668 by leave_show2"), t);
+        v = Run({one("leave_two", &LeaveOrig<kLeaveTwo, 0, 410, 0>, &LeaveOurs<kLeaveTwo, 0, 410, 0>, false)}, &t,
+                listed);
+        Row("  ... the same local's address left in the listed dword and in another one: DIFFERENT, at the other",
+            v.kind == Verdict::kDifferent && Has(t, "first different byte 0x00403670"), t);
+        v = Run({one("leave_page", &LeaveOrig<kLeaveLocal, 0, 410, 0>, &LeaveOurs<kLeaveLocal, 9, 410, 0>, false)}, &t,
+                listed);
+        Row("  ... a word of another page differs too: DIFFERENT (there)",
+            v.kind == Verdict::kDifferent && Has(t, "first different byte 0x00407000"), t);
+        TestOptions across = listed;
+        across.stackAddresses = {{kLeaveAcross, "leave_show"}};
+        v = Run({one("leave_across", &LeaveOrig<kLeaveUnaligned, 0, 410, 0>, &LeaveOurs<kLeaveUnaligned, 0, 410, 0>,
+                     false)},
+                &t, across);
+        Row("  ... in a listed dword that is not aligned and lies over two pages: SAME",
+            v.kind == Verdict::kSame && Has(t, "STACK ADDRESS LEFT at 0x00403ffe by leave_show: ") &&
+                Has(t, "in 200 call(s)"),
+            t);
+        v = Run({one("leave_later", &LeaveOrig<kLeaveLocal, 0, 410, 4>, &LeaveOurs<kLeaveLocal, 0, 410, 5>, false)}, &t,
+                listed);
+        Row("  ... the callee entered again afterwards, in ours deeper, and leaving it alone: judged by the entry "
+            "during which it was left: SAME",
+            v.kind == Verdict::kSame && Has(t, "STACK ADDRESS LEFT"), t);
+        g_leaveShift = 0u - LeaveDepth();
+        v = Run({one("leave_shifted", &LeaveOrig<kLeaveLocal, 0, 410, 4>, &LeaveOurs<kLeaveShifted, 0, 410, 5>, false)},
+                &t, listed);
+        Row("  ... another local in ours, at the same distance from the later entry only: DIFFERENT",
+            v.kind == Verdict::kDifferent && !Has(t, "STACK ADDRESS LEFT"), t);
+        const TestFunction nested =
+            many("leave_nested", &LeaveOrig<kLeaveLocal, 0, 410, 6>, &LeaveOurs<kLeaveLocal, 0, 410, 6>, Kind::kOnce,
+                 {Effect(outer, Cdecl(1), Value), Effect(show, Cdecl(1), Value)});
+        TestOptions byOuter = listed;
+        byOuter.stackAddresses = {{dword, "leave_outer"}};
+        v = Run({nested}, &t, byOuter);
+        Row("  ... left by an Effect callee inside another one, the outer one listed: SAME",
+            v.kind == Verdict::kSame && Has(t, "STACK ADDRESS LEFT at 0x00403668 by leave_outer"), t);
+        v = Run({nested}, &t, listed);
+        Row("  ... the inner one listed: DIFFERENT, and the difference says it is listed",
+            v.kind == Verdict::kDifferent && !Has(t, "STACK ADDRESS LEFT") && Has(t, "listed, but not every condition"),
+            t);
+        v = Run({one("leave_fault", &LeaveOrig<kLeaveLocal, 0, 410, 7>, &LeaveOurs<kLeaveLocal, 0, 410, 7>, false)}, &t,
+                listed);
+        Row("  ... both sides fault afterwards in half of the calls, at the same place: DIFFERENT, those (only a call "
+            "that returned may count as the same)",
+            v.kind == Verdict::kDifferent && Has(t, "ours fault (read 00000020"), t);
+        v = Run({one("leave_stale", &LeaveOrig<kLeaveLocal, 0, 15, 8>, &LeaveOurs<kLeaveLocal, 0, 15, 8>, false)}, &t,
+                inDeclared);
+        Row("  ... left by the callee in one call, by something else in a call without it: DIFFERENT",
+            v.kind == Verdict::kDifferent, t);
+        v = Run({one("leave_ours_back", &LeaveOrig<kLeaveLocal, 0, 15, 0>, &LeaveOurs<kLeaveNext, 0, 15, 10>, false)}, &t,
+                inDeclared);
+        Row("  ... only ours changes it afterwards, to the very local: DIFFERENT",
+            v.kind == Verdict::kDifferent && !Has(t, "STACK ADDRESS LEFT"), t);
+        const TestFunction swapped =
+            many("leave_swapped", &LeaveOrig<kLeaveBelow, 0, 410, 0>, &LeaveOurs<kLeaveBelow, 0, 410, 3>, Kind::kOnce,
+                 {Effect(show, Cdecl(1), Value), Effect(show2, Cdecl(1), Value)});
+        v = Run({swapped}, &t, listed);
+        Row("  ... left by the listed callee in the original's side, by another at the same distance in ours: not "
+            "counted as the same",
+            v.kind == Verdict::kDifferent && !Has(t, "STACK ADDRESS LEFT"), t);
+        TestOptions bothCallees = listed;
+        bothCallees.stackAddresses = {{dword, "leave_show2"}, {dword, "leave_show"}};
+        bothCallees.alsoRegistered = {second.reg};
+        v = Run({same}, &t, bothCallees);
+        Row("  ... the dword listed for two callees, left by the second one listed: SAME",
+            v.kind == Verdict::kSame && Has(t, "STACK ADDRESS LEFT at 0x00403668 by leave_show: "), t);
+        // A function that is not once-only and reaches the Effect callee through another function of the exe, in a run
+        // that compares a once-only one too.
+        TestOptions notOnce = inDeclared;
+        notOnce.calleeArgs = {{"leave_between", 1}};
+        v = Run({many("leave_once_one", &LeaveOrig<kLeaveLocal, 0, 15, 0>, &LeaveOurs<kLeaveLocal, 0, 15, 0>, Kind::kOnce,
+                      {Effect(show, Cdecl(1), Value)}),
+                 many("leave_stateful", &LeaveOrig<kLeaveLocal, 0, 15, 9>, &LeaveOurs<kLeaveLocal, 0, 15, 9>,
+                      Kind::kStateful, {Twice(between)})},
+                &t, notOnce);
+        Row("  ... in a function that is not once-only: DIFFERENT",
+            v.kind == Verdict::kDifferent && !Has(t, "leave_stateful: STACK ADDRESS LEFT"), t);
+        TestOptions escaped;
+        escaped.kindRules = true;
+        v = Run({many("leave_escape", &LeaveEscapeOrig, &LeaveEscapeOurs, Kind::kOnce, {Effect(escape, Cdecl(1), Value)})},
+                &t, escaped);
+        Row("an Effect callee left without its return: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "left without its return"), t);
+        TestOptions registered = listed;
+        registered.kindRules = false;
+        registered.alsoRegistered = {
+            RegWritesCalls("leave_registered", &LeaveShow, V(&LeaveShow), Kind::kStateful, Declared(), {})};
+        v = Run({same}, &t, registered);
+        Row("an Effect callee that is a registration of the build too: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "is a registration of the build"), t);
+        TestOptions overlap = listed;
+        overlap.stackAddresses = {{dword, "leave_show"}, {dword - 3, "leave_show"}};
+        v = Run({same}, &t, overlap);
+        Row("two listed dwords that share a byte: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "shares bytes"), t);
+        TestOptions tooMany = listed;
+        tooMany.stackAddresses.clear();
+        for (int i = 0; i < 17; ++i) {
+            tooMany.stackAddresses.push_back({kData + 0x800 + 4 * static_cast<DWORD>(i), "leave_show"});
+        }
+        v = Run({same}, &t, tooMany);
+        Row("more listed dwords than the tool follows: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "more stack addresses are allowed"), t);
+        TestOptions arena = listed;
+        arena.stackAddresses = {{dword, "leave_show"}, {ArenaBase(kBase, kSize), "leave_show"}};
+        v = Run({same}, &t, arena);
+        Row("a stack address listed in the memory after the image: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "which is not in the image"), t);
+        TestOptions nobody = listed;
+        nobody.stackAddresses = {{dword, "no_such_callee"}};
+        v = Run({same}, &t, nobody);
+        Row("a stack address listed for a callee no registration has as an Effect: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "no registration's Effect callee"), t);
+        TestOptions outOfImage = listed;
+        outOfImage.stackAddresses = {{kBase + kSize - 3, "leave_show"}};
+        v = Run({same}, &t, outOfImage);
+        Row("a stack address listed outside the image (three of its bytes inside): INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "which is not in the image"), t);
     }
     std::printf("SELF-TEST: %s (%d of %d rows gave their result)\n", g_failed ? "FAILED" : "PASSED", g_rows - g_failed,
                 g_rows);

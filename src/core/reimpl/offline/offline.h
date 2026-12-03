@@ -11,7 +11,7 @@
 //
 // One comparison (Feed::Compare): the entry registers, flags and the stack below fixed; the original runs; the pages it
 // wrote are kept and put back; ours runs (its branch marks counted); the union of the pages the two wrote is compared
-// byte for byte; every byte either side changed must be in the registration's declared memory (a pure one writes
+// byte for byte (but for a listed StackAddress, below); every byte either side changed must be in the registration's declared memory (a pure one writes
 // nothing) when the input is in the domain the registration's memory was worked out for; the pages are put back. A
 // fault, a stuck call (a time limit) and an import reached are outcomes, compared like the rest. Every import slot leads
 // to its own stub that ends the call ("truncated"): nothing outside the image ever runs.
@@ -135,10 +135,33 @@ struct Inputs {
 // that it was called, and in which order. An Effect(site, convention, ...) callee needs none: its arguments, and how
 // each is compared (its value, the bytes it points to, or not at all), are in the registration. While an Effect
 // callee runs, what it writes outside the caller's declared memory is counted, not judged (the two sides' bytes are
-// still compared); what the function itself writes around it is judged as always.
+// still compared, but for a listed StackAddress); what the function itself writes around it is judged as always.
 struct CalleeArgs {
     const char *name; // the Site's name
     int args;
+};
+
+// A dword in which an Effect callee leaves the address of a local variable of its own (it stores a pointer to a buffer
+// on its stack in a global). The two sides enter the callee with the stack at different depths, so the number it
+// leaves differs although both ran the same code of the exe. Such a dword counts as the same only when everything
+// below holds; anything else is compared byte for byte as all memory is:
+//   - the address and the callee are in the game layer's list (an empty list: nothing is ever allowed), and the
+//     function being compared is once-only itself;
+//   - in each side the dword was last changed while that callee ran as the outermost Effect callee, and is as it left
+//     it when the call ended (a change by the function itself, before or after, does not count as the callee's).
+//     Whether it changed is seen from its value as a whole at every entry and return of an outermost Effect callee: a
+//     store of the value already there, or of some of its bytes back and forth in between, is not seen (what is there
+//     at the end is the same then);
+//   - in each side the value lies in the callee's own frame or below it: under the stack pointer it was entered with
+//     and inside the thread's stack (a pointer to its arguments, or to a local of its caller, is refused);
+//   - the value minus that stack pointer (the one of the entry during which the dword was changed, not of a later
+//     one) is the same in the two sides: the same local of the same code;
+//   - both sides returned normally (a call that ended in a fault or at an import in both is compared as all are).
+// Every time it is used is counted and printed with the address. What the address points to is dead stack after the
+// return and is not compared (it is not in the image).
+struct StackAddress {
+    DWORD address;      // the dword
+    const char *effect; // the Effect callee's Site name
 };
 
 // What the game layer gives.
@@ -151,6 +174,8 @@ struct Game {
     int inputCount;
     const CalleeArgs *calleeArgs;
     int calleeArgCount;
+    const StackAddress *stackAddresses;
+    int stackAddressCount;
 };
 
 // The program's main: parses the command line (see the usage it prints), starts itself again with the image's range
@@ -186,6 +211,7 @@ struct TestOptions {
     bool breakSentinel = false;   // overwrite a sentinel of the tool's own state
     DWORD timeoutMs = 300;
     std::vector<CalleeArgs> calleeArgs;
+    std::vector<StackAddress> stackAddresses;
     std::vector<const Replaced *> alsoRegistered; // registrations of the build that are not compared in this run
     std::vector<ImportModel> models; // besides the program's own
     bool dropPatches = false;     // lose the callees' entry patches when the image is put back (must be seen)

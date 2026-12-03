@@ -6,6 +6,7 @@
 #include "games/emperor/options_original.h"
 #include "games/emperor/options_window.h"
 #include "games/emperor/resolution.h"
+#include "games/emperor/side_info.h"
 
 #include <cstring>
 #include <vector>
@@ -73,6 +74,7 @@ struct Carved {
 } g_carved;
 
 core::diag::Feature g_feature{"side panel extras (games/emperor/side_extras)"};
+core::diag::Feature g_rowsFeature{"side panel rows (games/emperor/side_info)"};
 
 bool ShownNow()
 {
@@ -152,10 +154,12 @@ void Redraw()
     *kScreenRedraw = 1;
 }
 
-// The side panel's own spacing: the words above, the arrows apart, a wide button (the game's are wide).
+// The side panel's own spacing: the words above, the arrows apart, a wide button (the game's are wide). The rows are in the
+// side panel's small letters, 13 high: 14 a row, 13 where that is what makes them fit.
 const se::Game kGame("emperor", g_feature, se::Look(se::Pads(17, 18, 14, 15, 10, 11), 0, 24, 6, 5, 48, 80), &ShownNow,
                      &City, &Canvas, &DrawPanel, &Mouse, &emperor::options_original::GameSpeed,
-                     &emperor::options_original::SetGameSpeed, &Paused, &TogglePause, &SpeedLabel, &Begin, &Redraw);
+                     &emperor::options_original::SetGameSpeed, &Paused, &TogglePause, &SpeedLabel, &Begin, &Redraw,
+                     g_rowsFeature, core::ui::side_rows::Look(14, 13, 15, 0, 0, 11), &emperor::side_info::Read);
 
 void __cdecl ContentDraw_detour()
 {

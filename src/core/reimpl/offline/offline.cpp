@@ -215,6 +215,18 @@ struct Patch {
 // of the callee's return address at its entry. Nothing here allocates: it runs inside the call.
 constexpr int kFxMaxDepth = 64, kFxMaxRef = 256;
 constexpr size_t kFxMaxPages = 8192;
+
+// The dwords of the game's StackAddress list, followed through one side: their value as each stretch ended, and who
+// changed them last.
+constexpr int kMaxStackAddresses = 16;
+struct LeftAddress {
+    u32 last = 0;   // the dword as the last stretch ended (at first: as the side started)
+    int patch = -1; // the outermost Effect callee during which it was changed last (-1: by the function, or not at all)
+    u32 entry = 0;  // the stack pointer that callee was entered with (its return address is there)
+};
+std::vector<StackAddress> g_stackAddresses; // at most kMaxStackAddresses
+u32 g_stackLow = 0;                         // the lowest address of the thread's stack reservation
+
 struct Fx {
     bool on = false;   // the run patches an Effect callee
     int depth = 0;     // Effect callees running now, one inside the other
@@ -223,6 +235,9 @@ struct Fx {
     DWORD outside = 0; // the first byte written outside the declared memory in a stretch that is the function's own
     long samePages = 0;
     long effectBytes = 0; // bytes the Effect callees changed outside the declared memory
+    int outer = -1;       // the outermost Effect callee running (or the last one that ran): its entry patch
+    u32 outerEntry = 0;   // the stack pointer it was entered with
+    LeftAddress leftAt[kMaxStackAddresses];
     u32 returns[kFxMaxDepth];
     size_t pageCount = 0;
     u32 pages[kFxMaxPages]; // every page written in this side so far
@@ -375,6 +390,8 @@ __attribute__((force_align_arg_pointer)) void __cdecl CalleeEntered(u32 i, const
             if (g_fx.depth == 0) {
                 g_fxStretch(false); // what was written up to here is the function's own
                 ++g_fx.entered;
+                g_fx.outer = static_cast<int>(i);
+                g_fx.outerEntry = static_cast<u32>(reinterpret_cast<std::uintptr_t>(frame + 9));
             }
             g_fx.returns[g_fx.depth++] = frame[9];
             const_cast<u32 *>(frame)[9] = reinterpret_cast<u32>(g_fxReturnStub);
@@ -515,6 +532,10 @@ LONGLONG Freq()
 DWORD WINAPI WorkerMain(void *p)
 {
     g_workerThread = GetCurrentThreadId();
+    MEMORY_BASIC_INFORMATION stack{};
+    g_stackLow = VirtualQuery(&stack, &stack, sizeof(stack))
+                     ? static_cast<u32>(reinterpret_cast<std::uintptr_t>(stack.AllocationBase))
+                     : 0xffffffffu; // (no address is then in the stack: nothing is allowed)
     (*static_cast<const std::function<void()> *>(p))();
     return 0;
 }
@@ -927,6 +948,8 @@ struct Side {
     bool fx = false;
     DWORD fxOutside = 0;
     long fxSamePages = 0, fxEffectBytes = 0, fxEntered = 0;
+    LeftAddress fxLeft[kMaxStackAddresses];
+    u32 fxOuterEntry = 0;
 };
 
 struct Diff {
@@ -956,6 +979,8 @@ struct Stats {
     // Effect callees: how many the original entered (outermost), and the bytes they changed outside the declared
     // memory (counted, not judged).
     long effectEntered = 0, effectBytes = 0;
+    // By entry of the game's StackAddress list: the calls in which the dword differed and counted as the same.
+    long stackLeft[kMaxStackAddresses] = {};
     // A coverage run: the calls of the original, by how they ended.
     long coverCalls = 0, coverReturned = 0;
     u32 tailSentinel = kSentinel;
@@ -1324,6 +1349,12 @@ public:
         g_fx.outside = 0;
         g_fx.samePages = 0;
         g_fx.effectBytes = 0;
+        g_fx.outer = -1;
+        g_fx.outerEntry = 0;
+        for (size_t i = 0; i < g_stackAddresses.size(); ++i) {
+            g_fx.leftAt[i] = {};
+            g_fx.leftAt[i].last = DwordAt(g_stackAddresses[i].address);
+        }
         g_fx.pageCount = 0;
         g_fx.refCount = 0;
         fxSelf = this;
@@ -1370,9 +1401,16 @@ public:
             side->fxSamePages = g_fx.samePages;
             side->fxEffectBytes = g_fx.effectBytes;
             side->fxEntered = g_fx.entered;
+            std::copy(g_fx.leftAt, g_fx.leftAt + kMaxStackAddresses, side->fxLeft);
+            side->fxOuterEntry = g_fx.outerEntry;
             if (g_fx.overflow) {
                 Fail(std::string(cur->reg->name) + ": more Effect callees inside one another, or more pages written "
                      "around them, than the tool follows");
+            }
+            if (c.outcome == kNormal && g_fx.depth > 0) {
+                // It left without its return (which is how its end is caught): what the function wrote afterwards was
+                // counted as the callee's, so nothing of this call can be judged.
+                Fail(std::string(cur->reg->name) + ": an Effect callee was left without its return");
             }
         }
         else {
@@ -1470,7 +1508,56 @@ public:
             }
             std::memcpy(g_fx.ref + static_cast<size_t>(slot) * kPage, now, kPage);
         }
+        for (size_t i = 0; i < g_stackAddresses.size(); ++i) {
+            LeftAddress &l = g_fx.leftAt[i];
+            const u32 now = DwordAt(g_stackAddresses[i].address);
+            if (now != l.last) {
+                l.last = now;
+                l.patch = effect ? g_fx.outer : -1;
+                l.entry = effect ? g_fx.outerEntry : 0;
+            }
+        }
         ResetWatch();
+    }
+
+    u32 DwordAt(DWORD address) const
+    {
+        u32 v = 0;
+        std::memcpy(&v, img + (address - base), 4);
+        return v;
+    }
+    // A value in the frame of a callee entered with the stack pointer entry, or below it.
+    static bool InOwnFrame(u32 value, u32 entry)
+    {
+        return value >= g_stackLow && value < entry;
+    }
+    // The entry of the game's StackAddress list whose dword holds the byte at a and counts as the same although it
+    // differs (every condition of StackAddress); -1 when there is none.
+    int AllowedStackAddress(DWORD a, const Side &so, const Side &sn) const
+    {
+        if (cur->reg->impl.kind != Kind::kOnce) {
+            return -1;
+        }
+        if (!so.fx || !sn.fx) {
+            return -1; // (fxLeft is then an earlier call's)
+        }
+        if (so.call.outcome != kNormal || sn.call.outcome != kNormal) {
+            return -1;
+        }
+        for (size_t i = 0; i < g_stackAddresses.size(); ++i) {
+            const StackAddress &s = g_stackAddresses[i];
+            if (a < s.address || a - s.address >= 4) {
+                continue;
+            }
+            const LeftAddress &o = so.fxLeft[i], &n = sn.fxLeft[i];
+            const bool callee = o.patch >= 0 && o.patch == n.patch &&
+                                g_patches[static_cast<size_t>(o.patch)].name == s.effect;
+            if (callee && InOwnFrame(o.last, o.entry) && InOwnFrame(n.last, n.entry) &&
+                o.last - o.entry == n.last - n.entry) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
     }
 
     // Memory that is the call's own besides the registration's: what the input handed in, and what the allocation
@@ -1875,6 +1962,8 @@ public:
         std::sort(all.begin(), all.end());
         all.erase(std::unique(all.begin(), all.end()), all.end());
         DWORD stateDiff = 0;
+        u32 allowed = 0; // the entries of the StackAddress list that differ and count as the same (a bit each)
+        std::string looksLeft;
         for (u32 p : all) {
             const u8 *o = shadow + p * kPage;
             for (size_t i = 0; i < so.pages.size(); ++i) {
@@ -1886,12 +1975,35 @@ public:
             const u8 *n = img + p * kPage;
             if (std::memcmp(o, n, kPage) != 0) {
                 for (DWORD k = 0; k < kPage; ++k) {
-                    if (o[k] != n[k]) {
-                        stateDiff = base + p * kPage + k;
-                        break;
+                    if (o[k] == n[k]) {
+                        continue;
                     }
+                    const int entry = AllowedStackAddress(base + p * kPage + k, so, sn);
+                    if (entry >= 0) {
+                        allowed |= 1u << entry;
+                        continue;
+                    }
+                    stateDiff = base + p * kPage + k;
+                    // Said with the difference, never allowed: the dword holds in each side an address in the last
+                    // Effect callee's frame, at the same distance from its entry. (A hint only: an earlier callee's, or
+                    // one not aligned, is not recognized.)
+                    const DWORD at = k & ~3u;
+                    u32 vo = 0, vn = 0;
+                    std::memcpy(&vo, o + at, 4);
+                    std::memcpy(&vn, n + at, 4);
+                    if (so.fx && sn.fx && InOwnFrame(vo, so.fxOuterEntry) && InOwnFrame(vn, sn.fxOuterEntry) &&
+                        vo - so.fxOuterEntry == vn - sn.fxOuterEntry) {
+                        const bool listed =
+                            std::any_of(g_stackAddresses.begin(), g_stackAddresses.end(),
+                                        [&](const StackAddress &s) { return s.address == base + p * kPage + at; });
+                        looksLeft = " (a stack address an Effect callee left at " + Hex(base + p * kPage + at) + "? " +
+                                    (listed ? "listed, but not every condition holds)" : "not in the list)");
+                    }
+                    break;
                 }
-                break;
+                if (stateDiff) {
+                    break;
+                }
             }
         }
         // The declared memory: the original's writes decide whether the declaration covers the domain; ours alone
@@ -1995,7 +2107,7 @@ public:
             differs = true;
         }
         else if (stateDiff) {
-            Record(in, "the memory written differs", so, sn, stateDiff);
+            Record(in, ("the memory written differs" + looksLeft).c_str(), so, sn, stateDiff);
             differs = true;
         }
         else if (oo == kNormal) {
@@ -2044,6 +2156,9 @@ public:
                 ++st.rangeOutsideOutOfDomain;
             }
         }
+        for (size_t i = 0; i < g_stackAddresses.size(); ++i) {
+            st.stackLeft[i] += (allowed >> i) & 1u;
+        }
         if (oo == kNormal && on == kNormal) {
             ++st.compared;
             if (st.comparedByPhase.size() <= static_cast<size_t>(phaseIndex)) {
@@ -2091,7 +2206,9 @@ public:
         if (repro) {
             notes.push_back(std::string("input ") + std::to_string(mySeq) + " of " + cur->reg->name + ": original " +
                             OutcomeText(so) + ", ours " + OutcomeText(sn) +
-                            (stateDiff ? ", first different byte " + Hex(stateDiff) : ", the memory written the same"));
+                            (stateDiff ? ", first different byte " + Hex(stateDiff)
+                             : allowed ? ", the memory written the same but for a listed stack address"
+                                       : ", the memory written the same"));
             reproDone = true;
             Check();
             return false;
@@ -2439,6 +2556,7 @@ struct RunConfig {
     std::vector<std::string> importNames;
     std::string reserved;
     std::vector<CalleeArgs> calleeArgs;
+    std::vector<StackAddress> stackAddresses;
     std::vector<const Replaced *> registrations; // every registration of the build (also those not compared now)
     bool kindRules = true; // the registrations' kinds judged as the game's install judges them
 };
@@ -2517,7 +2635,17 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             details.push_back(std::string("  ") + f.reg->name + ": Effect callees: the original entered " +
                               std::to_string(st.effectEntered) + "; they changed " + std::to_string(st.effectBytes) +
                               " byte(s) outside the declared memory (counted, not judged; the two sides' bytes are "
-                              "compared as all others)");
+                              "compared as all others, but for a stack address left, below)");
+        }
+        for (size_t i = 0; i < g_stackAddresses.size(); ++i) {
+            const long own = st.stackLeft[i] + f.ends.stackLeft[i];
+            const long all = f.all.stackLeft[i] + f.endsAll.stackLeft[i];
+            if (own || all) {
+                details.push_back(std::string("  ") + f.reg->name + ": STACK ADDRESS LEFT at " +
+                                  Hex(g_stackAddresses[i].address) + " by " + g_stackAddresses[i].effect +
+                                  ": differs and counts as the same (the same local of its frame) in " +
+                                  std::to_string(own) + " call(s), with every registration ours " + std::to_string(all));
+            }
         }
         if (st.eaxOutsideMask || st.ecxDiffs || st.edxDiffs || st.flagsDiffs) {
             std::snprintf(line, sizeof(line),
@@ -2960,6 +3088,14 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             j += ",\"outside_declared_outside_domain\":" + std::to_string(st.rangeOutsideOutOfDomain);
             j += ",\"effect_entered\":" + std::to_string(st.effectEntered) +
                  ",\"effect_outside_declared_bytes\":" + std::to_string(st.effectBytes);
+            j += ",\"stack_addresses_left\":[";
+            for (size_t k = 0; k < g_stackAddresses.size(); ++k) {
+                j += std::string(k ? "," : "") + "{\"address\":" + std::to_string(g_stackAddresses[k].address) +
+                     ",\"effect\":" + JsonString(g_stackAddresses[k].effect) +
+                     ",\"calls\":" + std::to_string(st.stackLeft[k] + f.ends.stackLeft[k]) +
+                     ",\"all_ours_calls\":" + std::to_string(f.all.stackLeft[k] + f.endsAll.stackLeft[k]) + "}";
+            }
+            j += "]";
             j += ",\"seconds\":" + std::to_string(st.seconds);
             j += ",\"marks\":[";
             for (size_t k = 0; k < st.marks.size(); ++k) {
@@ -3030,6 +3166,7 @@ void WritePatchStub(u8 *s, int i)
 void InstallPatches(Session &s, const RunConfig &cfg)
 {
     g_patches.clear();
+    g_stackAddresses.clear();
     bool any = false;
     for (const Fn &f : s.fns) {
         any = any || f.reg->calls.count > 0;
@@ -3105,6 +3242,13 @@ void InstallPatches(Session &s, const RunConfig &cfg)
                 info.args = c.convention.args;
                 info.patch = add(c.site->address, c.site->name, info.args, c.convention.conv == Conv::kThiscall,
                                  nullptr);
+                for (const Replaced *r : cfg.registrations) {
+                    if (r->address == c.site->address) {
+                        // (The game's install refuses it: an Effect callee is the original.)
+                        s.Fail(std::string(f.reg->name) + ": its Effect callee " + c.site->name +
+                               " is a registration of the build (" + r->name + ")");
+                    }
+                }
                 Patch &p = g_patches[static_cast<size_t>(info.patch)];
                 p.effect = true;
                 std::memcpy(p.ways, c.record, sizeof(p.ways));
@@ -3126,6 +3270,41 @@ void InstallPatches(Session &s, const RunConfig &cfg)
     for (const Replaced *r : cfg.registrations) {
         bytesMatch(r->name, r->address, r->expect);
         add(r->address, r->name, -1, false, r->impl.fn);
+    }
+    // The dwords a stack address may be left in: each in the image, its callee an Effect callee of a registration (a
+    // mistyped name would otherwise allow nothing without a word). One that is not is not followed. The same dword may
+    // be listed for two callees; two dwords that share bytes may not.
+    for (const StackAddress &a : cfg.stackAddresses) {
+        bool named = false;
+        const auto look = [&](const Replaced *r) {
+            for (int k = 0; k < r->calls.count; ++k) {
+                const Callee &c = r->calls.list[k];
+                named = named || (c.kind == CalleeKind::kEffect && std::strcmp(c.site->name, a.effect) == 0);
+            }
+        };
+        for (const Replaced *r : cfg.registrations) {
+            look(r);
+        }
+        for (const Fn &f : s.fns) {
+            look(f.reg);
+        }
+        if (!named) {
+            s.Fail(std::string("a stack address is allowed for ") + a.effect + ", which is no registration's Effect callee");
+        }
+        else if (a.address < s.base || a.address - s.base > s.size - 4) {
+            s.Fail("a stack address is allowed at " + Hex(a.address) + ", which is not in the image");
+        }
+        else if (std::any_of(g_stackAddresses.begin(), g_stackAddresses.end(), [&](const StackAddress &b) {
+                     return a.address != b.address && a.address - b.address + 3u < 7u;
+                 })) {
+            s.Fail("a stack address is allowed at " + Hex(a.address) + ", which shares bytes with another one listed");
+        }
+        else if (g_stackAddresses.size() >= static_cast<size_t>(kMaxStackAddresses)) {
+            s.Fail("more stack addresses are allowed than the tool follows");
+        }
+        else {
+            g_stackAddresses.push_back(a);
+        }
     }
     // An argument count given for a callee no registration names is a mistake (a mistyped name would otherwise
     // leave that callee's arguments uncompared without a word).
@@ -3677,6 +3856,7 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     const auto cfgOwned = std::make_unique<RunConfig>();
     RunConfig &cfg = *cfgOwned;
     cfg.calleeArgs = o.calleeArgs;
+    cfg.stackAddresses = o.stackAddresses;
     cfg.kindRules = o.kindRules;
     for (const TestFunction &t : o.functions) {
         cfg.registrations.push_back(t.reg);
@@ -4119,6 +4299,9 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     if (!s.arena) {
         std::printf("OFFLINE: INVALID (the range after the image is not reserved)\n");
         return 3;
+    }
+    for (int i = 0; i < game.stackAddressCount; ++i) {
+        cfg.stackAddresses.push_back(game.stackAddresses[i]);
     }
     for (int i = 0; i < game.calleeArgCount; ++i) {
         cfg.calleeArgs.push_back(game.calleeArgs[i]);

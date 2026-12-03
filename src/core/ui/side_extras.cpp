@@ -30,7 +30,7 @@ bool g_setting = true;
 bool g_attached = false;
 bool g_automatic = false, g_asked = false;
 const Game *g_game = nullptr;
-int g_phase = -1;
+int g_phase = -1, g_phaseRows = -1;
 
 // What the block was drawn from (a change: drawn again).
 struct Shown {
@@ -52,6 +52,24 @@ struct Space {
     std::string label;
     Shown shown;
 } g_space;
+
+// The rows of information under the block.
+struct Rows {
+    bool read = false;                // data is from g_readAt
+    unsigned long long readAt = 0;
+    side_rows::Data data;
+    bool placed = false;              // the rest is of the space as last drawn by the game
+    Box area;                         // what they may touch: from under the block to the panel's end
+    int x = 0, w = 0, top = 0, room = 0;
+    bool laidOut = false;             // layout is for data, laidW and laidRoom
+    int laidW = 0, laidRoom = 0;
+    side_rows::Layout layout;
+    int drawnH = 0;                   // the rows of area drawn over
+    std::vector<unsigned short> under;
+} g_rows;
+unsigned long long (*g_clock)() = nullptr;
+int g_rowsLogged = 0, g_unemployedLogged = 0;
+constexpr int kRowsLogLimit = 60, kUnemployedLogLimit = 10;
 
 Part g_pressed = Part::None; // the button the left button went down on
 int g_asks = 0;
@@ -147,6 +165,188 @@ void DrawBlock(co::Painter &p, const Shown &s)
     const char *word = PauseWord(s.paused);
     p.Text(word, l.pause.x + (l.pause.w - p.TextWidth(word, co::Font::SideButton)) / 2, l.pause.y + look.buttonTextDown,
            co::Font::SideButton);
+}
+
+// ---- the rows under the block ----
+
+unsigned long long Clock()
+{
+    return g_clock ? g_clock() : GetTickCount64();
+}
+
+bool RowsOn()
+{
+    return core::diag::Enabled(*g_game->rowsFeature);
+}
+
+// The numbers of the unemployed change every day: after the first few, only changes of the other rows are logged.
+void LogRows(bool onlyUnemployed)
+{
+    int &logged = onlyUnemployed ? g_unemployedLogged : g_rowsLogged;
+    if (logged >= (onlyUnemployed ? kUnemployedLogLimit : kRowsLogLimit)) {
+        return;
+    }
+    ++logged;
+    std::string line;
+    const auto add = [&line](const side_rows::Row &r) {
+        if (!r.name.empty()) {
+            line += (line.empty() ? "" : "; ") + r.name + (r.value.empty() ? "" : "=" + r.value);
+        }
+    };
+    add(g_rows.data.unemployed);
+    add(g_rows.data.army);
+    for (const side_rows::Block &b : g_rows.data.blocks) {
+        line += "; [" + b.title + "]";
+        for (const side_rows::Row &r : b.rows) {
+            add(r);
+        }
+    }
+    core_log("%s: side extras: rows: %s%s", g_game->log, line.c_str(),
+             !onlyUnemployed && g_rowsLogged == kRowsLogLimit ? " (later changes are not logged)" : "");
+}
+
+bool RowsDue(unsigned long long now)
+{
+    return !g_rows.read || now - g_rows.readAt >= kRowsEvery;
+}
+
+// Reads them when they are older than kRowsEvery. True: they changed.
+bool ReadRows()
+{
+    const unsigned long long now = Clock();
+    if (!RowsDue(now)) {
+        return false;
+    }
+    side_rows::Data data;
+    g_game->rows(&data);
+    const bool changed = !g_rows.read || !(data == g_rows.data);
+    g_rows.read = true;
+    g_rows.readAt = now;
+    if (changed) {
+        const bool others = !g_rows.laidOut || !(data.army == g_rows.data.army) || !(data.blocks == g_rows.data.blocks);
+        g_rows.data = std::move(data);
+        g_rows.laidOut = false;
+        LogRows(!others);
+    }
+    return changed;
+}
+
+void CopyRows(const Canvas &c, bool keep, int h)
+{
+    const Box &a = g_rows.area;
+    for (int y = 0; y < h; ++y) {
+        unsigned short *screen = c.px + static_cast<size_t>(a.y + y) * c.pitch + a.x;
+        unsigned short *kept = &g_rows.under[static_cast<size_t>(y) * a.w];
+        std::memcpy(keep ? kept : screen, keep ? screen : kept, a.w * sizeof(unsigned short));
+    }
+}
+
+co::Font LettersFont(side_rows::Letters l)
+{
+    switch (l) {
+    case side_rows::Letters::Value: return co::Font::SideRowValue;
+    case side_rows::Letters::Warning: return co::Font::SideRowWarning;
+    case side_rows::Letters::Title: return co::Font::SideLabel;
+    default: return co::Font::SideRowName;
+    }
+}
+
+void LayOutRows(co::Painter &p)
+{
+    if (g_rows.laidOut && g_rows.laidW == g_rows.w && g_rows.laidRoom == g_rows.room) {
+        return; // some screens have the space drawn on every frame
+    }
+    g_rows.laidOut = true;
+    g_rows.laidW = g_rows.w;
+    g_rows.laidRoom = g_rows.room;
+    g_rows.layout = side_rows::Choose(g_rows.data, g_game->rowsLook, g_rows.w, g_rows.room,
+                                      [&p](const std::string &t, side_rows::Letters l) {
+                                          return p.TextWidth(t.c_str(), LettersFont(l));
+                                      });
+}
+
+void DrawRows(co::Painter &p)
+{
+    using side_rows::Kind;
+    using side_rows::Letters;
+    const side_rows::Look &look = g_game->rowsLook;
+    int y = g_rows.top;
+    g_rows.drawnH = g_rows.layout.items.empty() ? 0 : std::min(g_rows.area.h, y + g_rows.layout.height + kMargin - g_rows.area.y);
+    for (const side_rows::Item &i : g_rows.layout.items) {
+        if (i.kind == Kind::Row) {
+            const co::Font name = LettersFont(i.row.warnName ? Letters::Warning : Letters::Name);
+            const co::Font value = LettersFont(i.row.warnValue ? Letters::Warning : Letters::Value);
+            p.Text(i.row.name.c_str(), g_rows.x, y + look.textDown, name);
+            if (!i.row.value.empty()) {
+                p.Text(i.row.value.c_str(), g_rows.x + g_rows.w - p.TextWidth(i.row.value.c_str(), value),
+                       y + (i.lines - 1) * g_rows.layout.pitch + look.textDown, value);
+            }
+        }
+        else if (i.kind == Kind::Title) {
+            p.Text(i.row.name.c_str(), g_rows.x, y + look.textDown, LettersFont(Letters::Title));
+        }
+        else if (i.kind == Kind::Line) {
+            p.Line(g_rows.x, y + side_rows::kLineAround + look.lineDown, g_rows.w);
+        }
+        y += i.h;
+    }
+}
+
+struct RowsCall {
+    Box panel;
+    core::diag::Restore keep;
+};
+
+// The space has just been drawn, and the block on it: the rows under it.
+void RowsDrawnNow(void *arg)
+{
+    RowsCall &call = *static_cast<RowsCall *>(arg);
+    Canvas c;
+    const Layout &l = g_space.layout;
+    if (!g_game->canvas(&c) || !l.shown || !l.labelled) { // the arrows alone: no room under them
+        return;
+    }
+    const int under = l.area.y + l.area.h; // kMargin below the block
+    const int end = call.panel.y + call.panel.h - g_game->rowsLook.bottom;
+    g_rows.area = Box{l.area.x, under, l.area.w, std::min(end + kMargin, call.panel.y + call.panel.h) - under};
+    g_rows.x = l.area.x + kMargin;
+    g_rows.w = l.area.w - 2 * kMargin;
+    g_rows.top = under - kMargin;
+    g_rows.room = end - g_rows.top;
+    if (!Inside(g_rows.area, c)) {
+        return;
+    }
+    ReadRows();
+    g_rows.under.resize(static_cast<size_t>(g_rows.area.w) * g_rows.area.h);
+    CopyRows(c, true, g_rows.area.h);
+    co::Painter &p = g_game->begin(call.keep);
+    LayOutRows(p);
+    DrawRows(p);
+    call.keep.Undo();
+    g_rows.placed = true;
+}
+
+// The city's screen: the rows drawn again where something in them changed.
+void RowsFrameNow(void *arg)
+{
+    RowsCall &call = *static_cast<RowsCall *>(arg);
+    Canvas c;
+    if (!g_game->canvas(&c) || !SameScreen(c) || !ReadRows()) {
+        return;
+    }
+    CopyRows(c, false, g_rows.drawnH);
+    co::Painter &p = g_game->begin(call.keep);
+    LayOutRows(p);
+    DrawRows(p);
+    call.keep.Undo();
+}
+
+// After a fault in the rows: they are off; the game draws its space again, with the panel and the block.
+void RowsFailed()
+{
+    g_rows.placed = false;
+    g_game->redraw();
+    core_log("%s: side extras: no rows of information after an error; the speed and the pause button stay", g_game->log);
 }
 
 struct DrawnCall {
@@ -296,9 +496,6 @@ void Failed()
     core_log("%s: side extras: off after an error; the space below the side panel as with the setting off", g_game->log);
 }
 
-const char *const kChoices[] = {"on", "off"};
-const char *const kChoiceLabels[] = {"on (shown)", "off (empty)"};
-
 } // namespace
 
 Part Layout::At(int x, int y) const
@@ -359,11 +556,11 @@ void RegisterSettings()
     using core::settings::Item;
     using core::settings::Type;
     const int i = core::settings::Register(Item{
-        "ui", "side_extras", "Side panel extras",
-        "Controls below the side panel, when the game is drawn taller than about 820 pixels. on (default): the game "
-        "speed with arrows to change it, and a pause button. off: no controls; the space is filled like the rest of the side "
-        "panel.",
-        Type::Choice, "on", Effect::Live, true, true, 0, 0, 0, nullptr, kChoices, kChoiceLabels, 2});
+        "ui", "side_extras", "Extra controls and info below side panel",
+        "on (default): adds game speed controls and info below the side panel, including unemployment, invasions, the status "
+        "of heroes or gods, and more. off: the regular side panel fills the space. Needs a game drawn taller than about 820 "
+        "pixels; the taller, the more is shown.",
+        Type::Bool, "on", Effect::Live, true, true, 0, 0, 0, nullptr, nullptr, nullptr, 0});
     core::settings::OnChange(i, [](int, const char *v, bool initial) {
         const bool before = On();
         g_setting = std::strcmp(v, "off") != 0;
@@ -400,6 +597,7 @@ void Attach(const Game &game, bool installed, const char *why)
         return;
     }
     g_phase = core::diag::perf::Register("side panel extras (ours)", core::diag::perf::Thread::Game);
+    g_phaseRows = core::diag::perf::Register("side panel rows (ours)", core::diag::perf::Thread::Game);
     LogState();
 }
 
@@ -413,14 +611,25 @@ void SpaceDrawn(const Box &panel, bool controls)
     g_space.known = false;
     g_space.layout = Layout{};
     g_space.shown = Shown{};
+    g_rows.placed = false;
     g_asks = 0;
     if (!On()) {
         return;
     }
-    core::diag::perf::Scope scope(g_phase);
     DrawnCall c{panel, controls && g_game->shown(), {}};
-    if (!core::diag::Guarded(*g_game->feature, &DrawnNow, &c, &c.keep)) {
-        Failed();
+    {
+        core::diag::perf::Scope scope(g_phase);
+        if (!core::diag::Guarded(*g_game->feature, &DrawnNow, &c, &c.keep)) {
+            Failed();
+            return;
+        }
+    }
+    if (g_space.layout.shown && RowsOn()) {
+        core::diag::perf::Scope scope(g_phaseRows);
+        RowsCall r{panel, {}};
+        if (!core::diag::Guarded(*g_game->rowsFeature, &RowsDrawnNow, &r, &r.keep)) {
+            RowsFailed();
+        }
     }
 }
 
@@ -430,10 +639,20 @@ void EveryDraw()
         g_pressed = Part::None;
         return;
     }
-    core::diag::perf::Scope scope(g_phase);
-    FrameCall c;
-    if (!core::diag::Guarded(*g_game->feature, &FrameNow, &c, &c.keep)) {
-        Failed();
+    {
+        core::diag::perf::Scope scope(g_phase);
+        FrameCall c;
+        if (!core::diag::Guarded(*g_game->feature, &FrameNow, &c, &c.keep)) {
+            Failed();
+            return;
+        }
+    }
+    if (g_space.known && g_rows.placed && RowsOn() && RowsDue(Clock())) {
+        core::diag::perf::Scope scope(g_phaseRows);
+        RowsCall r{{}, {}};
+        if (!core::diag::Guarded(*g_game->rowsFeature, &RowsFrameNow, &r, &r.keep)) {
+            RowsFailed();
+        }
     }
 }
 
@@ -445,6 +664,11 @@ void EveryLoop()
     if (!core::diag::Guarded(*g_game->feature, &LoopNow, nullptr)) {
         Failed();
     }
+}
+
+void SetClockForTest(unsigned long long (*clock)())
+{
+    g_clock = clock;
 }
 
 bool PauseForRun()

@@ -9,6 +9,12 @@
 // arrows. The distances are each game's own (Look), and so are the panel behind the block and its place: the game layer
 // hands over where it is every time the game has drawn that space (SpaceDrawn).
 //
+// Under the block: rows of information (core/ui/side_rows: the unemployed, the enemy's army, heroes or gods), where there is
+// room for them. The game layer reads them from the game's memory only, at most every kRowsEvery milliseconds; they are
+// drawn again, over their own rows kept, only when one of them changed. A change of theirs never asks for the game's
+// background: the numbers change every day. They are a feature of their own: after a fault in them the panel, the speed and
+// the pause button stay.
+//
 // Shown and clicked are two things. Every screen of a city being played with a side panel shows the block (the city, the
 // windows and reports over it, troops, ships, the world map); only the city's own screen lets it be clicked, and only
 // there something on it lights. Screens without a city in progress (the campaign map, the editors) have the panel
@@ -35,6 +41,7 @@
 
 #include "core/diag/guard.h"
 #include "core/options/window.h"
+#include "core/ui/side_rows.h"
 
 #include <string>
 
@@ -75,6 +82,7 @@ struct Look {
 };
 
 constexpr int kArrowSize = 24, kButtonH = 25;
+constexpr unsigned kRowsEvery = 250; // milliseconds
 
 enum class Part { None, Slower, Faster, Pause };
 
@@ -119,13 +127,15 @@ struct Game {
     using Void_fn = void (*)();
     using Text_fn = std::string (*)();
     using Begin_fn = core::options::Painter &(*)(core::diag::Restore &keep);
+    using Rows_fn = void (*)(side_rows::Data *out);
 
     Game(const char *log, core::diag::Feature &feature, const Look &look, City_fn shown, City_fn city,
          Canvas_fn canvas, Frame_fn frame, Mouse_fn mouse, Int_fn speed, Set_fn setSpeed, Int_fn paused,
-         Void_fn togglePause, Text_fn speedLabel, Begin_fn begin, Void_fn redraw)
+         Void_fn togglePause, Text_fn speedLabel, Begin_fn begin, Void_fn redraw, core::diag::Feature &rowsFeature,
+         const side_rows::Look &rowsLook, Rows_fn rows)
         : log(log), feature(&feature), look(look), shown(shown), city(city), canvas(canvas), frame(frame), mouse(mouse),
           speed(speed), setSpeed(setSpeed), paused(paused), togglePause(togglePause), speedLabel(speedLabel),
-          begin(begin), redraw(redraw)
+          begin(begin), redraw(redraw), rowsFeature(&rowsFeature), rowsLook(rowsLook), rows(rows)
     {
     }
 
@@ -144,6 +154,9 @@ struct Game {
     Text_fn speedLabel;  // the game's own "Game speed"
     Begin_fn begin;      // ready to draw at screen places; what it changes of the game's is put into keep first
     Void_fn redraw;      // the whole screen drawn again on the next frame
+    core::diag::Feature *rowsFeature;
+    side_rows::Look rowsLook;
+    Rows_fn rows;        // the rows as they are now, read only; what makes no sense is left out (and logged once)
 };
 
 // Start-up, before the settings are loaded: [ui] side_extras.
@@ -168,6 +181,9 @@ void EveryLoop();
 // For an automatic run on any screen: the game paused, or let go on, as the pause button does it. False: not attached, or
 // no city in progress.
 bool PauseForRun();
+
+// The clock of the rows (milliseconds), for the offline test.
+void SetClockForTest(unsigned long long (*clock)());
 
 // Where the game asks its side panel's buttons. True: a button of ours acted (the click is used up).
 bool Input();

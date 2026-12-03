@@ -27,6 +27,18 @@ extern const char *const kCategoryDifficulty, *const kMenuDifficulty, *const kMe
 
 // The button below the side panel (core/ui/side_extras): while the game runs, while it is paused.
 extern const char *const kSidePause, *const kSideResume;
+// The rows under it (core/ui/side_rows). *Value, *Months and *Discontented are printf formats with the numbers' places.
+extern const char *const kSideUnemployed, *const kSideUnemployedValue, *const kSideWorkersNeeded;
+extern const char *const kSideEnemyArmy, *const kSideMonths, *const kSideOneMonth, *const kSideEnemiesAttacking,
+    *const kSideNoThreats;
+extern const char *const kSideHeroes, *const kSideGods, *const kSideDiscontented;
+// A sanctuary, from one being built to one whose god is willing to help.
+extern const char *const kSideBeingBuilt, *const kSideNeedsPriests, *const kSideNeedsSacrifice,
+    *const kSideAwaitingSacrifice, *const kSideJustBlessed, *const kSideWithOthers, *const kSideTooBusy,
+    *const kSideNotYet, *const kSideFinishingUp, *const kSideAlmostReady, *const kSideWillHelp;
+// A hero (Zeus): not called yet, on the way, in the city and away from it.
+extern const char *const kSideNotReady, *const kSideCanCome, *const kSideTraveling, *const kSideOnQuest,
+    *const kSideFighting, *const kSideInCity, *const kSideResting, *const kSideAtWar;
 
 // The Hotkeys window and "keep this setting?" (core/options Window::Texts; %s / %d as there).
 extern const char *const kHotkeysTitle, *const kColumnAction, *const kColumnKey, *const kColumnAlternative,

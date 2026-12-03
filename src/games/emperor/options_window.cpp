@@ -100,7 +100,7 @@ constexpr int kPanel = 0x20b, kInset = 0x20c, kButton = 0x202, kStrip = 0x202, k
 constexpr int kFrame = 0x212, kLine = 0x21f, kCheck = 0x220, kThumb = 0x204, kSmallOrbs = 0x007;
 constexpr int kArrowUp = 0x21b, kArrowDown = 0x21c, kArrowLeft = 0x21d, kArrowRight = 0x21e; // + 0 / 1 / 2
 constexpr int kFontNormal = 0x1e14, kFontGold = 0x1e15, kFontTitle = 0x1e12, kFontSmall = 0x1e16,
-              kFontRed = 0x1e19;
+              kFontRed = 0x1e19, kFontSmallGold = 0x1e17, kFontSmallRed = 0x1e1b;
 
 int Id(int group)
 {
@@ -120,7 +120,10 @@ int FontId(co::Font f)
     case co::Font::Accent: // one set of fonts for the light and the dark ground (white and gold on brown)
     case co::Font::Value: return Id(kFontGold);
     case co::Font::Title: return Id(kFontTitle);
-    case co::Font::Small: return Id(kFontSmall);
+    case co::Font::Small:
+    case co::Font::SideRowName: return Id(kFontSmall);
+    case co::Font::SideRowValue: return Id(kFontSmallGold);
+    case co::Font::SideRowWarning: return Id(kFontSmallRed);
     case co::Font::Disabled: return Id(kFontRed);
     default: return Id(kFontNormal);
     }

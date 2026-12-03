@@ -41,6 +41,7 @@
 #include "games/emperor/resolution.h"
 #include "games/emperor/scroll.h"
 #include "games/emperor/side_extras.h"
+#include "games/emperor/side_info.h"
 #include "core/ui/side_extras.h"
 #include "games/emperor/site.h"
 #include "games/emperor/smoke.h"
@@ -3027,6 +3028,165 @@ void SideExtras()
     At<int>(0x13f8e20) = 0;
 }
 
+// The rows below the side panel from Emperor's memory (games/emperor/side_info): the unemployed, which invasions are shown
+// (only what the game has told: its +0x57), the heroes' moods; numbers that make no sense. Nothing is written.
+BYTE *SideMem(DWORD address)
+{
+    return const_cast<BYTE *>(&At<BYTE>(address));
+}
+const char *__cdecl FakeLangSide(int group, int index)
+{
+    static const char *const kTexts[] = {"Nu Wa", "Shen Nong", "Huang Di", "Xi Wang Mu", "Zao Jun", "Guan Di", "Guan Yin",
+                                         "Bodhidharma", "Sun Wu Kong", "Confucius", "Sun Tzu", "Mencius", "Angry", "Unhappy",
+                                         "Neglected", "Contented", "Pleased", "Happy", "Joyful", "Exalted"};
+    return group == 185 && index >= 0 && index < 20 ? kTexts[index] : "";
+}
+
+void SideInfo()
+{
+    namespace sr = core::ui::side_rows;
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeLangSide));
+    emperor::options_original::AttachForTest();
+    static BYTE religions[4][0x70];
+    const auto hero = [](int r, int k) { return &religions[r][0x28 + k * 0x18]; };
+    const auto mood = [&](int number, int value, int state) {
+        BYTE *h = hero(number / 3, number % 3);
+        *reinterpret_cast<int *>(h + 0xc) = state;
+        *reinterpret_cast<int *>(h + 0x10) = number;
+        *reinterpret_cast<int *>(h + 0x14) = value;
+    };
+    for (int r = 0; r < 4; ++r) {
+        At<BYTE *>(0x1312f40 + r * 4) = religions[r];
+    }
+    const auto read = [] {
+        sr::Data d;
+        emperor::side_info::Read(&d);
+        return d;
+    };
+    sr::Data d = read();
+    Check(d.unemployed == sr::Row{"Unemployed", "0 (0%)"} && d.army == sr::Row{"No known threats", ""} && d.blocks.empty(),
+          "an empty city without religions: no one unemployed, no threats, no block");
+    At<int>(0x1312204) = 12;
+    At<int>(0x1312208) = 3;
+    Check(read().unemployed == sr::Row{"Unemployed", "12 (3%)"}, "the unemployed and their percentage");
+    At<int>(0x1312204) = 0;
+    At<int>(0x1312208) = 0;
+    At<int>(0x1312210) = 15;
+    Check(read().unemployed == sr::Row{"Workers needed", "15"}, "the workers needed");
+
+    // One invasion: leaves in month 4 of year +2, travels 8 months; the first year -200.
+    At<short>(0xc5cae0) = -200;
+    At<int>(0xc7eda0) = 3;
+    const auto event = [](int i) { return SideMem(0xc75098 + i * 0x10c); };
+    BYTE *e = event(1);
+    e[2] = 2;
+    e[3] = 4;
+    *reinterpret_cast<short *>(e + 0x14) = 2;
+    *reinterpret_cast<short *>(e + 0x2c) = 8;
+    const auto months = [&](int year, int month, int said, unsigned flags) {
+        At<int>(0xd623fc) = year;
+        At<int>(0xc82eec) = month;
+        e[0x57] = static_cast<BYTE>(said);
+        *reinterpret_cast<unsigned *>(e + 0x28) = flags;
+        const sr::Row row = read().army;
+        return row.name == "Enemy army" ? row.value : row.name;
+    };
+    const std::string none = "No known threats";
+    Check(months(-198, 3, 1, 0) == none && months(-198, 3, 4, 0) == none, "not left yet: not shown, whatever was said");
+    Check(months(-198, 4, 0, 0) == none, "just left, the game has not told of it yet: not shown");
+    Check(months(-198, 4, 1, 0) == "8 months" && months(-198, 6, 1, 0) == "6 months", "left and told (1): the months to go");
+    Check(months(-198, 6, 0x40, 0) == "6 months" && months(-198, 10, 4, 0) == "2 months" && months(-198, 11, 8, 0) == "1 month",
+          "told by the messages of 6, 2 months and 1 month");
+    Check(months(-198, 5, 2, 0) == none, "only the spy's report (no number in it): not shown");
+    Check(months(-197, 0, 1, 0) == none && months(-198, 0, 1, 0) == none, "a month of 0 is the twelfth: 0 to go, not shown");
+    *reinterpret_cast<short *>(e + 0x2c) = 10;
+    Check(months(-198, 0, 1, 0) == "2 months", "... with a longer way: 8 months gone in month 0, 2 to go");
+    *reinterpret_cast<short *>(e + 0x2c) = 8;
+    Check(months(-197, 1, 0x4d, 0) == none, "past its months: not shown");
+    Check(months(-198, 6, 0x4d, 4) == none, "over or called off: not shown, its marks still there");
+    Check(months(-198, 6, 0x41, 1) == none && months(-198, 6, 0x41, 0x20000) == none,
+          "a template record: not shown (the one message of the game's that is left out)");
+    *reinterpret_cast<short *>(e + 0x2c) = 3; // a short way: the message of 6 months comes before it leaves
+    Check(months(-198, 1, 0x40, 0) == "6 months" && months(-198, 2, 0x40, 0) == "5 months", "not left, told 6 months ahead (0x40): shown");
+    Check(months(-199, 12, 0x40, 0) == none, "... an old mark in a record used again: not from more than 6 months");
+    Check(months(-198, 1, 1, 0) == none && months(-198, 1, 0x40, 0x20000) == none, "... the other marks, a template: not shown");
+    Check(months(-198, 5, 4, 0) == "2 months", "... and after it left");
+    *reinterpret_cast<short *>(e + 0x2c) = 8;
+    BYTE *other = event(2);
+    std::memcpy(other, e, 0x10c);
+    *reinterpret_cast<short *>(other + 0x2c) = 4;
+    other[0x57] = 1;
+    Check(months(-198, 5, 1, 0) == "3 months", "two armies: the nearest");
+    other[2] = 5;
+    Check(months(-198, 5, 1, 0) == "7 months", "another kind of event: not an army");
+    At<int>(0xc7eda0) = 1;
+    Check(months(-198, 5, 1, 0) == none, "past the number of events: not looked at");
+    At<int>(0xc7eda0) = 3;
+    At<int>(0x1312564) = 5;
+    Check(months(-198, 5, 1, 0) == "Enemies attacking!" && read().army.warnName, "soldiers in the city: attacking, in red");
+    At<int>(0x1312564) = 0;
+
+    // The heroes, at each mood's limits.
+    religions[0][0x14] = 1;
+    mood(0, -50, 1);
+    mood(1, -40, 1);
+    mood(2, -21, 2);
+    d = read();
+    Check(d.blocks.size() == 1 && d.blocks[0].title == "Heroes" && d.blocks[0].rows.size() == 3 &&
+              d.blocks[0].rows[0] == sr::Row{"Nu Wa", "Angry", false, true} && d.blocks[0].rows[1].value == "Unhappy" &&
+              d.blocks[0].rows[2].value == "Unhappy",
+          "the ancestors: -50 Angry, -40 and -21 Unhappy, in red");
+    Check(d.blocks[0].counted == std::vector<sr::Row>{{"Angry", "1", true, true}, {"Unhappy", "2", true, true}} &&
+              d.blocks[0].upset == sr::Row{"Heroes", "3 discontented", false, true},
+          "... counted, worst first, and together");
+    mood(0, -41, 1);
+    mood(1, -20, 1);
+    mood(2, -1, 1);
+    d = read();
+    Check(d.blocks[0].rows[0].value == "Angry" && d.blocks[0].rows[1].value == "Neglected" && d.blocks[0].rows[2].value == "Neglected",
+          "-41 Angry, -20 and -1 Neglected");
+    const int at[] = {0, 20, 21, 40, 41, 60, 61, 80, 81, 150};
+    const char *const words[] = {"Contented", "Contented", "Pleased", "Pleased", "Happy", "Happy", "Joyful", "Joyful", "Exalted", "Exalted"};
+    bool right = true;
+    mood(0, 0, 1);
+    mood(1, 0, 0);
+    mood(2, 0, 0);
+    for (int i = 0; i < 10; ++i) {
+        mood(7, at[i], 2);
+        d = read();
+        right = right && d.blocks.size() == 1 && d.blocks[0].rows.size() == 2 && d.blocks[0].rows[1] == sr::Row{"Bodhidharma", words[i]} &&
+                d.blocks[0].upset.name.empty();
+    }
+    Check(right, "0 to 150: the other five words, not in red; only the heroes of this mission, the ancestors first");
+
+    // Numbers that make no sense: that block is left out, one line in the log.
+    mood(7, 151, 1);
+    Check(read().blocks.empty() && read().blocks.empty() && LogContains("not shown: the heroes"), "a mood of 151: no heroes");
+    mood(7, 5, 3);
+    Check(read().blocks.empty(), "a state of 3: no heroes");
+    mood(7, 5, 1);
+    At<BYTE *>(0x1312f48) = nullptr;
+    Check(read().blocks.empty(), "a religion missing: no heroes");
+    At<BYTE *>(0x1312f48) = religions[2];
+    Check(read().blocks.size() == 1, "... back again: shown");
+    At<int>(0x1312208) = 101;
+    Check(read().unemployed.name.empty() && read().army.name == "Enemy army" && LogContains("not shown: the unemployed"),
+          "101%: no row of the unemployed, the rest as before");
+    At<int>(0x1312208) = 0;
+    At<int>(0xc7eda0) = 141;
+    Check(read().army.name.empty() && LogContains("not shown: the enemy's army"), "141 events: no row of the army");
+    At<int>(0xc7eda0) = 3;
+    *reinterpret_cast<short *>(e + 0x2c) = 700;
+    Check(read().army.name.empty(), "more than 600 months: no row of the army");
+    *reinterpret_cast<short *>(e + 0x2c) = 8;
+    At<int>(0x1312564) = -1;
+    Check(read().army.name.empty(), "-1 soldiers: no row of the army");
+    At<int>(0x1312564) = 0;
+    const std::vector<BYTE> before(SideMem(0xc75090), SideMem(0xc7eda4));
+    read();
+    Check(std::memcmp(before.data(), SideMem(0xc75090), before.size()) == 0, "nothing of the events is written");
+}
+
 // The panel's frame: its rows, and (with the player's own pack) its pixels on the screen.
 void SidePanelFrame()
 {
@@ -3088,6 +3248,7 @@ const Scenario kScenarios[] = {
     {"difficulty_options", &DifficultyOptions},
     {"key_page", &KeyPage},
     {"side_panel_messages", &SidePanelMessages},
+    {"side_info", &SideInfo},
     {"side_extras", &SideExtras}, {"side_panel_frame", &SidePanelFrame},
 };
 
