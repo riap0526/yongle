@@ -28,7 +28,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
 - **Options window.** A settings window that looks like the game's own dialogs, made from the game's panels, buttons and font. It has the game's settings (game speed, scroll speed, autosave, messages, music, speech and sound volumes) and Yongle's settings together, on General, Video and Audio pages. Open it with **F6**, from the Options menu in the city (General Settings, Video, Audio, Hotkeys, Difficulty), or from **Options** on the main menu. Hover over a setting to see what it does. *Restore defaults* resets only the section you are looking at. At the bottom of the General page is your version of Yongle, with a *Check for updates* button: it opens the page of the latest version in your browser, so you can compare the two. Yongle itself does not use the internet. If you change the resolution or display scale, the game asks "Keep this setting?" and switches back after 15 seconds if you don't answer. The game's own settings are still saved in the game's files, so they are the same without Yongle.
 
-  ![The Options window, Video page](../screenshots/options-window.webp)
+  ![The Options window, General page](../screenshots/options-window.webp)
 
 - **Key rebinding** (Options > Hotkeys). You can change almost every key in the game (scrolling, rotating, speed, pause, building categories, overlays, bookmarks, army companies) and Yongle's own keys, with a main and an alternative key for each action. Click a key, then press the new one (Ctrl, Shift and Alt combinations work). Right-click a key to clear it. The mouse side buttons can be used too. If a key is already used, or the game needs it for itself, the window tells you instead of taking it. The default keys are the same as the original game, and the "Game paused" message shows your pause key.
 
@@ -59,10 +59,14 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
   ![The city zoomed out to 50 %, with the zoom message](../screenshots/city-zoom.webp)
 
 - **Colorblind mode.** While you place a building, the original shows green where you can build, yellow where you can build but the feng shui is poor, and red where you can't build. With color blindness, these can look the same. With Colorblind mode on (Options > Video > City), they are blue, orange with stripes, and dark gray. The tiles that large monuments mark are darker blue or light gray. Off by default. Nothing else in the game changes color.
+
+  ![Colorblind mode: blue where you can build, dark gray where you can't](../screenshots/colorblind.webp)
+  ![Colorblind mode: orange with stripes where the feng shui is poor](../screenshots/colorblind-feng-shui.webp)
+
 - **Steady game speed.** In the original, a big city at a high resolution runs slower, because the simulation waits for the drawing. Yongle catches up on the missed simulation steps (like Augustus), so the game runs at the speed you set at any resolution. Time spent in a window or the Pause menu is not caught up, so the city doesn't jump when you close it.
 - **Predictable 100 % speed.** In the original, 100 % runs as fast as your computer can draw. By default Yongle limits it to a steady speed, one step above 90 % (you can switch back to the original).
 - **The city keeps running while you scroll** (the original pauses it; you can switch this back).
-- **New messages keep coming when the message list is full.** The game keeps at most 1,000 messages. Once the list is full, the original drops every new message, so requests, tributes and other news never appear. Yongle removes the oldest message instead, so the list always has the newest 1,000. A message whose window has not opened yet, the one you have open, and the tutorial's messages are never removed. Nothing is shown when this happens. Saved games keep the same format and still load without Yongle. You can switch back to the original in Options > General > Messages (*Full message list*).
+- **Old messages are deleted automatically when the message list is full.** The game keeps at most 1,000 messages. Once the list is full, the original drops every new message, so requests, tributes and other news never appear. Yongle removes the oldest message instead, so the list always has the newest 1,000. A message whose window has not opened yet, the one you have open, and the tutorial's messages are never removed. Nothing is shown when this happens. Saved games keep the same format and still load without Yongle. You can switch back to the original in Options > General > Messages (*Full message list*).
 
 ## Sound
 

@@ -13,11 +13,12 @@ Back to the [README](../README.md). Plans change with what players report; ideas
 
 - **v0.2.1**: drag scrolling with the middle mouse button; the edge scrolling width; difficulty and auto defend in Options; a black frame for the menus; nature sounds played the way the game designed them; steady scroll speeds; a notice for other versions of the game; fixes for the empire map at 768 pixels high, odd resolutions, Esc and changing the resolution.
 
+- **v0.3.0**: game speed, pause and info below the side panel; colorblind mode for the building preview; new messages keep coming when the message list is full; Check for updates in Options; several messages at once in the side panel's message box; clearer speed settings; the top menus clickable across the whole row.
+
 ## Planned
 
 The order is not decided yet.
 
-- **Feng shui preview colors** that are easier to tell apart for color-blind players.
 - **Load and save windows of Yongle's own**, larger, with a preview of the saved city.
 - **Raising the original's limits.**
 - **Gameplay quality-of-life options** in the Options window, chosen with players' feedback.

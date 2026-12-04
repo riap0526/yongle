@@ -2,18 +2,28 @@
 
 All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on the [Releases](https://github.com/riap0526/yongle/releases) page. To upgrade, replace `ddraw.dll` and `ddraw.syms` in the game folder and keep your `emperor_engine.ini`: new settings take their defaults when they are missing (from 0.2.0 on, the file's descriptions are also brought up to date at the first start, with your values kept).
 
-## Unreleased
+## 0.3.0 (2026-12-04)
 
 ### Added
 
-- **New messages when the message list is full.** The game keeps at most 1,000 messages. Once the list was full, the original dropped every new message, so requests, tributes and other news never appeared. Now the oldest message is removed to make room. You can switch back in Options > General > Messages.
+- **Old messages are deleted automatically when the message list is full.** The game keeps at most 1,000 messages. Once the list was full, the original dropped every new message, so requests, tributes and other news never appeared. Now the oldest message is removed to make room. You can switch back in Options > General > Messages.
 - **Game speed, pause and info below the side panel.** When the game is drawn taller than about 820 pixels, the space below the side panel shows the game speed, a Pause button, unemployment, enemy armies on their way, and your heroes' moods. The taller, the more is shown. Turn it off in Options > General > Interface.
 - **Colorblind mode.** Colors that are easier to tell apart while you place a building. In the game, green, yellow and red show where you can build, where the feng shui is poor and where you can't build. With the new setting on, they are blue, orange with stripes and dark gray. Off by default: Options > Video > City.
-- **Check for updates.** Options > General shows your version of Yongle and has a button that opens the page of the latest version in your browser. Yongle itself does not use the internet.
+- **A "Check for updates" button.** Options > General shows your version of Yongle and has a button that opens the page of the latest version in your browser. Yongle itself does not use the internet.
+
+### Changed
+
+- **Clearer speed and frame settings.** The two game speed settings and Frame output are now described in plain words. Your settings stay the same.
+- **Several messages at once.** The side panel's message box now lists as many messages as fit. Click one to open it.
 
 ### Fixed
 
+- Items in the File and Options menus at the top of the screen could only be clicked near their left edge. Now the whole row works.
 - The log file could grow by gigabytes when the game was left running for days. Now it stays small.
+
+### Upgrade notes
+
+- New settings: `message_list_full` in `[gameplay]`, `colorblind_mode` in `[video]` and `side_extras` in `[ui]`. They take their defaults when they are missing; no setting was renamed.
 
 ## 0.2.1 (2026-11-23)
 
