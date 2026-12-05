@@ -56,6 +56,8 @@
 #include "games/emperor/display_options.h"
 #include "games/emperor/fullscreen.h"
 #include "games/emperor/game_menu.h"
+#include "core/options/save_host.h"
+#include "games/emperor/save_window.h"
 #include "core/sound/layer1.h"
 #include "core/sound/master_volume.h"
 #include "core/sound/sound.h"
@@ -271,6 +273,10 @@ int __cdecl LoopStep_detour()
     }
     if (emperor::game_menu::OnLoop() && emperor::options_window::IsOpen()) {
         return 0; // a confirmation answered No opened the pause menu again: no pass (the game stays paused)
+    }
+    emperor::save_window::OnLoop(); // a name chosen in our save window goes to the game now
+    if (emperor::options_window::IsOpen()) {
+        return 0; // a save declined (No to saving over a file) opened the window again: no pass
     }
     ++g_loops;
     DWORD now = timeGetTime();
@@ -533,6 +539,7 @@ extern "C" void emperor_register_settings(void)
     emperor::zoom::RegisterSettings();
     emperor::preview_colors::RegisterSettings(); // [video] colorblind_mode
     emperor::city_picture::RegisterSettings();
+    core::options::save_host::RegisterSettings(); // [ui] save_window_sort
     core::ui::side_extras::RegisterSettings(); // [ui] side_extras
     emperor::keys::RegisterSettings(); // 0.2.0 item 7: [keys], one setting per action
     // The settings file this version ships: an older file gets its descriptions (CMake embeds the file).
@@ -621,6 +628,7 @@ extern "C" void emperor_attach(void)
     static const core::sound::master_volume::VolumeGame kVolume(&emperor::options_original::ReapplyVolumes);
     core::sound::master_volume::Attach(kVolume); // [audio] master_volume: the game sets its stream volumes again
     emperor::side_extras::Attach(resolution); // [ui] side_extras: below the side panel, drawn with the window's painter
+    emperor::save_window::Attach();      // our Load / Save / Delete window (after the options window: its painter)
     emperor::game_menu::Attach();        // Esc and the pause menu (after the window; before the File menu)
     emperor::options_entry::Attach();    // after the window and options_original: the menus open the window
     emperor::keys::Attach();             // 0.2.0 item 7: the key bindings (F6 opens the options window)

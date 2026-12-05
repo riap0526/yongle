@@ -8,8 +8,10 @@
 #include "core/hook/hook.h"
 #include "core/log.h"
 #include "core/options/pause_menu.h"
+#include "core/options/save_host.h"
 #include "games/emperor/options_text.h"
 #include "games/emperor/options_window.h"
+#include "games/emperor/save_window.h"
 #include "games/emperor/site.h"
 #include <string>
 
@@ -27,10 +29,6 @@ constexpr int kYesNo = 4, kYes = 6;
 // What file_menu_leave_game 0x4493c0 calls after Yes: back to the main menu (or the campaign menu) / replay.
 const Site kLeaveToMenu{"leave_to_main_menu", 0x401260, {0x53, 0xe8, 0x5a, 0x78, 0x00, 0x00, 0x8b, 0xc8}};
 const Site kReplay{"replay_map", 0x42f500, {0x68, 0xea, 0xe2, 0x0d, 0x01, 0xe8, 0x36, 0x0a}};
-// The File menu's Load / Save / Delete game: the game's file dialog (game_screen 0x0d).
-const Site kLoad{"file_menu_load", 0x4014a0, {0x81, 0xec, 0x04, 0x01, 0x00, 0x00, 0x55, 0x56}};
-const Site kSave{"file_menu_save", 0x401660, {0x81, 0xec, 0x04, 0x01, 0x00, 0x00, 0x53, 0x56}};
-const Site kDelete{"file_menu_delete", 0x4017a0, {0x81, 0xec, 0x04, 0x01, 0x00, 0x00, 0x53, 0x56}};
 // What a right click on the city calls (screen_handle_input 0x538842): drops the building tool, back to game_screen 1
 // (from a selected company 0x48 or god 0x49); true when there was something to drop.
 const Site kCityCancel{"city_cancel_tool", 0x404880, {0x53, 0xe8, 0x1a, 0x20, 0x0c, 0x00, 0x8a, 0x1d}};
@@ -227,9 +225,10 @@ void RunPending(void *p)
     case Item::Replay: Replay(true); break;
     case Item::MainMenu: MainMenu(true); break;
     case Item::Exit: Exit(true); break;
-    case Item::Load: Function<Void_fn>(kLoad)(); break;
-    case Item::Save: Function<Void_fn>(kSave)(); break;
-    case Item::Delete: Function<Void_fn>(kDelete)(); break;
+    // Our save window (or the game's dialog); closed, it brings the pause menu back.
+    case Item::Load: core::options::save_host::FromPauseMenu(); emperor::save_window::MenuLoad(); break;
+    case Item::Save: core::options::save_host::FromPauseMenu(); emperor::save_window::MenuSave(); break;
+    case Item::Delete: core::options::save_host::FromPauseMenu(); emperor::save_window::MenuDelete(); break;
     }
 }
 
@@ -331,7 +330,7 @@ void __cdecl InputMouse_detour()
 
 bool Attach()
 {
-    const Site *sites[] = {&kModalDialog, &kLeaveToMenu, &kReplay, &kLoad, &kSave, &kDelete, &kCityCancel, &kInputMouse,
+    const Site *sites[] = {&kModalDialog, &kLeaveToMenu, &kReplay, &kCityCancel, &kInputMouse,
                            &kMapToCity, &kTextWidth};
     for (const Site *s : sites) {
         if (!Matches(*s)) {
@@ -339,6 +338,11 @@ bool Attach()
                      s->name, s->address);
             return false;
         }
+    }
+    if (!emperor::save_window::FileMenuMatches()) { // the pause menu's Load / Save / Delete call them
+        core_log("game menu: the File menu's Load / Save / Delete do not match; Esc, the pause menu and the File menu "
+                 "stay the game's");
+        return false;
     }
     if (!emperor::options_window::Available()) {
         core_log("game menu: the options window is not available; Esc and the File menu stay the game's");

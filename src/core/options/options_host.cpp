@@ -5,6 +5,7 @@
 #include "core/input/keys.h"
 #include "core/log.h"
 #include "core/options/menu_text.h"
+#include "core/options/save_host.h"
 #include "core/options/setting_rows.h"
 #include "core/settings/settings.h"
 #include "core/ui/hotkey.h"
@@ -306,14 +307,19 @@ void HandleNow(void *p)
     }
 }
 
-// The options window, or the pause menu under it (its input comes through here: one ModalInput slot).
+// The options window, the pause menu under it or the save window (their input comes through here: one ModalInput
+// slot). The save window opens from the pause menu's items only after the menu closed, so it is never under either.
 bool Active()
 {
-    return g_open || pm::Active();
+    return g_open || pm::Active() || save_host::IsOpen();
 }
 
 void OnMessage(UINT m, WPARAM w, LPARAM l, int x, int y)
 {
+    if (save_host::IsOpen()) {
+        save_host::HandleMessage(m, w, l, x, y); // it guards itself
+        return;
+    }
     if (!g_open) {
         pm::HandleMessage(m, w, l, x, y); // the pause menu alone (it guards itself)
         return;
@@ -438,7 +444,7 @@ bool OpenHotkeys()
 
 bool IsOpen()
 {
-    return g_open || pm::IsOpen();
+    return g_open || pm::IsOpen() || save_host::IsOpen();
 }
 
 bool WindowOpen()
@@ -457,6 +463,10 @@ bool PauseOptionsKey(unsigned vk, unsigned mods)
 
 void OnPresent(unsigned long caller)
 {
+    if (save_host::IsOpen()) {
+        save_host::OnPresent(caller);
+        return;
+    }
     if (!g_open) {
         pm::OnPresent(caller); // the pause menu alone
         return;

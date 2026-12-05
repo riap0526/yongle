@@ -2,6 +2,8 @@
 // game's own drawing functions and art, over the game's last frame, while the game is paused.
 #pragma once
 
+#include "core/options/options_host.h"
+#include "core/options/pause_menu.h"
 #include "core/options/window.h"
 
 #include <vector>
@@ -29,6 +31,11 @@ void OnPresent(unsigned long caller);
 // when attached (HasPainter). Game thread.
 bool HasPainter();
 core::options::Painter *OnScreen();
+
+// For the save window (games/emperor/save_window): the pause menu's game (painter, origin, drawing, sounds) and the
+// game's picture. Only when attached (HasPainter).
+const core::options::pause_menu::PauseGame &PauseGame();
+bool Frame(core::options::options_host::GameFrame *out);
 
 // For the offline test (src/games/emperor/test_restore.cpp): the Hotkeys window's page as it would be built now.
 std::vector<core::options::Page> KeyPagesForTest();

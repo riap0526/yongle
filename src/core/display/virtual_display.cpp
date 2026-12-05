@@ -856,7 +856,10 @@ bool PanelMessage(UINT m, WPARAM w, LPARAM l)
         core::ui::QueueMessage(m, w, l); // the panel waits for a new key: every key goes to it (also Esc)
         return true;
     }
-    if (!core::ui::IsOpen() && ModalActive() && core::ui::CapturingKey() && IsKeyMessage(m)) {
+    // The screenshot and report keys on a function key still work while a modal window takes typed text.
+    const bool shotOrReport = IsScreenshotHotkey(m, w) || IsReportHotkey(m, w);
+    if (!core::ui::IsOpen() && ModalActive() && IsKeyMessage(m) &&
+        (shotOrReport ? core::ui::CapturingKeyFor(static_cast<unsigned>(w)) : core::ui::CapturingKey())) {
         return false; // the modal window waits for a key (or it is still held): ModalMessage gives it every key
     }
     if (core::display::ActionKey *k = ActionKeyFor(m, w)) {

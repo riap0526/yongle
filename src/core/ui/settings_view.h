@@ -46,5 +46,10 @@ void SetListedElsewhere(const int *indices, int count);
 // too, so the window subclass gives it every key and our key polls leave them alone. settleVk: the key that ended the
 // wait (0 none), held until it is released, as for the panel.
 void SetOtherCapture(bool waiting, unsigned settleVk);
+// That other window takes typed text (the save window's name box), not one new key: the function keys F1 to F24 type
+// nothing, so CapturingKeyFor lets our hotkeys on them (the screenshot and report keys) work while it is open.
+void SetTypingCapture(bool typing);
+// Any thread: CapturingKey() for a key message's virtual key, false for a function key while the capture is typing.
+bool CapturingKeyFor(unsigned vk);
 
 } // namespace core::ui

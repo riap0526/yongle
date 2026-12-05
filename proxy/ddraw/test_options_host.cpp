@@ -39,9 +39,14 @@ namespace core::settings {
 void RequestSave() { ++g_saves; }
 void RunPending() {}
 int Find(const char *, const char *) { return -1; }
+// The save window (core/options/save_host, linked with the host; never opened here).
+int Register(const Item &) { return -1; }
+void Value(int, char *out, size_t size) { std::snprintf(out, size, "newest"); }
+void Request(int, const char *, bool) {}
 } // namespace core::settings
 namespace core::ui {
 void SetOtherCapture(bool, unsigned) {}
+void SetTypingCapture(bool) {}
 void SetListedElsewhere(const int *, int count) { g_listed = count; }
 } // namespace core::ui
 namespace core::options::setting_rows {

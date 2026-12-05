@@ -4,6 +4,7 @@
 #include "core/ui/side_extras.h"
 #include "core/settings/settings.h"
 #include "games/emperor/message_list.h"
+#include "games/emperor/save_window.h"
 #include "games/emperor/site.h"
 
 #include <cstdio>
@@ -131,7 +132,7 @@ bool Preview(const char *name)
 
 const char kActions[] =
     "win lose side_pause message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
-    "colorblind_on colorblind_off";
+    "colorblind_on colorblind_off save_load save_save save_delete";
 
 bool Action(const char *name, char *why, int size)
 {
@@ -144,6 +145,19 @@ bool Action(const char *name, char *why, int size)
             std::snprintf(why, size, "side_pause: side_extras is not attached, or no city in progress");
             return false;
         }
+        return true;
+    }
+    // The File menu's Load / Save / Delete game, as the menu calls them: our save window (or the game's dialog).
+    if (std::strcmp(name, "save_load") == 0) {
+        emperor::save_window::MenuLoad();
+        return true;
+    }
+    if (std::strcmp(name, "save_save") == 0) {
+        emperor::save_window::MenuSave();
+        return true;
+    }
+    if (std::strcmp(name, "save_delete") == 0) {
+        emperor::save_window::MenuDelete();
         return true;
     }
     if (std::strcmp(name, "message_list") == 0) {

@@ -670,6 +670,7 @@ void PanelClosed()
 std::atomic<unsigned> g_settleVk{0};
 
 std::atomic<bool> g_otherCapture{false}; // SetOtherCapture: another window of ours waits for a key
+std::atomic<bool> g_typing{false};       // SetTypingCapture: that window takes typed text
 
 bool CapturingKey()
 {
@@ -783,6 +784,19 @@ void SetOtherCapture(bool waiting, unsigned settleVk)
     if (!waiting && settleVk != 0) {
         g_settleVk = settleVk;
     }
+}
+
+void SetTypingCapture(bool typing)
+{
+    g_typing = typing;
+}
+
+bool CapturingKeyFor(unsigned vk)
+{
+    if (g_typing.load() && g_capture.load() < 0 && vk >= VK_F1 && vk <= VK_F24) {
+        return false; // a window taking typed text: the function keys type nothing, so our hotkeys on them still work
+    }
+    return CapturingKey();
 }
 
 } // namespace core::ui

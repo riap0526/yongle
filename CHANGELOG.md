@@ -2,6 +2,16 @@
 
 All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on the [Releases](https://github.com/riap0526/yongle/releases) page. To upgrade, replace `ddraw.dll` and `ddraw.syms` in the game folder and keep your `emperor_engine.ini`: new settings take their defaults when they are missing (from 0.2.0 on, the file's descriptions are also brought up to date at the first start, with your values kept).
 
+## Unreleased
+
+### Added
+
+- **A bigger window for loading, saving and deleting games.** It shows 20 saved games at a time, newest first or by name, with a filter box, and each file's name and save time on the right. Saving starts with your city's name, and names can be up to 50 letters. Deleted games go to the Recycle Bin.
+
+### Upgrade notes
+
+- New setting: `save_window_sort` in `[ui]`. It takes its default when it is missing; no setting was renamed.
+
 ## 0.3.0 (2026-12-04)
 
 ### Added

@@ -17,6 +17,13 @@
 #               speeds (no DLL; makes and removes test_game_options_tmp\)
 #   test_latest_page core/options/updates: the version line and "Check for updates" with a fake opener (no DLL; nothing
 #               is opened)
+#   test_save_files core/options/save_files: the save window's name rules, the filter, listing a folder, sorting and
+#               dates in Windows' patterns (no DLL; makes and removes test_save_files_tmp\; the Recycle Bin is not used)
+#   test_save_window core/options/save_window: the Load / Save / Delete window with a fake painter (selection, the
+#               filter, the name box, clicks, the double click, keys, the sort button, what is drawn) (no DLL)
+#   test_save_host core/options/save_host: the save window in a game on a fake game layer, through the options
+#               window's input slot (the hand-over to the game, a declined save, a file gone, Cancel, the sort setting,
+#               an error) (no DLL; makes and removes test_save_host_tmp\; the Recycle Bin is not used)
 #   test_display_dialog core/options/display_dialog: the Display options dialog on a fake game layer (scale steps,
 #               what it draws, its buttons, Cancel / OK / closed without OK) (no DLL; writes and removes engine.ini)
 #   test_ini   core/settings/ini_text: changing values in the ini, keeping everything else (no DLL)
@@ -153,6 +160,9 @@ Run 'test_options' 'emulated' @()
 Run 'test_options_host' 'emulated' @()
 Run 'test_game_options' 'emulated' @()
 Run 'test_latest_page' 'emulated' @()
+Run 'test_save_files' 'emulated' @()
+Run 'test_save_window' 'emulated' @()
+Run 'test_save_host' 'emulated' @()
 Run 'test_display_dialog' 'emulated' @()
 Run 'test_ini' 'emulated' @()
 Run 'test_settings' 'emulated' @()

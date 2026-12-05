@@ -4,7 +4,8 @@
 // window title, its pages, its Hotkeys page (or none) and the keys nobody may choose, in an OptionsGame (every field
 // required).
 //
-// Input: core::display::SetModalInput has one slot; Attach registers it here for the window and the pause menu (the
+// Input: core::display::SetModalInput has one slot; Attach registers it here for the window, the pause menu and the save
+// window (core/options/save_host, which gets every message and the drawing while it is open; the
 // pause menu's input goes to core/options/pause_menu while the window is not open).
 //
 // Failure: input, opening and drawing run under the guard "options window (core/options/options_host)"; when it
@@ -70,7 +71,7 @@ bool Open(int page, int category);
 bool OpenCategory(int page, const char *name);
 bool OpenHotkeys();
 
-bool IsOpen();       // the window or the pause menu: the game is paused and draws frames only
+bool IsOpen();       // the window, the pause menu or the save window: the game is paused and draws frames only
 bool WindowOpen();   // the window (or the Hotkeys window) itself
 
 // For the pause menu (PauseGame::optionsKey): the options key opens the window over the menu (General).

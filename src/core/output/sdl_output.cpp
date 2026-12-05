@@ -1245,7 +1245,7 @@ bool IsPanelKeyOut(unsigned vk, unsigned mods)
 
 bool KeyPressed(unsigned vk, unsigned keyMods, bool &wasDown)
 {
-    if (vk == 0 || IsPanelKeyOut(vk, keyMods) || core::ui::CapturingKey()) {
+    if (vk == 0 || IsPanelKeyOut(vk, keyMods) || core::ui::CapturingKeyFor(vk)) {
         wasDown = true; // a key pressed for the panel does not count once the panel stops waiting for one
         return false;
     }

@@ -1,0 +1,80 @@
+// Our save window in the game (Yongle and Pericles): core/options/save_window drawn with the game layer's Painter over
+// the game's picture while the game is paused, in place of the game's own Load / Save / Delete dialog. Nothing here
+// knows a game address: the game layer gives the saves folder, the city's name, the last name read or saved, the
+// game's titles and the call that hands a name to the game's own dialog code, in a SaveGame (every field required).
+//
+// What happens where: the game layer's File menu functions call Open instead of the game's dialog. The window picks a
+// file or a name. Load and Save close it and, at the start of the next game loop pass (RunPending, so the game's
+// function runs as it does from its own dialog), hand the name to the game: reading, saving, the game's own question
+// before saving over a file and going back to the city are the game's. A save the player declined (No to "overwrite?")
+// opens the window again with the name. Delete moves the file into the Recycle Bin here (core/options/save_files) and
+// the window stays open; a drive without a Recycle Bin keeps the file. Cancel closes the window: the game is where it
+// was (the city, or the campaign menu).
+//
+// Input: the options window's input slot (core/options/options_host passes messages here while this window is open);
+// while it is open the window takes every key (core::ui::SetOtherCapture), so letters typed into a name do not fire our
+// hotkeys; the screenshot and report keys on a function key still work (core::ui::SetTypingCapture).
+//
+// Failure: opening, input, drawing and the hand-over run under the guard "save window (core/options/save_host)";
+// when it trips the window closes, the screen is drawn again and Open returns false from then on (the game layer then
+// calls the game's own dialog).
+//
+// Threads: the game thread only.
+#pragma once
+
+#include <string>
+
+#include "core/options/options_host.h"
+#include "core/options/pause_menu.h"
+#include "core/options/save_files.h"
+#include "core/options/save_window.h"
+
+namespace core::options::save_host {
+
+struct SaveGame {
+    using Text_fn = std::string (*)();
+    using Texts_fn = void (*)(SaveTexts *texts); // the game's titles (by SaveMode) and its "File does not exist"
+    using Confirm_fn = bool (*)(SaveMode mode, const char *name); // true: the game read or saved it
+
+    SaveGame(const pause_menu::PauseGame &pause, Text_fn folder, Text_fn cityName, Text_fn lastName, Texts_fn texts,
+             Confirm_fn confirm, save_files::ExtraLetters extra, Font messageFont,
+             options_host::OptionsGame::Frame_fn frame)
+        : pause(pause), folder(folder), cityName(cityName), lastName(lastName), texts(texts), confirm(confirm),
+          extra(extra), messageFont(messageFont), frame(frame)
+    {
+    }
+
+    const pause_menu::PauseGame &pause; // the painter, origin, drawing, redraw, sounds (as the options window)
+    Text_fn folder;    // the saves folder (the game's own save_dir_path: no '\' at the end; one is added)
+    Text_fn cityName;  // the player's city ("" when there is none): Save's starting name
+    Text_fn lastName;  // the name last read or saved ("" none): Save's starting name without a city name
+    Texts_fn texts;
+    Confirm_fn confirm; // hands the name to the game's dialog code (Load, Save)
+    save_files::ExtraLetters extra; // the letters the game's text box takes beyond ASCII
+    Font messageFont; // a message in place of the title, as the game's dialog shows "File does not exist"
+    options_host::OptionsGame::Frame_fn frame; // the game's picture (the one under the window is put back)
+};
+
+// Start-up, before the settings are loaded: [ui] save_window_sort (the order the window starts in).
+void RegisterSettings();
+
+// Game layer, once, after its Painter's art is checked.
+void Attach(const SaveGame &game);
+bool Available(); // attached and not switched off after an error
+
+// Game thread (the game's File menu function): opens the window. false: not available (call the game's dialog).
+bool Open(SaveMode mode);
+// Before the game layer's pause menu item calls the File menu function: the window it opens goes back to the pause menu
+// when it is closed (Cancel) or a save is done (a load goes to the city).
+void FromPauseMenu();
+bool IsOpen();
+
+// For core/options/options_host (one input slot): this window's input while it is open.
+void HandleMessage(UINT m, WPARAM w, LPARAM l, int x, int y);
+// Before the game's frame is presented: draws the window over it (options_host passes it on while this is open).
+void OnPresent(unsigned long caller);
+
+// The start of each game loop pass: hands a chosen name to the game (see the header).
+void RunPending();
+
+} // namespace core::options::save_host

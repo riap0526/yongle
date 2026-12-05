@@ -1,0 +1,564 @@
+#include "core/options/save_window.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace core::options {
+namespace {
+
+namespace sf = core::options::save_files;
+using W = SaveWindow;
+
+// The parts, in window coordinates (see the header).
+constexpr int kMargin = 24, kTile = 16;
+constexpr int kBoxY = W::kY + 48, kBoxH = 32;
+constexpr int kListX = W::kX + kMargin, kListY = W::kY + 92, kListW = 364, kListH = 432;
+constexpr int kScrollX = kListX + kListW + 8, kScrollW = 32;
+constexpr int kClearX = kScrollX, kClearW = 32;
+constexpr int kRightX = kScrollX + kScrollW + 8, kRightW = W::kX + W::kW - kMargin - kRightX;
+constexpr int kBottomY = W::kY + W::kH - 41, kButtonH = 25;
+constexpr int kSortX = W::kX + kMargin, kSortW = 176, kButtonW = 96, kButtonGap = 8;
+constexpr int kCancelX = W::kX + W::kW - kMargin - kButtonW, kActionX = kCancelX - kButtonW - kButtonGap;
+constexpr int kArrow = 24, kThumb = 26;
+constexpr unsigned kDoubleClickMs = 500;
+constexpr unsigned kBlinkMs = 530; // the text cursor's half period (Windows' default)
+constexpr int kVkBack = 0x08, kVkReturn = 0x0d, kVkEscape = 0x1b, kVkPrior = 0x21, kVkNext = 0x22, kVkEnd = 0x23,
+              kVkHome = 0x24, kVkLeft = 0x25, kVkUp = 0x26, kVkRight = 0x27, kVkDown = 0x28, kVkDelete = 0x2e;
+
+bool In(int x, int y, int rx, int ry, int rw, int rh)
+{
+    return x >= rx && y >= ry && x < rx + rw && y < ry + rh;
+}
+
+int BoxX(SaveMode m)
+{
+    (void)m;
+    return kListX;
+}
+
+int BoxW(SaveMode m)
+{
+    return m == SaveMode::Save ? W::kW - 2 * kMargin : kListW;
+}
+
+bool SameName(const std::string &a, const std::string &b)
+{
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        char x = a[i], y = b[i];
+        x = (x >= 'A' && x <= 'Z') ? static_cast<char>(x - 'A' + 'a') : x;
+        y = (y >= 'A' && y <= 'Z') ? static_cast<char>(y - 'A' + 'a') : y;
+        if (x != y) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The text cut to a width with "..." (measured as names are drawn).
+std::string Fit(Painter &p, const std::string &text, int width, Font f)
+{
+    if (p.NameTextWidth(text.c_str(), f) <= width) {
+        return text;
+    }
+    std::string s = text;
+    while (!s.empty() && p.NameTextWidth((s + "...").c_str(), f) > width) {
+        s.pop_back();
+    }
+    while (!s.empty() && s.back() == ' ') {
+        s.pop_back();
+    }
+    return s + "...";
+}
+
+std::string Format(const std::string &pattern, const std::string &value)
+{
+    std::string out = pattern;
+    const size_t at = out.find("%s");
+    if (at != std::string::npos) {
+        out.replace(at, 2, value);
+    }
+    return out;
+}
+
+} // namespace
+
+int SaveWindow::VisibleRows()
+{
+    return (kListH - 16) / kRowH;
+}
+
+void SaveWindow::SetNameRules(const sf::ExtraLetters &extra, unsigned acp, int maxLength)
+{
+    extra_ = extra;
+    acp_ = acp;
+    maxLength_ = maxLength;
+}
+
+void SaveWindow::Open(SaveMode mode, std::vector<sf::Entry> files, sf::Order order, const std::string &name)
+{
+    mode_ = mode;
+    order_ = order;
+    files_ = std::move(files);
+    sf::Sort(files_, order_);
+    box_ = mode == SaveMode::Save ? name.substr(0, static_cast<size_t>(std::max(0, maxLength_))) : std::string();
+    caret_ = box_.size();
+    message_.clear();
+    selected_ = -1;
+    first_ = 0;
+    hover_ = pressed_ = HitAt{};
+    dragging_ = false;
+    lastClickRow_ = -1;
+    request_ = SaveRequest{};
+    Refilter();
+    if (mode == SaveMode::Save) {
+        Edit();
+    }
+    else if (mode == SaveMode::Load) {
+        for (int i = 0; i < RowCount(); ++i) { // the newest file the game can open, as the game's own default
+            if (Row(i).openable) {
+                Select(i);
+                break;
+            }
+        }
+    }
+}
+
+void SaveWindow::SetFiles(std::vector<sf::Entry> files)
+{
+    const sf::Entry *was = SelectedEntry();
+    const std::string name = was ? was->name : std::string();
+    files_ = std::move(files);
+    sf::Sort(files_, order_);
+    Refilter();
+    selected_ = -1;
+    for (int i = 0; i < RowCount(); ++i) {
+        if (!name.empty() && Row(i).name == name) {
+            selected_ = i;
+        }
+    }
+    SetFirst(first_);
+}
+
+const sf::Entry *SaveWindow::SelectedEntry() const
+{
+    return selected_ >= 0 && selected_ < RowCount() ? &Row(selected_) : nullptr;
+}
+
+void SaveWindow::Refilter()
+{
+    shown_.clear();
+    const bool filter = mode_ != SaveMode::Save;
+    for (size_t i = 0; i < files_.size(); ++i) {
+        if (!filter || sf::Matches(files_[i].name, box_)) {
+            shown_.push_back(static_cast<int>(i));
+        }
+    }
+}
+
+void SaveWindow::Select(int row)
+{
+    selected_ = (row >= 0 && row < RowCount()) ? row : -1;
+    if (selected_ >= 0) {
+        ScrollTo(selected_);
+        if (mode_ == SaveMode::Save && Row(selected_).openable) { // a file to save over: its name in the box
+            box_ = Row(selected_).name;
+            caret_ = box_.size();
+        }
+    }
+}
+
+void SaveWindow::Edit()
+{
+    if (mode_ == SaveMode::Save) {
+        selected_ = -1; // the file of that name, if there is one (saving over it asks first, as the game does)
+        for (int i = 0; i < RowCount(); ++i) {
+            if (SameName(Row(i).name, box_)) {
+                selected_ = i;
+                ScrollTo(i);
+            }
+        }
+        return;
+    }
+    const sf::Entry *was = SelectedEntry();
+    const std::string name = was ? was->name : std::string();
+    Refilter();
+    selected_ = -1;
+    for (int i = 0; i < RowCount(); ++i) {
+        if (Row(i).name == name) {
+            selected_ = i;
+        }
+    }
+    if (selected_ < 0 && !box_.empty() && RowCount() > 0 && mode_ == SaveMode::Load) {
+        selected_ = 0; // the first that holds the filter
+    }
+    SetFirst(0);
+    if (selected_ >= 0) {
+        ScrollTo(selected_);
+    }
+}
+
+int SaveWindow::MaxFirst() const
+{
+    return std::max(0, RowCount() - VisibleRows());
+}
+
+void SaveWindow::SetFirst(int first)
+{
+    first_ = std::clamp(first, 0, MaxFirst());
+}
+
+void SaveWindow::ShowFrom(int first)
+{
+    SetFirst(first);
+    if (selected_ >= 0) {
+        ScrollTo(selected_);
+    }
+}
+
+void SaveWindow::ScrollTo(int row)
+{
+    if (row < first_) {
+        SetFirst(row);
+    }
+    else if (row >= first_ + VisibleRows()) {
+        SetFirst(row - VisibleRows() + 1);
+    }
+}
+
+int SaveWindow::ThumbY() const
+{
+    const int span = kListH - 60 - kThumb, maxFirst = MaxFirst();
+    return kListY + 30 + (maxFirst > 0 ? first_ * span / maxFirst : 0);
+}
+
+SaveWindow::HitAt SaveWindow::At(int x, int y) const
+{
+    HitAt h;
+    if (In(x, y, BoxX(mode_), kBoxY, BoxW(mode_), kBoxH)) {
+        h.hit = Hit::Box;
+    }
+    else if (mode_ != SaveMode::Save && In(x, y, kClearX, kBoxY + 4, kClearW, kButtonH)) {
+        h.hit = Hit::Clear;
+    }
+    else if (In(x, y, kListX, kListY + 8, kListW, VisibleRows() * kRowH)) {
+        const int row = first_ + (y - kListY - 8) / kRowH;
+        if (row < RowCount()) {
+            h.hit = Hit::Row;
+            h.row = row;
+        }
+    }
+    else if (In(x, y, kScrollX + 4, kListY + 4, kArrow, kArrow)) {
+        h.hit = Hit::ArrowUp;
+    }
+    else if (In(x, y, kScrollX + 4, kListY + kListH - 28, kArrow, kArrow)) {
+        h.hit = Hit::ArrowDown;
+    }
+    else if (In(x, y, kScrollX + 3, ThumbY(), kThumb, kThumb)) {
+        h.hit = Hit::Thumb;
+    }
+    else if (In(x, y, kScrollX, kListY + 30, kScrollW, kListH - 60)) {
+        h.hit = Hit::Track;
+        h.above = y < ThumbY() ? -1 : 1;
+    }
+    else if (In(x, y, kSortX, kBottomY, kSortW, kButtonH)) {
+        h.hit = Hit::Sort;
+    }
+    else if (In(x, y, kActionX, kBottomY, kButtonW, kButtonH)) {
+        h.hit = Hit::Action;
+    }
+    else if (In(x, y, kCancelX, kBottomY, kButtonW, kButtonH)) {
+        h.hit = Hit::Cancel;
+    }
+    return h;
+}
+
+bool SaveWindow::ActionEnabled() const
+{
+    const sf::Entry *e = SelectedEntry();
+    switch (mode_) {
+    case SaveMode::Load: return e != nullptr && e->openable;
+    case SaveMode::Delete: return e != nullptr;
+    case SaveMode::Save: return sf::Openable(box_, maxLength_) && (e == nullptr || e->openable);
+    }
+    return false;
+}
+
+void SaveWindow::Request(SaveRequest::Kind kind, std::string name)
+{
+    request_.kind = kind;
+    request_.mode = mode_;
+    request_.name = std::move(name);
+}
+
+void SaveWindow::DoAction()
+{
+    if (!ActionEnabled()) {
+        return;
+    }
+    switch (mode_) {
+    case SaveMode::Load: Request(SaveRequest::Confirm, SelectedEntry()->name); break;
+    case SaveMode::Save: Request(SaveRequest::Confirm, box_); break;
+    case SaveMode::Delete: Request(SaveRequest::Delete, SelectedEntry()->file); break;
+    }
+}
+
+void SaveWindow::ToggleSort()
+{
+    const sf::Entry *was = SelectedEntry();
+    const std::string name = was ? was->name : std::string();
+    order_ = order_ == sf::Order::Newest ? sf::Order::Name : sf::Order::Newest;
+    sf::Sort(files_, order_);
+    Refilter();
+    selected_ = -1;
+    for (int i = 0; i < RowCount(); ++i) {
+        if (!name.empty() && Row(i).name == name) {
+            selected_ = i;
+        }
+    }
+    SetFirst(0);
+    if (selected_ >= 0) {
+        ScrollTo(selected_);
+    }
+    Request(SaveRequest::SortChanged);
+}
+
+SaveRequest SaveWindow::Take()
+{
+    SaveRequest r = request_;
+    request_ = SaveRequest{};
+    return r;
+}
+
+void SaveWindow::MouseMove(int x, int y)
+{
+    if (dragging_) {
+        const int span = kListH - 60 - kThumb, maxFirst = MaxFirst();
+        if (span > 0 && maxFirst > 0) {
+            const int pos = std::clamp(y - dragOffset_ - kListY - 30, 0, span);
+            SetFirst((pos * maxFirst + span / 2) / span);
+        }
+        return;
+    }
+    hover_ = At(x, y);
+}
+
+void SaveWindow::MouseDown(int x, int y, unsigned nowMs)
+{
+    message_.clear();
+    const HitAt h = At(x, y);
+    pressed_ = h;
+    switch (h.hit) {
+    case Hit::Row: {
+        const bool twice = h.row == lastClickRow_ && nowMs - lastClickMs_ <= kDoubleClickMs;
+        lastClickRow_ = h.row;
+        lastClickMs_ = nowMs;
+        if (twice && mode_ != SaveMode::Delete) { // a double click reads or saves; never deletes
+            Select(h.row);
+            if (mode_ == SaveMode::Save) {
+                Edit();
+            }
+            DoAction();
+            lastClickRow_ = -1;
+            break;
+        }
+        Select(h.row);
+        if (mode_ == SaveMode::Save) {
+            Edit();
+        }
+        break;
+    }
+    case Hit::ArrowUp: SetFirst(first_ - 1); break;
+    case Hit::ArrowDown: SetFirst(first_ + 1); break;
+    case Hit::Track: SetFirst(first_ + h.above * VisibleRows()); break;
+    case Hit::Thumb:
+        dragging_ = true;
+        dragOffset_ = y - ThumbY();
+        break;
+    case Hit::Clear:
+        box_.clear();
+        caret_ = 0;
+        Edit();
+        break;
+    case Hit::Box: caret_ = box_.size(); break;
+    default: break;
+    }
+}
+
+void SaveWindow::MouseUp(int x, int y)
+{
+    dragging_ = false;
+    const HitAt h = At(x, y);
+    if (h.hit == pressed_.hit) {
+        switch (h.hit) {
+        case Hit::Sort: ToggleSort(); break;
+        case Hit::Action: DoAction(); break;
+        case Hit::Cancel: Request(SaveRequest::Close); break;
+        default: break;
+        }
+    }
+    pressed_ = HitAt{};
+}
+
+void SaveWindow::Wheel(int notches)
+{
+    SetFirst(first_ - notches * 3);
+}
+
+void SaveWindow::RightClick()
+{
+    Request(SaveRequest::Close);
+}
+
+void SaveWindow::Key(int vk, bool ctrl)
+{
+    (void)ctrl;
+    message_.clear();
+    switch (vk) {
+    case kVkEscape: Request(SaveRequest::Close); break;
+    case kVkReturn: DoAction(); break;
+    case kVkUp: Select(selected_ < 0 ? 0 : std::max(0, selected_ - 1)); if (mode_ == SaveMode::Save) Edit(); break;
+    case kVkDown: Select(selected_ < 0 ? 0 : std::min(RowCount() - 1, selected_ + 1)); if (mode_ == SaveMode::Save) Edit(); break;
+    case kVkPrior: SetFirst(first_ - VisibleRows()); break;
+    case kVkNext: SetFirst(first_ + VisibleRows()); break;
+    case kVkLeft: caret_ = caret_ > 0 ? caret_ - 1 : 0; break;
+    case kVkRight: caret_ = std::min(box_.size(), caret_ + 1); break;
+    case kVkHome: caret_ = 0; break;
+    case kVkEnd: caret_ = box_.size(); break;
+    case kVkBack:
+        if (caret_ > 0) {
+            box_.erase(caret_ - 1, 1);
+            --caret_;
+            Edit();
+        }
+        break;
+    case kVkDelete:
+        if (caret_ < box_.size()) {
+            box_.erase(caret_, 1);
+            Edit();
+        }
+        break;
+    default: break;
+    }
+}
+
+void SaveWindow::Char(unsigned char c)
+{
+    if (!sf::Typable(c, extra_, acp_) || static_cast<int>(box_.size()) >= maxLength_) {
+        return;
+    }
+    if (c == ' ' && box_.empty()) {
+        return; // a name does not start with a space
+    }
+    message_.clear();
+    box_.insert(caret_, 1, static_cast<char>(c));
+    ++caret_;
+    Edit();
+}
+
+void SaveWindow::Draw(Painter &p, unsigned nowMs)
+{
+    const bool caretOn = ((nowMs - caretMs_) / kBlinkMs) % 2 == 0;
+    p.Panel(kX, kY, kW, kH);
+    const bool msg = !message_.empty();
+    const std::string &title = msg ? message_ : texts_.title[static_cast<int>(mode_)];
+    const Font tf = msg ? messageFont_ : Font::Title;
+    p.Text(title.c_str(), kX + (kW - p.TextWidth(title.c_str(), tf)) / 2, kY + 12, tf);
+
+    // The box: Save's name across the window; Load's and Delete's filter above the list with a clear button.
+    const int bx = BoxX(mode_), bw = BoxW(mode_);
+    p.Inset(bx, kBoxY, bw, kBoxH);
+    const int inner = bw - 24;
+    if (box_.empty() && mode_ != SaveMode::Save) {
+        p.Text(texts_.filter.c_str(), bx + 12, kBoxY + 10, Font::Label);
+        if (caretOn) {
+            p.Caret(bx + 12, kBoxY + 10, Font::Label); // under the hint's first letter
+        }
+    }
+    else {
+        // What is in view: from the start, or so that the caret is at the right end when the text is longer.
+        size_t from = 0;
+        while (from < caret_ && p.NameTextWidth(box_.substr(from, caret_ - from).c_str(), Font::Label) > inner - 4) {
+            ++from;
+        }
+        std::string view = box_.substr(from);
+        while (!view.empty() && p.NameTextWidth(view.c_str(), Font::Label) > inner) {
+            view.pop_back();
+        }
+        p.NameText(view.c_str(), bx + 12, kBoxY + 10, Font::Label);
+        const int cx = bx + 12 + p.NameTextWidth(box_.substr(from, caret_ - from).c_str(), Font::Label) + 1;
+        if (caretOn) {
+            p.Caret(cx, kBoxY + 10, Font::Label);
+        }
+    }
+    if (mode_ != SaveMode::Save) {
+        p.ButtonBar(kClearX, kBoxY + 4, kClearW, hover_.hit == Hit::Clear ? 1 : 0);
+        p.Text("X", kClearX + (kClearW - p.TextWidth("X", Font::Normal)) / 2, kBoxY + 10, Font::Normal);
+    }
+
+    // The list.
+    p.Inset(kListX, kListY, kListW, kListH);
+    for (int k = 0; k < VisibleRows() && first_ + k < RowCount(); ++k) {
+        const int row = first_ + k, ry = kListY + 8 + k * kRowH;
+        const sf::Entry &e = Row(row);
+        Font f = Font::Label;
+        if (row == selected_) {
+            p.Strip(kListX + 6, ry, (kListW - 12) / kTile * kTile);
+            f = Font::Value;
+        }
+        else if (!e.openable) {
+            f = Font::Small; // apart from the row under the mouse (Accent), which is the same colour in some games
+        }
+        else if (hover_.hit == Hit::Row && hover_.row == row) {
+            f = Font::Accent;
+        }
+        p.NameText(Fit(p, e.file, kListW - 24, f).c_str(), kListX + 12, ry + 4, f);
+    }
+    p.Inset(kScrollX, kListY, kScrollW, kListH);
+    auto state = [&](Hit h) {
+        return pressed_.hit == h ? ArrowState::Pressed : hover_.hit == h ? ArrowState::Hover : ArrowState::Normal;
+    };
+    p.ArrowButton(kScrollX + 4, kListY + 4, Arrow::Up, state(Hit::ArrowUp));
+    p.ArrowButton(kScrollX + 4, kListY + kListH - 28, Arrow::Down, state(Hit::ArrowDown));
+    p.Thumb(kScrollX + 3, ThumbY());
+
+    // The right side, on the panel itself: the file and when it was saved (a preview later goes below).
+    const int ry = mode_ == SaveMode::Save ? kListY : kBoxY;
+    const sf::Entry *e = SelectedEntry();
+    auto centred = [&](const std::string &s, int y, Font f, bool name) {
+        const std::string fit = name ? Fit(p, s, kRightW - 16, f) : s;
+        const int w = name ? p.NameTextWidth(fit.c_str(), f) : p.TextWidth(fit.c_str(), f);
+        if (name) {
+            p.NameText(fit.c_str(), kRightX + (kRightW - w) / 2, y, f);
+        }
+        else {
+            p.Text(fit.c_str(), kRightX + (kRightW - w) / 2, y, f);
+        }
+    };
+    if (e) {
+        centred(e->file, ry + 16, Font::Gold, true);
+        if (timeText_) {
+            centred(Format(texts_.saved, timeText_(e->written)), ry + 40, Font::Normal, false);
+        }
+        if (!e->openable) {
+            centred(texts_.notOpenable, ry + 64, Font::Normal, false);
+        }
+    }
+    else if (mode_ == SaveMode::Save && !box_.empty()) {
+        centred(texts_.newFile, ry + 16, Font::Normal, false);
+    }
+
+    // The buttons: the sort button on the left, the action and Cancel on the right.
+    auto button = [&](Hit h, int x, int w, const std::string &label, bool enabled) {
+        p.ButtonBar(x, kBottomY, w, (hover_.hit == h || pressed_.hit == h) && enabled ? 1 : 0);
+        const Font f = enabled ? Font::Normal : Font::Disabled;
+        p.Text(label.c_str(), x + (w - p.TextWidth(label.c_str(), f)) / 2, kBottomY + 6, f);
+    };
+    button(Hit::Sort, kSortX, kSortW, order_ == sf::Order::Newest ? texts_.sortNewest : texts_.sortName, true);
+    button(Hit::Action, kActionX, kButtonW, texts_.action[static_cast<int>(mode_)], ActionEnabled());
+    button(Hit::Cancel, kCancelX, kButtonW, texts_.cancel, true);
+}
+
+} // namespace core::options

@@ -180,6 +180,12 @@ public:
         Function<Rect_fn>(kRectOutline)(ox + x, oy + y, w, h, rgb565 ? 0x104 : 0x84);
         Function<Rect_fn>(kFillRect)(ox + x + 1, oy + y + 1, w - 2, h - 2, rgb565 ? 0x6a24 : 0x3504);
     }
+    // The save window's text cursor, as the game's own text boxes (the new emperor's name): a white line 6 pixels wide
+    // and 2 high, 2 pixels under the line the letters stand on (9 pixels below y in the box's font).
+    void Caret(int x, int y, co::Font) override
+    {
+        Function<Rect_fn>(kFillRect)(ox + x, oy + y + 11, 6, 2, *kColourMode == 2 ? 0xffff : 0x7fff);
+    }
 };
 
 std::vector<co::Page> BuildPages()
@@ -451,6 +457,16 @@ co::Painter *OnScreen()
     g_painter.ox = 0;
     g_painter.oy = 0;
     return &g_painter;
+}
+
+const pm::PauseGame &PauseGame()
+{
+    return kPauseGame;
+}
+
+bool Frame(oh::GameFrame *out)
+{
+    return GameFrame(out);
 }
 
 void OnPresent(unsigned long caller)

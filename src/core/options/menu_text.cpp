@@ -99,4 +99,19 @@ const char *const kUpdatesTip = "Opens the page of the latest version in your br
                                 "version. {product} itself does not use the internet.";
 const char *const kUpdatesFailed = "Your browser could not be opened. The page is:\n%s";
 
+const char *const kSaveLoad = "Load";
+const char *const kSaveSave = "Save";
+const char *const kSaveDelete = "Delete";
+const char *const kSaveCancel = "Cancel";
+const char *const kSortNewest = "Sort: newest first";
+const char *const kSortName = "Sort: by name";
+const char *const kSaveFilter = "Filter";
+const char *const kSaveNewFile = "New file";
+const char *const kSaved = "Saved %s";
+// One line in the right side (340 pixels wide in either game's font).
+const char *const kSaveNotOpenable = "The game can't open this file name.";
+// In place of the window's title (800 pixels).
+const char *const kSaveNoRecycleBin = "Not deleted: Windows would not keep it in the Recycle Bin.";
+const char *const kSaveNotDeleted = "The file could not be deleted.";
+
 } // namespace core::options::menu_text

@@ -44,6 +44,7 @@
 #include "games/emperor/side_info.h"
 #include "core/ui/side_extras.h"
 #include "games/emperor/site.h"
+#include "games/emperor/save_window.h"
 #include "games/emperor/smoke.h"
 #include "games/emperor/ui_fixes.h"
 #include "core/scroll/zoom.h"
@@ -139,6 +140,7 @@ using GameKeyNote = const char *(*)(unsigned, unsigned);
 void SetGameKeyNote(GameKeyNote) {}
 GameKeyNote GetGameKeyNote() { return nullptr; }
 void SetOtherCapture(bool, unsigned) {}
+void SetTypingCapture(bool) {}
 void SetListedElsewhere(const int *, int) {}
 } // namespace core::ui
 
@@ -3226,7 +3228,67 @@ struct Scenario {
     const char *name;
     void (*run)();
 };
+
+// --- The save window's hand-over to the game (games/emperor/save_window): the fake file_dialog_confirm reads what
+// was written for it and, as the game's, writes current_save_name only when it finished (a save declined does not);
+// before a load the session object's reset (0x5004f0, __thiscall on multiplayer_state_get's object) runs, as
+// file_menu_load does.
+constexpr DWORD aFileNameS = 0x10ddcd0, aLastNameS = 0x10ddc8c, aModeS = 0x10c6f88, aBuildToolS = 0x88ebdc;
+bool g_confirmFinishes = true;
+int g_confirmCalls = 0, g_confirmMode = -1, g_confirmButton = -1, g_resetCalls = 0;
+std::string g_confirmName;
+int g_session = 0;      // multiplayer_state_get's object
+void *g_resetThis = nullptr;
+
+char *Buffer(DWORD address)
+{
+    return const_cast<char *>(&At<char>(address));
+}
+
+void __cdecl FakeConfirmS()
+{
+    ++g_confirmCalls;
+    g_confirmName = Buffer(aFileNameS);
+    g_confirmMode = At<char>(aModeS);
+    g_confirmButton = At<int>(aButtonParamE);
+    if (g_confirmFinishes) {
+        std::snprintf(Buffer(aLastNameS), 65, "%s", g_confirmName.c_str());
+    }
+}
+void *__cdecl FakeSessionS()
+{
+    return &g_session;
+}
+void __fastcall FakeResetS(void *self, void *) // __thiscall, no stack arguments
+{
+    ++g_resetCalls;
+    g_resetThis = self;
+}
+
+void SaveWindowConfirm()
+{
+    namespace co = core::options;
+    Thunk(0x4018e0, reinterpret_cast<void *>(&FakeConfirmS));
+    Thunk(0x408ac0, reinterpret_cast<void *>(&FakeSessionS));
+    Thunk(0x5004f0, reinterpret_cast<void *>(&FakeResetS));
+    std::snprintf(Buffer(aLastNameS), 65, "older");
+    std::snprintf(Buffer(aFileNameS), 65, "a longer name that was there before");
+    At<int>(aBuildToolS) = 7;
+    bool done = emperor::save_window::ConfirmForTest(co::SaveMode::Load, "Jiangling");
+    Check(done && g_confirmCalls == 1 && g_confirmName == "Jiangling" && g_confirmMode == 1 && g_confirmButton == 1,
+          "save window: Load: the name, mode 1 and button_param 1 for the game's confirm; done");
+    Check(g_resetCalls == 1 && g_resetThis == &g_session && At<int>(aBuildToolS) == 0,
+          "save window: Load: the session reset on its object and the building tool let go first (as file_menu_load)");
+    g_confirmFinishes = false;
+    At<int>(aBuildToolS) = 7;
+    done = emperor::save_window::ConfirmForTest(co::SaveMode::Save, "Jiangling 2");
+    Check(!done && g_confirmMode == 0 && std::string(Buffer(aLastNameS)) == "Jiangling",
+          "save window: Save declined (No to saving over): not done, the last name put back");
+    Check(g_resetCalls == 1 && At<int>(aBuildToolS) == 7, "save window: Save: no reset, the building tool left");
+}
+
 const Scenario kScenarios[] = {
+    {"save_window_confirm", &SaveWindowConfirm},
     {"smoke_actions", &SmokeActions},
     {"render_ok", &RenderOk},       {"render_fault", &RenderFault},
     {"convert_fault", &ConvertFault}, {"direction_fault", &DirectionFault},

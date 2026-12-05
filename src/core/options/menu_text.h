@@ -58,4 +58,11 @@ extern const char *const kKeyNoteWindow, *const kKeyNoteResolution;
 extern const char *const kUpdatesTitle, *const kUpdatesVersion, *const kUpdatesButton, *const kUpdatesTip,
     *const kUpdatesFailed;
 
+// The save window (core/options/save_host; its titles and "File does not exist" are the games' own): the buttons, the
+// sort button in its two states, the filter's hint, the right side's lines (kSaved: printf format, the date and time)
+// and the lines in place of the title when a delete did not happen.
+extern const char *const kSaveLoad, *const kSaveSave, *const kSaveDelete, *const kSaveCancel, *const kSortNewest,
+    *const kSortName, *const kSaveFilter, *const kSaveNewFile, *const kSaved, *const kSaveNotOpenable,
+    *const kSaveNoRecycleBin, *const kSaveNotDeleted;
+
 } // namespace core::options::menu_text

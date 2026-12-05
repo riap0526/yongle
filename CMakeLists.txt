@@ -145,6 +145,9 @@ set(CORE_SOURCES
     src/core/options/updates.cpp
     src/core/options/hotkeys_page.cpp
     src/core/options/options_host.cpp
+    src/core/options/save_files.cpp
+    src/core/options/save_window.cpp
+    src/core/options/save_host.cpp
     src/core/ui/scroll_repeat.cpp
     src/core/ui/dropdown_hit.cpp
     src/core/ui/message_rows.cpp
@@ -483,9 +486,19 @@ target_link_options(test_pause_menu PRIVATE -static)
 # an error while drawing).
 add_executable(test_options_host proxy/ddraw/test_options_host.cpp src/core/options/options_host.cpp
     src/core/options/window.cpp src/core/options/menu.cpp src/core/options/pause_menu.cpp src/core/options/menu_text.cpp
+    src/core/options/save_host.cpp src/core/options/save_window.cpp src/core/options/save_files.cpp
     src/core/ui/hotkey.cpp src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(test_options_host PRIVATE src)
 target_link_options(test_options_host PRIVATE -static)
+
+# Offline test of core/options/save_host: the save window in a game on a fake game layer, through the options window's
+# input slot (opening, the hand-over to the game, a declined save, a file gone, Cancel, the sort setting, an error).
+add_executable(test_save_host proxy/ddraw/test_save_host.cpp src/core/options/options_host.cpp
+    src/core/options/window.cpp src/core/options/menu.cpp src/core/options/pause_menu.cpp src/core/options/menu_text.cpp
+    src/core/options/save_host.cpp src/core/options/save_window.cpp src/core/options/save_files.cpp
+    src/core/ui/hotkey.cpp src/core/diag/guard.cpp src/core/log.cpp)
+target_include_directories(test_save_host PRIVATE src)
+target_link_options(test_save_host PRIVATE -static)
 
 # Offline test of core/options/hotkeys_page: the Hotkeys window's page from a fake action table and the debug panel's
 # note on a key in use.
@@ -598,6 +611,17 @@ add_executable(test_latest_page proxy/ddraw/test_latest_page.cpp src/core/option
     src/core/log.cpp src/core/platform/files.cpp src/core/platform/shell_open.cpp src/core/game.cpp)
 target_include_directories(test_latest_page PRIVATE src)
 target_link_options(test_latest_page PRIVATE -static)
+
+# Offline test of core/options/save_files: the save window's name rules, listing a folder, sorting and dates.
+add_executable(test_save_files proxy/ddraw/test_save_files.cpp src/core/options/save_files.cpp)
+target_include_directories(test_save_files PRIVATE src)
+target_link_options(test_save_files PRIVATE -static)
+
+# Offline test of core/options/save_window: the Load / Save / Delete window with a fake painter.
+add_executable(test_save_window proxy/ddraw/test_save_window.cpp src/core/options/save_window.cpp
+    src/core/options/save_files.cpp)
+target_include_directories(test_save_window PRIVATE src)
+target_link_options(test_save_window PRIVATE -static)
 
 # Offline test of core/options/display_dialog: the Display options dialog's scale steps and status lines, and on
 # a fake game layer what it draws, what its buttons set and what Cancel or closing it puts back.

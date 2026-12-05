@@ -43,6 +43,7 @@ set(GAME_SOURCES
     src/games/emperor/notice.cpp
     src/games/emperor/keys.cpp
     src/games/emperor/game_menu.cpp
+    src/games/emperor/save_window.cpp
     src/games/emperor/smoke.cpp
 )
 
@@ -65,7 +66,8 @@ macro(game_add_tests)
         src/core/options/game_options.cpp src/core/options/display_dialog.cpp
         src/core/options/updates.cpp src/core/platform/shell_open.cpp
         src/core/options/setting_rows.cpp src/core/options/hotkeys_page.cpp src/core/options/options_host.cpp
-        src/games/emperor/game_menu.cpp
+        src/core/options/save_host.cpp src/core/options/save_window.cpp src/core/options/save_files.cpp
+        src/games/emperor/game_menu.cpp src/games/emperor/save_window.cpp
         src/core/display/common_sizes.cpp src/core/display/framing.cpp
         src/games/emperor/sound.cpp src/core/sound/sound.cpp src/core/sound/master_volume.cpp src/core/diag/background.cpp
         src/core/sound/ambient_rate.cpp src/core/sound/layer1.cpp
