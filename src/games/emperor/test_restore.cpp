@@ -38,6 +38,7 @@
 #include "games/emperor/options_original.h"
 #include "games/emperor/options_text.h"
 #include "games/emperor/options_window.h"
+#include "games/emperor/player_city.h"
 #include "games/emperor/resolution.h"
 #include "games/emperor/scroll.h"
 #include "games/emperor/side_extras.h"
@@ -3224,6 +3225,153 @@ void SidePanelFrame()
           "the leather left of it, above and below");
 }
 
+// ---------------------------------------------------------------------------------------------
+// games/emperor/player_city: a loaded save keeps its own player's city. The game's marking (0x43ab50) is a fake that
+// does what the loop does: the city numbered record[+0x7dbf6 + campaign] gets +6 = 0 and player_city_index, every
+// other +6 that was 0 becomes 2.
+
+constexpr DWORD aCities = 0xc07b80, aPlayerIndex = 0x1312498, aMultiplayer = 0x10bc348 + 0x10;
+constexpr DWORD kRebuildReturn = 0x534c15, kDialogReturn = 0x401aa8, kSgReturn = 0x536d3c;
+BYTE g_record[0x7dc10]; // the campaign record (its slots at +0x7dbf6)
+bool g_markFaults = false;
+
+volatile BYTE &CityByte(int city, int at)
+{
+    return *reinterpret_cast<volatile BYTE *>(aCities + g_imageShift + static_cast<DWORD>(city) * 0x3c00 + at);
+}
+
+volatile int &PlayerIndex()
+{
+    return *reinterpret_cast<volatile int *>(aPlayerIndex + g_imageShift);
+}
+
+void __fastcall FakeMark(void *record, void *, int campaign)
+{
+    const int slot = static_cast<BYTE *>(record)[0x7dbf6 + campaign];
+    for (int i = 0; i < 22; ++i) {
+        if (i == slot) {
+            CityByte(i, 6) = 0;
+            PlayerIndex() = i;
+        }
+        else if (CityByte(i, 6) == 0) {
+            CityByte(i, 6) = 2;
+        }
+    }
+    if (g_markFaults) { // reading the last city's marks faults from now on (ours, after this)
+        DWORD old;
+        VirtualProtect(const_cast<BYTE *>(&CityByte(21, 0)), 8, PAGE_NOACCESS, &old);
+    }
+}
+
+// cities 0..11 in use, the save's own city marked (+6 = 0, player_city_index), every other city 2 (as in every save
+// seen, the cities not in use too; unusedKind other than 2: a save not seen); the record's slot for campaign 0 names
+// a city (254: none).
+void SaveWithCity(int own, int slot, BYTE unusedKind = 2)
+{
+    for (int i = 0; i < 22; ++i) {
+        CityByte(i, 4) = i < 12 ? 1 : 0;
+        CityByte(i, 6) = i < 12 ? (i == own ? 0 : 2) : unusedKind;
+    }
+    PlayerIndex() = own;
+    std::memset(g_record, 0, sizeof(g_record));
+    g_record[0x7dbf6] = static_cast<BYTE>(slot);
+    *reinterpret_cast<volatile int *>(aMultiplayer + g_imageShift) = 0;
+}
+
+int Marked()
+{
+    int marked = -1, count = 0;
+    for (int i = 0; i < 22; ++i) {
+        if (CityByte(i, 4) && CityByte(i, 6) == 0) {
+            marked = i;
+            ++count;
+        }
+    }
+    return count == 1 ? marked : -1;
+}
+
+void Load(DWORD loadCaller, DWORD markCaller)
+{
+    emperor::player_city::BeforeLoad(loadCaller);
+    emperor::player_city::MarkForTest(g_record, 0, markCaller, &FakeMark);
+    emperor::player_city::AfterLoad();
+}
+
+void PlayerCityKept()
+{
+    SaveWithCity(0, 10);
+    Load(kDialogReturn, kRebuildReturn);
+    Check(Marked() == 0 && PlayerIndex() == 0 && CityByte(10, 6) == 2,
+          "load dialog: the save's own city 0 kept (the game's marking would have made it 10)");
+    Check(g_record[0x7dbf6] == 0, "... and the record's slot names city 0 now");
+    // starting the map again (the mission start's marking, not a player's load) marks from the slot: the save's city
+    emperor::player_city::MarkForTest(g_record, 0, 0x42e9a0, &FakeMark);
+    Check(Marked() == 0 && PlayerIndex() == 0, "replaying the map afterwards: still city 0");
+    SaveWithCity(1, 0);
+    Load(kSgReturn, kRebuildReturn);
+    Check(Marked() == 1 && PlayerIndex() == 1 && CityByte(0, 6) == 2, "command line /sg=: the save's own city 1 kept");
+    SaveWithCity(9, 9);
+    Load(kDialogReturn, kRebuildReturn);
+    Check(Marked() == 9 && PlayerIndex() == 9 && g_record[0x7dbf6] == 9, "the game marked the save's own city: unchanged");
+    // the record's slot names no city (254, Guangzhou read after an open play's save): the game marks none
+    SaveWithCity(1, 254);
+    Load(kDialogReturn, kRebuildReturn);
+    Check(Marked() == 1 && PlayerIndex() == 1 && g_record[0x7dbf6] == 1,
+          "the game marked no city: the save's own city 1 kept, the slot names it");
+    // a save whose cities not in use have +6 == 0 (the marking turns them all to 2): 10 of them, more than the undo
+    // list holds with the others; put back as well
+    SaveWithCity(3, 5, 0);
+    Load(kDialogReturn, kRebuildReturn);
+    bool unused = true;
+    for (int i = 12; i < 22; ++i) {
+        unused = unused && CityByte(i, 6) == 0;
+    }
+    Check(Marked() == 3 && PlayerIndex() == 3 && unused, "the cities not in use back to their own +6 as well");
+}
+
+void PlayerCityGameMarks()
+{
+    SaveWithCity(0, 10);
+    Load(0x51687b, kRebuildReturn); // a mission's or a replayed map's load
+    Check(Marked() == 10 && PlayerIndex() == 10 && g_record[0x7dbf6] == 10,
+          "another load (not the dialog, not /sg=): the game's marking and the record's slot stay");
+    SaveWithCity(0, 10);
+    Load(kDialogReturn, 0x42ed72); // the marking called by a mission start, not by save_load_rebuild
+    Check(Marked() == 10, "the marking from elsewhere during a load: the game's");
+    SaveWithCity(0, 10);
+    emperor::player_city::MarkForTest(g_record, 0, kRebuildReturn, &FakeMark); // no load going on
+    Check(Marked() == 10, "a rebuild outside a player's load: the game's");
+    SaveWithCity(0, 10);
+    *reinterpret_cast<volatile int *>(aMultiplayer + g_imageShift) = 1;
+    Load(kDialogReturn, kRebuildReturn);
+    Check(Marked() == 10, "multiplayer: the game's");
+    // a save whose two marks disagree: the game's marking stays
+    SaveWithCity(0, 10);
+    PlayerIndex() = 4;
+    Load(kDialogReturn, kRebuildReturn);
+    Check(Marked() == 10 && PlayerIndex() == 10, "player_city_index not the marked city: the game's marking");
+    SaveWithCity(0, 10);
+    CityByte(5, 6) = 0;
+    Load(kDialogReturn, kRebuildReturn);
+    Check(Marked() == 10, "two cities marked in the save: the game's marking");
+}
+
+void PlayerCityFault()
+{
+    SaveWithCity(0, 10);
+    g_markFaults = true;
+    Load(kDialogReturn, kRebuildReturn);
+    DWORD old;
+    VirtualProtect(const_cast<BYTE *>(&CityByte(21, 0)), 8, PAGE_READWRITE, &old);
+    g_markFaults = false;
+    Check(Marked() == 10 && PlayerIndex() == 10 && CityByte(0, 6) == 2 && g_record[0x7dbf6] == 10,
+          "a fault reading the marks after the game's marking (before anything is put back): the game's marking (10) "
+          "and the slot stay");
+    SaveWithCity(0, 10);
+    Load(kDialogReturn, kRebuildReturn);
+    Check(Marked() == 10, "after the fault the fix is off: the game's marking");
+}
+
 struct Scenario {
     const char *name;
     void (*run)();
@@ -3312,6 +3460,8 @@ const Scenario kScenarios[] = {
     {"side_panel_messages", &SidePanelMessages},
     {"side_info", &SideInfo},
     {"side_extras", &SideExtras}, {"side_panel_frame", &SidePanelFrame},
+    {"player_city_kept", &PlayerCityKept}, {"player_city_game_marks", &PlayerCityGameMarks},
+    {"player_city_fault", &PlayerCityFault},
 };
 
 } // namespace

@@ -8,6 +8,10 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 - **A bigger window for loading, saving and deleting games.** It shows 20 saved games at a time, newest first or by name, with a filter box, and each file's name and save time on the right. Saving starts with your city's name, and names can be up to 50 letters. Deleted games go to the Recycle Bin.
 
+### Fixed
+
+- A bug in the original game: loading a saved game could make the empire map, goals, trade and Replay map use another city as yours. Now your city stays yours.
+
 ### Upgrade notes
 
 - New setting: `save_window_sort` in `[ui]`. It takes its default when it is missing; no setting was renamed.

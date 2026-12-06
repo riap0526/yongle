@@ -31,6 +31,10 @@ void ViewLimits(int *left, int *right, int *top, int *bottom, int *mapRows);
 // games/emperor/resolution: lays the city's view out again (the viewport hooks' work).
 void SetRelayout(void (*fn)());
 
+// After a saved game or a mission was loaded (games/emperor/game_load): the starting zoom again; nothing when the
+// zoom is not installed.
+void OnGameLoaded();
+
 // For the offline test (test_restore): the core's zoom given Emperor's view, without view_clamp's hook.
 void InstallForTest();
 

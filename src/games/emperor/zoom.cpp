@@ -19,9 +19,6 @@ const Site kViewClamp{"view_clamp", 0x53cbd0, {0x51, 0x53, 0x8b, 0x1d, 0xe0, 0xf
 // 0x53776c, after the city; Zeus's 0x4542b0): the building preview's cost, clipped to the city clip 0xadf890..9c.
 // Seen in testing: cut off at 50% (the clip is the zoomed buffer's).
 const Site kCostText{"build_cost_text_draw", 0x46e000, {0xa1, 0xf0, 0xd0, 0x01, 0x01, 0x83, 0xec, 0x08}};
-// save_game_load(path, 1): __cdecl, 2 arguments (the callers push 2 and pop 8), ret; game_frame 0x536d37 (/sg=), the
-// file dialog 0x401aa3, starting a mission 0x516876 and two more call it (Zeus's save_game_load 0x50e610).
-const Site kSaveGameLoad{"save_game_load", 0x534a30, {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff}};
 const Var<int> kMapColMin{0x115f6e8}; // view_clamp's limits
 const Var<int> kMapColMax{0x115f6e4};
 const Var<int> kMapRowMin{0x115f6e0};
@@ -42,9 +39,8 @@ const Var<int> kSidebarX{0x13f8e0c};
 constexpr int kZoomCap = 150; // larger views cost too much speed (seen in testing)
 
 using Void_fn = void(__cdecl *)();
-using SaveGameLoad_fn = int(__cdecl *)(int, int);
 Void_fn o_ViewClamp, o_CostText;
-SaveGameLoad_fn o_SaveGameLoad;
+bool g_installed = false; // the core's zoom given Emperor's view
 
 void (*g_relayout)() = nullptr;
 int g_loggedMargin = -1;
@@ -128,14 +124,6 @@ void __cdecl CostText_detour()
     czoom::ShownClipCall([] { Original(o_CostText, kCostText)(); });
 }
 
-// A saved game or a mission loaded: the starting zoom again.
-int __cdecl SaveGameLoad_detour(int path, int flag)
-{
-    const int r = Original(o_SaveGameLoad, kSaveGameLoad)(path, flag);
-    czoom::OnGameLoaded();
-    return r;
-}
-
 // The zoom's view of Emperor (core/scroll/zoom.h).
 const czoom::ZoomGame &Game()
 {
@@ -161,14 +149,20 @@ bool Attach()
     }
     Install(kViewClamp, &ViewClamp_detour, o_ViewClamp);
     czoom::Install(Game());
+    g_installed = true;
     // Not needed for the zoom to work (logged when missing).
     if (!Matches(kCostText) || !Install(kCostText, &CostText_detour, o_CostText)) {
         core_log("zoom: %s not hooked: the build cost text is clipped to the zoomed buffer", kCostText.name);
     }
-    if (!Matches(kSaveGameLoad) || !Install(kSaveGameLoad, &SaveGameLoad_detour, o_SaveGameLoad)) {
-        core_log("zoom: %s not hooked: a loaded game keeps the zoom it had", kSaveGameLoad.name);
-    }
     return true;
+}
+
+// A saved game or a mission loaded (games/emperor/game_load): the starting zoom again.
+void OnGameLoaded()
+{
+    if (g_installed) {
+        czoom::OnGameLoaded();
+    }
 }
 
 void InstallForTest()
