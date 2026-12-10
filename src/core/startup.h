@@ -29,6 +29,10 @@ void core_startup_attach(void *module, int (*deferred)(int in_loader_lock), int 
    a safety net. Returns what it returned. */
 int core_startup_ensure(void);
 
+/* Nonzero while the deferred start-up work runs from the exe's entry point hook (before any of the game's own code);
+   0 when it runs in DllMain or from a later call (DirectDrawCreate, CreateWindowExA). */
+int core_startup_at_exe_entry(void);
+
 /* From the deferred start-up work, after the settings are read: the core's own setting callbacks, the virtual
    display's hooks (emulated back end) and CreateWindowExA. */
 void core_startup_install_hooks(void);

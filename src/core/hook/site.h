@@ -21,12 +21,133 @@ namespace core::site {
 // 0 in the game. Offline tests only: where their copy of the game's address range starts, minus 0x400000.
 inline DWORD g_imageShift = 0;
 
+// Tables of the game moved to memory of our own (core/hook/relocate.h): each game address range [from, to) now lives
+// at [from + shift, to + shift) (still a game address: g_imageShift is added on top, as for any other). Set once by
+// core/hook/relocate before any hook is installed, never changed after; none when nothing was moved.
+struct MovedRange {
+    DWORD from, to, shift;
+};
+inline const MovedRange *g_moved = nullptr;
+inline int g_movedCount = 0;
+inline DWORD g_movedLow = 0, g_movedHigh = 0;   // the old addresses' span (from of the first .. to of the last)
+inline DWORD g_movedNewLow = 0, g_movedNewHigh = 0; // the new addresses' span
+
+// Where a game address is now: an address in a moved table goes to the table's new place; every other address
+// (code, other variables, an address already moved) stays. Without moved tables: the address itself.
+inline DWORD Map(DWORD address)
+{
+    if (address - g_movedLow >= g_movedHigh - g_movedLow) {
+        return address;
+    }
+    for (int i = 0; i < g_movedCount; ++i) {
+        if (address >= g_moved[i].from && address < g_moved[i].to) {
+            return address + g_moved[i].shift;
+        }
+    }
+    return address;
+}
+
+// The inverse of Map: a moved table's new address back to the game's own (for reports and for comparing with runs
+// where nothing was moved); every other address stays.
+inline DWORD Unmap(DWORD address)
+{
+    if (address - g_movedNewLow >= g_movedNewHigh - g_movedNewLow) {
+        return address;
+    }
+    for (int i = 0; i < g_movedCount; ++i) {
+        const DWORD a = address - g_moved[i].shift;
+        if (a >= g_moved[i].from && a < g_moved[i].to) {
+            return a;
+        }
+    }
+    return address;
+}
+
+// The 4-byte fields of the game's code that were rewritten when the tables moved (sorted by address; each names the
+// moved range its value belongs to), for the byte checks of hooks: the code there no longer holds the known bytes.
+struct MovedField {
+    DWORD address;
+    int range;
+};
+inline const MovedField *g_movedFields = nullptr;
+inline int g_movedFieldCount = 0;
+
+// The bytes the game's code has at address now: expect (the known build's n bytes) with every rewritten field that
+// overlaps them shifted as it was in the code. Without moved tables: expect itself.
+inline void Expected(DWORD address, const BYTE *expect, BYTE *out, std::size_t n)
+{
+    std::memcpy(out, expect, n);
+    if (g_movedFieldCount == 0) {
+        return;
+    }
+    int lo = 0, hi = g_movedFieldCount; // the first field ending after address - 1
+    while (lo < hi) {
+        const int mid = (lo + hi) / 2;
+        if (g_movedFields[mid].address + 4 <= address) {
+            lo = mid + 1;
+        }
+        else {
+            hi = mid;
+        }
+    }
+    for (int i = lo; i < g_movedFieldCount && g_movedFields[i].address < address + n; ++i) {
+        const MovedField &f = g_movedFields[i];
+        BYTE value[4];
+        if (f.address >= address && f.address + 4 <= address + n) {
+            DWORD v = 0;
+            std::memcpy(&v, out + (f.address - address), 4);
+            v += g_moved[f.range].shift;
+            std::memcpy(value, &v, 4);
+        }
+        else {
+            // Only part of the field is in the window: the carry from the bytes outside is not known here. The
+            // code holds the shifted field itself (every field's old value was checked before it was rewritten).
+            std::memcpy(value, reinterpret_cast<const void *>(f.address + g_imageShift), 4);
+        }
+        for (int k = 0; k < 4; ++k) {
+            const DWORD at = f.address + k;
+            if (at >= address && at < address + n) {
+                out[at - address] = value[k];
+            }
+        }
+    }
+}
+
+// size bytes of the game's memory from the game address low, as the game names them: the parts in a moved table are
+// read from its new place (the old one is unused, or not readable at all). For the tools that copy a whole section.
+inline void CopyFromGame(void *dst, DWORD low, std::size_t size)
+{
+    BYTE *out = static_cast<BYTE *>(dst);
+    DWORD at = low;
+    const DWORD end = low + static_cast<DWORD>(size);
+    while (at < end) {
+        DWORD next = end; // the next boundary of a moved range after at
+        for (int i = 0; i < g_movedCount; ++i) {
+            if (g_moved[i].from > at && g_moved[i].from < next) {
+                next = g_moved[i].from;
+            }
+            if (g_moved[i].to > at && g_moved[i].to < next) {
+                next = g_moved[i].to;
+            }
+        }
+        std::memcpy(out + (at - low), reinterpret_cast<const void *>(Map(at) + g_imageShift), next - at);
+        at = next;
+    }
+}
+
+// A pointer of this process as the game would hold it without moved tables (a moved table's new place back to its
+// old address); any other pointer stays.
+inline DWORD UnmapPointer(DWORD p)
+{
+    return Unmap(p - g_imageShift) + g_imageShift;
+}
+
 // A variable of the game (e.g. const Var<int> kGameSpeed{0x...}; int s = *kGameSpeed;).
 template <typename T> struct Var {
     DWORD address;
     volatile T *ptr() const
     {
-        return reinterpret_cast<volatile T *>(address + g_imageShift);
+        return reinterpret_cast<volatile T *>(Map(address) + g_imageShift);
     }
     volatile T &operator*() const
     {
@@ -37,7 +158,7 @@ template <typename T> struct Var {
 // The game's memory at one of its addresses (arrays and tables: e.g. At<unsigned char>(kTable)).
 template <typename T> T *At(DWORD address)
 {
-    return reinterpret_cast<T *>(address + g_imageShift);
+    return reinterpret_cast<T *>(Map(address) + g_imageShift);
 }
 
 struct Site {
@@ -52,7 +173,9 @@ inline bool Matches(const Site &s)
     if (!VirtualQuery(reinterpret_cast<void *>(s.address), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) {
         return false;
     }
-    return std::memcmp(reinterpret_cast<const void *>(s.address), s.expect, sizeof(s.expect)) == 0;
+    BYTE expect[sizeof(s.expect)];
+    Expected(s.address, s.expect, expect, sizeof(expect));
+    return std::memcmp(reinterpret_cast<const void *>(s.address), expect, sizeof(expect)) == 0;
 }
 
 template <typename F> bool Install(const Site &s, F detour, F &original)

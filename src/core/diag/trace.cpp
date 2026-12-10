@@ -4,6 +4,7 @@
 #include "core/diag/background.h"
 #include "core/diag/guard.h"
 #include "core/log.h"
+#include "core/hook/site.h"
 #include "core/platform/exe_identity.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -290,7 +291,8 @@ void ChooseKeptPages()
     for (int i = 0; i < g_blockCount; ++i) {
         const unsigned long long bytes = static_cast<unsigned long long>(g_blocks[i].size) * g_blocks[i].count;
         if (bytes > 0) {
-            r.emplace_back(g_blocks[i].address, g_blocks[i].address + bytes);
+            const unsigned long a = core::site::UnmapPointer(g_blocks[i].address); // a moved block: where it was
+            r.emplace_back(a, a + bytes);
         }
     }
     for (std::size_t i = 1; i < r.size(); ++i) {
@@ -321,10 +323,11 @@ void ChooseKeptPages()
         }
         const Block &b = g_blocks[m.block];
         const unsigned long long bytes = static_cast<unsigned long long>(b.size) * b.count;
-        if (bytes == 0 || b.address < low || b.address + bytes > end) {
+        const unsigned long long at = core::site::UnmapPointer(b.address); // a moved block: where it was
+        if (bytes == 0 || at < low || at + bytes > end) {
             continue;
         }
-        for (unsigned long p = (b.address - low) / kPage; p <= (b.address + bytes - 1 - low) / kPage; ++p) {
+        for (unsigned long p = (at - low) / kPage; p <= (at + bytes - 1 - low) / kPage; ++p) {
             g_keep[p] = 1;
         }
     }
@@ -397,9 +400,19 @@ void WriteHeader()
     h += ",\"data_low\":" + std::to_string(g_game->dataLow) + ",\"data_size\":" + std::to_string(g_game->dataSize);
     h += ",\"page\":" + std::to_string(kPage) + ",\"page_count\":" + std::to_string(g_pageCount);
     h += ",\"page_data\":{\"pages\":" + KeptPagesJson() + ",\"limit\":" + std::to_string(g_keptLimit) + "}";
+    if (core::site::g_movedCount > 0) { // only when tables were moved: other runs' headers are as before
+        h += ",\"moved\":[";
+        for (int i = 0; i < core::site::g_movedCount; ++i) {
+            const core::site::MovedRange &r = core::site::g_moved[i];
+            h += (i ? ",[" : "[") + std::to_string(r.from) + "," + std::to_string(r.to) + "," +
+                 std::to_string(r.shift) + "]";
+        }
+        h += "]";
+    }
     h += ",\"blocks\":[";
     for (int i = 0; i < g_blockCount; ++i) {
-        h += (i ? ",[" : "[") + std::to_string(g_blocks[i].address) + "," + std::to_string(g_blocks[i].size) + "," +
+        h += (i ? ",[" : "[") + std::to_string(core::site::UnmapPointer(g_blocks[i].address)) + "," +
+             std::to_string(g_blocks[i].size) + "," +
              std::to_string(g_blocks[i].count) + "]";
     }
     h += "],\"masks\":[";
@@ -617,7 +630,8 @@ void EntryBody(void *p)
     }
     for (const Poke &k : g_config.pokes) {
         if (k.tick == g_tick) {
-            volatile unsigned char *b = reinterpret_cast<volatile unsigned char *>(k.address);
+            volatile unsigned char *b = reinterpret_cast<volatile unsigned char *>(
+                core::site::Map(k.address - core::site::g_imageShift) + core::site::g_imageShift); // moved: new place
             *b = static_cast<unsigned char>(*b ^ k.value);
             core_log("trace: poke at tick %ld: 0x%lx ^= 0x%x", g_tick, k.address, k.value);
         }
@@ -625,8 +639,11 @@ void EntryBody(void *p)
     const bool pages = g_tick % g_config.pagesEvery == 0 || g_tick == g_config.ticks - 1;
     const bool snapshot = SnapshotWanted(g_tick);
     if (pages || snapshot) {
-        // One copy for the page hashes, the pages kept and the snapshot (trace.h).
-        std::memcpy(g_copy, reinterpret_cast<const void *>(g_game->dataLow), g_game->dataSize);
+        // One copy for the page hashes, the pages kept and the snapshot (trace.h). With tables moved to memory of
+        // our own (core/hook/relocate.h): their part as the game names it, read from the new place. The game's own
+        // pointers into them stay as they are (the new addresses): the header gives each table's shift, and the
+        // comparison accepts a dword that differs by exactly that (a value equal in both runs is never touched).
+        core::site::CopyFromGame(g_copy, g_game->dataLow - core::site::g_imageShift, g_game->dataSize);
     }
     if (snapshot) {
         Snapshot(g_tick);

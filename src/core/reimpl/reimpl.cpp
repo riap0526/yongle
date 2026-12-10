@@ -342,14 +342,25 @@ void SetInvalid(const std::string &why)
     }
 }
 
+// Through core::site::Map: a moved table's address is its new place (core/hook/relocate.h).
 BYTE *GamePtr(DWORD address)
 {
-    return reinterpret_cast<BYTE *>(address + core::site::g_imageShift);
+    return reinterpret_cast<BYTE *>(core::site::Map(address) + core::site::g_imageShift);
 }
 
+// The game's own address of a pointer (a moved table's new place back to its old address, as the reports and the
+// runs without moved tables name it).
 DWORD GameAddr(const void *p)
 {
-    return reinterpret_cast<DWORD>(p) - core::site::g_imageShift;
+    return core::site::Unmap(reinterpret_cast<DWORD>(p) - core::site::g_imageShift);
+}
+
+// The 8 bytes at a hooked or replaced address are the known ones (as the moved tables left them in the code).
+bool SameBytes(DWORD address, const BYTE (&expect)[8])
+{
+    BYTE now[8];
+    core::site::Expected(address, expect, now, sizeof(now));
+    return std::memcmp(GamePtr(address), now, sizeof(now)) == 0;
 }
 
 bool Committed(const void *p, std::size_t size, bool writable)
@@ -369,6 +380,29 @@ bool Committed(const void *p, std::size_t size, bool writable)
         const std::size_t step = left < size ? left : size;
         b += step;
         size -= step;
+    }
+    return true;
+}
+
+// Committed (readable) as the game names it: each piece in a moved table at its new place (core::site::Map).
+bool CommittedGame(DWORD low, std::size_t size)
+{
+    const DWORD end = low + static_cast<DWORD>(size);
+    for (DWORD at = low; at < end;) {
+        DWORD next = end;
+        for (int i = 0; i < core::site::g_movedCount; ++i) {
+            const core::site::MovedRange &r = core::site::g_moved[i];
+            if (r.from > at && r.from < next) {
+                next = r.from;
+            }
+            if (r.to > at && r.to < next) {
+                next = r.to;
+            }
+        }
+        if (!Committed(GamePtr(at), next - at, false)) {
+            return false;
+        }
+        at = next;
     }
     return true;
 }
@@ -671,31 +705,57 @@ bool InSpans(const Entry &e, const BYTE *p)
     return false;
 }
 
-// The audit: bytes of .data that differ from the copy and are not in the declared memory.
+// The game address where .data starts (g_dataLow is a pointer into this process).
+DWORD DataGameLow()
+{
+    return static_cast<DWORD>(g_dataLow) - core::site::g_imageShift;
+}
+
+// A copy of .data as the game names it: the moved tables' part from their new place (core::site::CopyFromGame).
+void CopyData(BYTE *to)
+{
+    core::site::CopyFromGame(to, DataGameLow(), g_dataSize);
+}
+
+// The audit: bytes of .data that differ from the copy and are not in the declared memory. .data is read as the game
+// names it (CopyFromGame), so the moved tables are audited at their new place and reported by their old address.
 void AuditCompare(Entry &e, const BYTE *copy, bool ours, long call)
 {
-    const BYTE *data = reinterpret_cast<const BYTE *>(g_dataLow);
+    const DWORD low = DataGameLow();
     long bytes = 0;
     constexpr std::size_t kChunk = 4096;
+    BYTE moved[kChunk];
     for (std::size_t at = 0; at < g_dataSize; at += kChunk) {
         const std::size_t n = std::min<std::size_t>(kChunk, g_dataSize - at);
-        if (std::memcmp(data + at, copy + at, n) == 0) {
+        // A chunk with nothing of a moved table is read in place (every chunk when nothing moved: no copy, as fast
+        // as reading .data itself); one that overlaps a moved table, as the game names it.
+        const DWORD a = low + static_cast<DWORD>(at);
+        bool overlaps = false;
+        for (int r = 0; r < core::site::g_movedCount; ++r) {
+            overlaps = overlaps || (core::site::g_moved[r].from < a + n && a < core::site::g_moved[r].to);
+        }
+        const BYTE *data = reinterpret_cast<const BYTE *>(a + core::site::g_imageShift);
+        if (overlaps) {
+            core::site::CopyFromGame(moved, a, n);
+            data = moved;
+        }
+        if (std::memcmp(data, copy + at, n) == 0) {
             continue;
         }
         std::size_t i = at;
         while (i < at + n) {
-            if (data[i] == copy[i] || InSpans(e, data + i)) {
+            if (data[i - at] == copy[i] || InSpans(e, GamePtr(low + static_cast<DWORD>(i)))) {
                 ++i;
                 continue;
             }
             const std::size_t b = i;
-            while (i < at + n && data[i] != copy[i] && !InSpans(e, data + i)) {
+            while (i < at + n && data[i - at] != copy[i] && !InSpans(e, GamePtr(low + static_cast<DWORD>(i)))) {
                 ++i;
             }
             bytes += static_cast<long>(i - b);
             Lock l;
             if (static_cast<int>(e.outside.size()) < kMaxOutside) {
-                e.outside.push_back({ours, call, GameAddr(data + b), static_cast<DWORD>(i - b)});
+                e.outside.push_back({ours, call, low + static_cast<DWORD>(b), static_cast<DWORD>(i - b)});
             }
         }
     }
@@ -983,9 +1043,8 @@ DWORD Compare(Entry &e, Frame *f, bool inTick)
     if (stateful) {
         SaveSpans(e, e.backup);
     }
-    const BYTE *data = reinterpret_cast<const BYTE *>(g_dataLow);
     if (audit) {
-        std::memcpy(g_audit1, data, g_dataSize);
+        CopyData(g_audit1);
     }
     CoreReimplRegs ro{}, rg{};
     if (trip) {
@@ -1005,7 +1064,7 @@ DWORD Compare(Entry &e, Frame *f, bool inTick)
         PutSpans(e, e.backup);
     }
     if (audit) {
-        std::memcpy(g_audit2, data, g_dataSize);
+        CopyData(g_audit2);
     }
     if (trip) {
         TripRow(2);
@@ -1552,7 +1611,7 @@ bool CheckCalls(const Replaced &r, const Replaced *const *list, int count, std::
                 *why = std::string("\"") + r.name + "\" names itself as a callee";
                 return false;
             }
-            if (!Committed(GamePtr(s->address), 8, false) || std::memcmp(GamePtr(s->address), s->expect, 8) != 0) {
+            if (!Committed(GamePtr(s->address), 8, false) || !SameBytes(s->address, s->expect)) {
                 std::snprintf(buf, sizeof(buf), "\"%s\": its callee %s at 0x%lx: the first bytes are not the known "
                               "ones (or hooked)", r.name, s->name, static_cast<unsigned long>(s->address));
                 *why = buf;
@@ -1596,7 +1655,7 @@ bool CheckCalls(const Replaced &r, const Replaced *const *list, int count, std::
                     return false;
                 }
             }
-            if (!Committed(GamePtr(s->address), 8, false) || std::memcmp(GamePtr(s->address), s->expect, 8) != 0) {
+            if (!Committed(GamePtr(s->address), 8, false) || !SameBytes(s->address, s->expect)) {
                 std::snprintf(buf, sizeof(buf), "\"%s\": its callee %s at 0x%lx: the first bytes are not the known "
                               "ones (or hooked)", r.name, s->name, static_cast<unsigned long>(s->address));
                 *why = buf;
@@ -1708,7 +1767,7 @@ bool CheckList(const Replaced *const *list, int count, std::string *why)
                 return false;
             }
         }
-        if (!Committed(GamePtr(r.address), 8, false) || std::memcmp(GamePtr(r.address), r.expect, 8) != 0) {
+        if (!Committed(GamePtr(r.address), 8, false) || !SameBytes(r.address, r.expect)) {
             std::snprintf(buf, sizeof(buf), "\"%s\" at 0x%lx: the first bytes are not the known ones", r.name,
                           static_cast<unsigned long>(r.address));
             *why = buf;
@@ -1809,7 +1868,7 @@ bool ParseCountList(const std::string &text, const Replaced *const *list, int co
                 return false;
             }
         }
-        if (!Committed(GamePtr(c.address), 8, false) || std::memcmp(GamePtr(c.address), c.expect, 8) != 0) {
+        if (!Committed(GamePtr(c.address), 8, false) || !SameBytes(c.address, c.expect)) {
             *why = "line " + std::to_string(lineNo) + ": the first bytes at " + w[0] + " are not the ones listed";
             return false;
         }
@@ -2090,7 +2149,7 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
         }
     }
     if (why.empty() && g_audit > 0) {
-        if (g_dataSize == 0 || !Committed(reinterpret_cast<void *>(g_dataLow), g_dataSize, false)) {
+        if (g_dataSize == 0 || !CommittedGame(DataGameLow(), g_dataSize)) {
             why = "audit: the game's .data is not known";
         }
         else {

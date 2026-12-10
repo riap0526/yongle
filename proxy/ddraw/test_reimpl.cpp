@@ -231,6 +231,30 @@ int __cdecl OursStdAsCdecl(int a, int b, int, int)
 {
     return a + b;
 }
+// A __thiscall function: this in ecx, one stack argument the callee removes; eax = [this] + the argument, ecx and edx
+// left as they came.
+extern "C" __attribute__((naked, noinline)) int FakeThis()
+{
+    asm volatile(".intel_syntax noprefix\n"
+                 "mov eax, [ecx]\n"
+                 "add eax, [esp+4]\n"
+                 "ret 4\n"
+                 ".att_syntax prefix\n");
+}
+int __thiscall OursThis(void *self, int a)
+{
+    ri::Branch(a & 1 ? 1u : 0u);
+    return *static_cast<const int *>(self) + a;
+}
+int __thiscall OursThisWrongField(void *self, int a) // reads the dword after the one this points to
+{
+    return static_cast<const int *>(self)[1] + a;
+}
+int __cdecl OursThisAsCdecl(int a) // leaves its argument on the stack
+{
+    return a;
+}
+int g_thisObject[2] = {1000, 77};
 // a / b (idiv): faults when b is 0.
 extern "C" __attribute__((naked, noinline)) int __cdecl FakeDivide(int, int)
 {
@@ -298,6 +322,30 @@ int __cdecl OursStateOutside() // also writes outside its memory
     ++*kOut;
     return 7;
 }
+// A table of the "game's" .data moved to memory of our own (core/hook/relocate.h): kT is where the game names it, the
+// moved place is g_movedTable. A write into it outside the declared memory must be found at the new place and reported
+// by the game's own address.
+BYTE *const kT = g_data + 8192; // one page, wholly inside .data
+alignas(4096) BYTE g_movedTable[4096];
+core::site::MovedRange g_movedRange{};
+int __cdecl OursStateMovedOutside()
+{
+    OursState();
+    ++*core::site::At<BYTE>(Addr(kT) + 16); // the table's byte 16, at its new place
+    return 7;
+}
+void MoveTable(bool on)
+{
+    namespace cs = core::site;
+    g_movedRange = cs::MovedRange{Addr(kT), Addr(kT) + 4096, Addr(g_movedTable) - Addr(kT)};
+    cs::g_moved = on ? &g_movedRange : nullptr;
+    cs::g_movedCount = on ? 1 : 0;
+    cs::g_movedLow = on ? Addr(kT) : 0;
+    cs::g_movedHigh = on ? Addr(kT) + 4096 : 0;
+    cs::g_movedNewLow = on ? Addr(g_movedTable) : 0;
+    cs::g_movedNewHigh = on ? Addr(g_movedTable) + 4096 : 0;
+}
+
 int __cdecl OursStateFault() // writes half, then faults
 {
     for (DWORD i = 0; i < kRecords / 2; ++i) {
@@ -660,6 +708,65 @@ void PureCompare()
     }
 }
 
+// A __thiscall registration through the game's entry: this reaches both sides in ecx, the callee's stack cleanup is
+// checked, and a wrong field of this or a wrong cleanup is not judged the same.
+void ThiscallCompare()
+{
+    std::printf("thiscall\n");
+    const void *fn = reinterpret_cast<const void *>(&FakeThis);
+    const std::uint32_t self = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(g_thisObject));
+    BYTE b[8];
+    Bytes(fn, b);
+    {
+        ri::Replaced r("thisfn", Addr(fn), b, ri::Thiscall(1), ri::Pure(&OursThis), ri::Branches(2));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        Check(ri::AttachForTest(MakeGame(list, 1), "compare:thisfn", nullptr, nullptr), "thiscall: installed");
+        bool ok = true;
+        for (std::uint32_t a = 0; a < 4; ++a) {
+            const CoreReimplRegs g = CallAsGame(fn, {a}, self);
+            ok = ok && g.eax == 1000u + a && g.ecx == self && g.espAfter == g.espBefore + 4;
+        }
+        const ri::Counts c = CountsOf("thisfn");
+        Check(ok, "thiscall: the caller gets [this] + the argument, ecx as it was, 4 bytes taken off the stack");
+        Check(c.compared == 4 && c.differences == 0 && c.conventionErrors == 0 && Starts(ri::Verdict(), "SHADOW: SAME"),
+              "thiscall: this reaches both sides, 4 compared, 0 differences, SAME");
+        Check(c.branches.size() == 2 && c.branches[0] == 2 && c.branches[1] == 2, "thiscall: ours's marks counted");
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "ours:thisfn", nullptr, nullptr);
+        const CoreReimplRegs g = CallAsGame(fn, {5}, self);
+        Check(g.eax == 1005u && g.espAfter == g.espBefore + 4 && CountsOf("thisfn").calls[0] == 1,
+              "thiscall, ours mode: ours's result, the stack as the convention says");
+    }
+    {
+        ri::Replaced r("thisfn", Addr(fn), b, ri::Thiscall(1), ri::Pure(&OursThisWrongField), ri::Branches(0));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:thisfn", nullptr, nullptr);
+        const CoreReimplRegs g = CallAsGame(fn, {3}, self);
+        Check(g.eax == 1003u && CountsOf("thisfn").differences == 1 && Starts(ri::Verdict(), "SHADOW: DIFFERENT"),
+              "thiscall, ours reads another field of this: the caller gets the original's, DIFFERENT");
+    }
+    {
+        ri::Replaced r("thisfn", Addr(fn), b, ri::Thiscall(1), ri::Pure(&OursThisAsCdecl), ri::Branches(0));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:thisfn", nullptr, nullptr);
+        CallAsGame(fn, {1}, self);
+        Check(CountsOf("thisfn").conventionErrors > 0 && Starts(ri::Verdict(), "SHADOW: INVALID"),
+              "thiscall, ours leaves its argument on the stack: INVALID");
+    }
+    {
+        ri::Replaced r("thisfn", Addr(fn), b, ri::Cdecl(1), ri::Pure(&OursThisAsCdecl), ri::Branches(0));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:thisfn", nullptr, nullptr);
+        CallAsGame(fn, {1}, self);
+        Check(CountsOf("thisfn").conventionErrors > 0 && Starts(ri::Verdict(), "SHADOW: INVALID"),
+              "a __thiscall function registered as __cdecl: the stack does not fit, INVALID");
+    }
+}
+
 DWORD WINAPI OtherThread(void *)
 {
     CallAsGame(reinterpret_cast<const void *>(&FakeDirection), {9, 1, 1, 1});
@@ -741,6 +848,26 @@ void StatefulCompare()
         Check(CountsOf("state").outsideOurs == 0 && ri::ReportText(false).find("\"audits\":0") != std::string::npos &&
                   Starts(ri::Verdict(), "SHADOW: SAME"),
               "the same without the audit: not found, and the report says 0 audits");
+    }
+    {
+        // A moved table (core/hook/relocate.h): ours writes into it outside its memory, at the new place.
+        ri::Replaced r = StateReg("state", &OrigState, &OursStateMovedOutside, kWRegion);
+        const ri::Replaced *list[] = {&r};
+        MoveTable(true);
+        std::memset(g_movedTable, 0, sizeof(g_movedTable));
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:state;audit:1", nullptr, nullptr);
+        CallState(orig);
+        const ri::Counts c = CountsOf("state");
+        char at[80];
+        std::snprintf(at, sizeof(at), "{\"side\":\"ours\",\"call\":0,\"address\":%lu,\"bytes\":1}",
+                      static_cast<unsigned long>(Addr(kT) + 16));
+        Check(c.outsideOurs == 1 && c.outsideOriginal == 0 && ri::ReportText(false).find(at) != std::string::npos &&
+                  Starts(ri::Verdict(), "SHADOW: INVALID (range"),
+              "a moved table: ours writes into it outside its memory: found at the new place, the old address named");
+        Check(g_movedTable[16] == 1 && kT[16] == 0,
+              "  ... ours's write stayed at the new place (not declared: not put back), the old place never written");
+        MoveTable(false);
     }
     {
         const std::vector<BYTE> alone2 = OriginalAlone(reinterpret_cast<const void *>(&OrigOutside));
@@ -2417,6 +2544,7 @@ int main()
     std::printf("test_reimpl: replaced functions on fake game functions\n");
     Environment();
     PureCompare();
+    ThiscallCompare();
     Threads();
     StatefulCompare();
     Faults();

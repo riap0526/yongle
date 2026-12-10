@@ -25,6 +25,7 @@ const core_game_info kEmperor = {
     "English GOG Emperor.exe 1.0.1.0",
     0, // no background mode (no tick trace to run there; what tells the game it is in front is not known)
     "https://github.com/riap0526/yongle/releases/latest",
+    nullptr, // nothing to do before the hooks
 };
 
 } // namespace

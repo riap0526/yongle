@@ -92,6 +92,9 @@ static int deferred_start(int in_loader_lock)
     }
     /* Which exe this is (log), and a notice when it is not the one this version is tested with. */
     core_exe_check();
+    /* Before every hook: work that changes the game's code where hooks check bytes (moving tables). */
+    if (game->before_hooks)
+        game->before_hooks(!in_loader_lock && core_startup_at_exe_entry());
     core_startup_install_hooks();
     if (game->attach)
         game->attach();

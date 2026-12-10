@@ -76,6 +76,7 @@ void AttachCoreSettings()
 int (*g_deferred)(int) = nullptr;
 std::atomic<int> g_deferredState{0}; // 0 not run, 1 running, 2 done
 bool g_fullStartup = false;          // what g_deferred returned: the full start-up (not the editor's wrapper only)
+bool g_atExeEntry = false;           // the deferred work is running from the exe's entry point hook
 
 } // namespace
 
@@ -94,12 +95,20 @@ extern "C" int core_startup_ensure(void)
     return g_fullStartup;
 }
 
+extern "C" int core_startup_at_exe_entry(void)
+{
+    return g_atExeEntry ? 1 : 0;
+}
+
 extern "C" {
 void *g_core_entry_original = nullptr;
 
 __attribute__((used)) void core_startup_on_entry(void)
 {
-    if (!core_startup_ensure()) {
+    g_atExeEntry = true; // the start-up work below runs here, before any of the game's code
+    const int full = core_startup_ensure();
+    g_atExeEntry = false;
+    if (!full) {
         return; // the editor: only the logging wrapper, nothing else at its start
     }
     core_log("exe entry point reached (loader lock released); system timer resolution %u us",

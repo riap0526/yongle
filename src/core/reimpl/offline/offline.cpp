@@ -1004,6 +1004,12 @@ struct Fn {
     Stats ends, endsAll;
     std::vector<s32> endValues;   // the combinations, the registration's arguments each
     std::vector<char> endCompared; // each combination compared in the first pass
+    // The game layer's judgement of the state for the end values (EndsDomain; null: none). With one: each combination
+    // whose arguments are inside the game's range, and whether it was compared in the domain in the first pass; the end
+    // values inside the game's range it took out of the domain, by phase (0: synthetic, k: snapshot k).
+    StateInDomain endsDomain = nullptr;
+    std::vector<char> endInside, endInDomain;
+    std::vector<long> endsOutByState;
     unsigned long long endsTooMany = 0; // a report's combinations when there were more than this program feeds
     unsigned long long endsPairwiseOf = 0; // every combination (all reports), when that was too many: pairwise instead
     int endReports = 0;
@@ -2557,6 +2563,7 @@ struct RunConfig {
     std::string reserved;
     std::vector<CalleeArgs> calleeArgs;
     std::vector<StackAddress> stackAddresses;
+    std::vector<EndsDomain> endsDomain;
     std::vector<const Replaced *> registrations; // every registration of the build (also those not compared now)
     bool kindRules = true; // the registrations' kinds judged as the game's install judges them
 };
@@ -2843,6 +2850,39 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                                   std::to_string(f.endCompared.size() - compared) + " of " +
                                   std::to_string(f.endCompared.size()) + ", e.g. " + missing);
                 incomplete.push_back(std::string(f.reg->name) + " end values");
+            }
+            if (f.endsDomain) {
+                // The state judged: how many end values inside the game's range it took out of the domain, by phase;
+                // every combination inside the game's range compared in the domain at least once.
+                std::string by;
+                for (size_t p = 0; p < f.endsOutByState.size(); ++p) {
+                    by += std::string(p ? ", " : "") + (p ? "snapshot " + std::to_string(p) : std::string("synthetic")) +
+                          " " + std::to_string(f.endsOutByState[p]);
+                }
+                details.push_back(std::string("  ") + f.reg->name +
+                                  ": the game's end values with arguments inside its range taken out of the domain by "
+                                  "the state: " + by);
+                size_t inside = 0, never = 0;
+                std::string neverText;
+                for (size_t k = 0; k < f.endCompared.size(); ++k) {
+                    inside += f.endInside[k] != 0;
+                    if (f.endInside[k] && !f.endInDomain[k]) {
+                        if (never++ < 5) {
+                            neverText += std::string(neverText.empty() ? "" : ", ") + "(";
+                            for (int a = 0; a < n; ++a) {
+                                neverText +=
+                                    (a ? ", " : "") + std::to_string(f.endValues[k * static_cast<size_t>(n) + a]);
+                            }
+                            neverText += ")";
+                        }
+                    }
+                }
+                if (never) {
+                    details.push_back(std::string("  ") + f.reg->name + ": END VALUES NEVER COMPARED IN THE DOMAIN: " +
+                                      std::to_string(never) + " of " + std::to_string(inside) +
+                                      " inside the game's range, e.g. " + neverText);
+                    incomplete.push_back(std::string(f.reg->name) + " end values domain");
+                }
             }
         }
         for (const Stats *e : {&f.ends, &f.endsAll}) {
@@ -3576,6 +3616,9 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
         f.endValues.insert(f.endValues.end(), c.begin(), c.end());
     }
     f.endCompared.assign(combos.size(), 0);
+    f.endInside.assign(combos.size(), 0);
+    f.endInDomain.assign(combos.size(), 0);
+    f.endsOutByState.assign(cfg.snapshots.size() + 1, 0);
 }
 
 // The game's end values as inputs, after the function's own (counted apart: Session::endPass). An input inside the
@@ -3595,11 +3638,26 @@ void RunEnds(Session &s, Fn &f)
             in.args[a] = f.endValues[k * static_cast<size_t>(n) + static_cast<size_t>(a)];
             inside = inside && in.args[a] >= f.gameMin[a] && in.args[a] <= f.gameMax[a];
         }
-        in.inDomain = inside;
+        // The state judged too, before the call (Session::Compare refuses a change it made to the memory).
+        bool state = true;
+        if (inside && f.endsDomain) {
+            Feed feed(&s);
+            state = f.endsDomain(feed, in);
+            if (!state && !s.allOurs) {
+                ++f.endsOutByState[static_cast<size_t>(s.phaseIndex)];
+            }
+        }
+        in.inDomain = inside && state;
+        if (f.endsDomain && inside) {
+            f.endInside[k] = 1;
+        }
         const long before = st.compared;
         const bool go = s.Compare(in);
         if (!s.allOurs && st.compared > before) {
             f.endCompared[k] = 1;
+            if (f.endsDomain && in.inDomain) {
+                f.endInDomain[k] = 1;
+            }
         }
         if (!go) {
             break;
@@ -3610,6 +3668,27 @@ void RunEnds(Session &s, Fn &f)
 
 void RunFunctions(Session &s, const RunConfig &cfg)
 {
+    // The game layer's judgements of the state for the end values, onto the functions; one for a name no registration
+    // of the build has is a mistake (a mistyped name would otherwise leave its function without one, without a word).
+    for (const EndsDomain &d : cfg.endsDomain) {
+        bool known = false;
+        for (const Replaced *r : cfg.registrations) {
+            known = known || std::strcmp(r->name, d.name) == 0;
+        }
+        for (Fn &f : s.fns) {
+            if (std::strcmp(f.reg->name, d.name) == 0) {
+                known = true;
+                if (f.endsDomain) {
+                    s.Fail(std::string("two judgements of the state for the end values of ") + d.name);
+                }
+                f.endsDomain = d.inDomain;
+            }
+        }
+        if (!known || !d.inDomain) {
+            s.Fail(std::string("a judgement of the state for the end values is given for ") + d.name +
+                   (known ? ", without a function" : ", which is no registration of the build"));
+        }
+    }
     for (Fn &f : s.fns) {
         for (Stats *st : {&f.st, &f.all, &f.ends, &f.endsAll}) {
             st->marks.assign(static_cast<size_t>(f.reg->branches.count), 0);
@@ -3857,6 +3936,7 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     RunConfig &cfg = *cfgOwned;
     cfg.calleeArgs = o.calleeArgs;
     cfg.stackAddresses = o.stackAddresses;
+    cfg.endsDomain = o.endsDomain;
     cfg.kindRules = o.kindRules;
     for (const TestFunction &t : o.functions) {
         cfg.registrations.push_back(t.reg);
@@ -4305,6 +4385,9 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     }
     for (int i = 0; i < game.calleeArgCount; ++i) {
         cfg.calleeArgs.push_back(game.calleeArgs[i]);
+    }
+    for (int i = 0; i < game.endsDomainCount; ++i) {
+        cfg.endsDomain.push_back(game.endsDomain[i]);
     }
     if (trialWhy.empty() && !g_trial.on && (g_trial.patch || !g_trial.pointers.empty() || !g_trial.cover.empty() ||
                                             !models.empty())) {

@@ -37,6 +37,11 @@ typedef struct core_game_info {
     /* The web page of the latest version ("https://..."; ASCII), which the options window opens in the player's
        browser (core/options/updates). Built in, never read from a file; NULL: no such button. */
     const char *latest_page;
+    /* Before any hook of the core or the game is installed, after the settings are read and the exe is checked
+       (proxy/ddraw/ddraw.c): the work that must come before every hook, such as moving tables of the game
+       (core/hook/relocate.h). at_exe_entry: nonzero when this runs at the exe's entry point, before any of the game's
+       own code (0 when the start-up work runs in DllMain or from a later call). NULL: nothing. */
+    void (*before_hooks)(int at_exe_entry);
 } core_game_info;
 
 /* Provided by the game layer (src/games/<game>/game.cpp); only the entry point calls it. */

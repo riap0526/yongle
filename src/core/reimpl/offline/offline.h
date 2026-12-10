@@ -33,7 +33,15 @@
 // largest value of each argument, and each of them plus and minus one, every combination over the arguments, are fed
 // as inputs after the function's own (in every phase), and each combination must have been compared at least once.
 // They are counted apart from the function's own inputs: they cannot stand in for a mark, a call in the domain or a
-// bucket. An end value inside the game's range is in the domain; one outside it is not.
+// bucket. An end value inside the game's range is in the domain; one outside it is not. They run on the memory the
+// function's own inputs left (or a snapshot), which need not be a state the game calls the function in: a function
+// whose writes go where numbers held in memory say may then write outside its declared memory on arguments the game
+// gave. The game layer may judge the state for such a function (EndsDomain): an end value is then in the domain only
+// when its arguments are inside the game's range and the judgement says the state is one too. Out of the domain it is
+// compared all the same (any difference is DIFFERENT); only a write outside the declared memory is counted instead of
+// invalid. So that the declared memory is still checked against every value the game gave, each combination inside the
+// game's range must have been compared in the domain at least once (in the first pass, in any phase), else INCOMPLETE;
+// the end values a judgement took out of the domain are counted and printed, by phase.
 //   OFFLINE: SAME (...)
 #pragma once
 
@@ -164,6 +172,15 @@ struct StackAddress {
     const char *effect; // the Effect callee's Site name
 };
 
+// Whether the state as it is (read through the Feed, right before the call) is one the function is called in, given
+// the input's arguments: for the game's end values (offline.h, at the top). It only reads: it changes no memory (a
+// change is refused as the generators' are) and takes no random numbers.
+using StateInDomain = bool (*)(Feed &, const Input &);
+struct EndsDomain {
+    const char *name; // the registration's switch name
+    StateInDomain inDomain;
+};
+
 // What the game layer gives.
 struct Game {
     const char *name;            // e.g. "zeus"
@@ -176,6 +193,8 @@ struct Game {
     int calleeArgCount;
     const StackAddress *stackAddresses;
     int stackAddressCount;
+    const EndsDomain *endsDomain = nullptr;
+    int endsDomainCount = 0;
 };
 
 // The program's main: parses the command line (see the usage it prints), starts itself again with the image's range
@@ -224,6 +243,7 @@ struct TestOptions {
     bool trial = false;           // the first function is a trial (its "ours" is its own address)
     DWORD trialPatchAt = 0;       // with these bytes changed while ours' side runs (0: none)
     std::vector<std::uint8_t> trialOld, trialNew;
+    std::vector<EndsDomain> endsDomain;
     std::size_t maxEvents = 0;    // entries one call's record holds (0: the program's default)
     unsigned long long maxEndCombos = 0; // combinations of the game's end values fed at most (0: the program's own)
     // Judge the registrations' kinds as a real run does (core/reimpl's RegistrationRules). Off for the rows whose

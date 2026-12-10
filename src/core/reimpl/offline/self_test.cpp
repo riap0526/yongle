@@ -889,6 +889,33 @@ int __cdecl PAddWrongAt51(int a, int b)
     Branch(a & 1 ? 0 : 1);
     return a + b + (a == 51 ? 1 : 0);
 }
+// A write where a number held in memory says: D()[40] is the slot (0 .. 15 lies in the declared 64 bytes); a number
+// out of that range writes outside them. Ours the same; ours wrong writes another value there when it is out of range.
+void __cdecl WSlot(int a)
+{
+    D()[D()[40] & 0xff] = static_cast<u32>(a);
+}
+void __cdecl WSlotOurs(int a)
+{
+    Branch(0);
+    D()[D()[40] & 0xff] = static_cast<u32>(a);
+}
+// A write where the argument says: 0 .. 15 in the declared 64 bytes, -1 (255) outside them.
+void __cdecl WArgSlot(int a)
+{
+    D()[a & 0xff] = 1;
+}
+void __cdecl WArgSlotOurs(int a)
+{
+    Branch(0);
+    D()[a & 0xff] = 1;
+}
+void __cdecl WSlotWrongOutside(int a)
+{
+    Branch(0);
+    const u32 i = D()[40] & 0xff;
+    D()[i] = static_cast<u32>(a) + (i >= 16 ? 1u : 0u);
+}
 // A block allocated with HEAP_ZERO_MEMORY (8) or without, read back before anything is written into it: zero with the
 // flag, the allocation model's fill without. Ours allocates the same way and gives back a constant.
 int __cdecl AllocZeroRead(int)
@@ -1063,6 +1090,41 @@ void GenThis(Feed &f)
             return;
         }
     }
+}
+// The slot of WSlot: every input on a slot in range (0 .. 15, in the domain); after the last one the state is left with
+// the slot at g_slotLeft (out of range unless set otherwise), committed: the game's end values run on that.
+u32 g_slotLeft = 100;
+void GenSlot(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        *f.At<u32>(kData + 160) = static_cast<u32>(i % 16);
+        f.Commit(kData + 160, 4);
+        Input in;
+        in.args[0] = f.Rnd(0, 5);
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+    *f.At<u32>(kData + 160) = g_slotLeft;
+    f.Commit(kData + 160, 4);
+}
+// Judgements of the state: the slot in range; never; one that writes the memory (refused).
+bool SlotInRange(Feed &f, const Input &)
+{
+    return *f.At<u32>(kData + 160) < 16;
+}
+bool AlwaysInDomain(Feed &, const Input &)
+{
+    return true;
+}
+bool NeverInDomain(Feed &, const Input &)
+{
+    return false;
+}
+bool WritesMemory(Feed &f, const Input &)
+{
+    *f.At<u32>(kData + 0x900) = 7;
+    return true;
 }
 void GenFew(Feed &f)
 {
@@ -2437,6 +2499,76 @@ int SelfTest()
         v = Run({same}, &t, outOfImage);
         Row("a stack address listed outside the image (three of its bytes inside): INVALID",
             v.kind == Verdict::kInvalid && Has(v.line, "which is not in the image"), t);
+    }
+    // ---- the game's end values on a state the game does not call the function in (a slot held in memory, out of
+    // range after the function's own inputs), and the game layer's judgement of the state
+    {
+        const auto report = [](const char *name) {
+            return std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"") + name +
+                   "\",\"calls\":[9,0],\"arg_min\":[0],\"arg_max\":[5]}]}\n";
+        };
+        const auto slot = [](const char *name, void(__cdecl *ours)(int)) {
+            return Reg(name, &WSlot, reinterpret_cast<const void *>(ours), Cdecl(1), Kind::kStateful, Declared(), 0u, 1);
+        };
+        g_count = 200;
+        TestOptions o;
+        o.gameRanges = report("slot_no_judgement");
+        v = Run({{slot("slot_no_judgement", &WSlotOurs), GenSlot}}, &t, o);
+        Row("end values on a state out of range, no judgement of the state: INVALID (range), as before",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range: slot_no_judgement wrote outside its declared memory"),
+            t);
+        o.gameRanges = report("slot_judged");
+        o.endsDomain = {{"slot_judged", &SlotInRange}};
+        v = Run({{slot("slot_judged", &WSlotOurs), GenSlot}}, &t, o);
+        Row("... with a judgement that says the state is out: compared out of the domain (0 differences), INCOMPLETE "
+            "for never being compared in the domain, the end values taken out counted",
+            v.kind == Verdict::kIncomplete && Has(v.line, "slot_judged end values domain") &&
+                Has(t, "slot_judged: the game's end values: 6 combination(s) from 1 report(s), 6 compared, 0 differences") &&
+                Has(t, "slot_judged: the game's end values with arguments inside its range taken out of the domain by the "
+                       "state: synthetic 4") &&
+                Has(t, "slot_judged: END VALUES NEVER COMPARED IN THE DOMAIN: 4 of 4 inside the game's range"),
+            t);
+        o.gameRanges = report("slot_wrong_outside");
+        o.endsDomain = {{"slot_wrong_outside", &SlotInRange}};
+        v = Run({{slot("slot_wrong_outside", &WSlotWrongOutside), GenSlot}}, &t, o);
+        Row("... ours writes another value there, out of the domain: DIFFERENT (out of the domain is compared all the "
+            "same)",
+            v.kind == Verdict::kDifferent && Has(t, "the memory written differs") && Has(t, "(outside the domain)"), t);
+        g_slotLeft = 3;
+        o.gameRanges = report("slot_in_range");
+        o.endsDomain = {{"slot_in_range", &SlotInRange}};
+        v = Run({{slot("slot_in_range", &WSlotOurs), GenSlot}}, &t, o);
+        Row("end values on a state in range, the judgement says so: SAME, none taken out",
+            v.kind == Verdict::kSame &&
+                Has(t, "slot_in_range: the game's end values with arguments inside its range taken out of the domain by "
+                       "the state: synthetic 0") &&
+                !Has(t, "NEVER COMPARED IN THE DOMAIN"),
+            t);
+        o.gameRanges = report("slot_args_outside");
+        o.endsDomain = {{"slot_args_outside", &AlwaysInDomain}};
+        v = Run({{Reg("slot_args_outside", &WArgSlot, reinterpret_cast<const void *>(&WArgSlotOurs), Cdecl(1),
+                      Kind::kStateful, Declared(), 0u, 1),
+                  GenSlot}},
+                &t, o);
+        Row("... an end value outside the game's range stays out of the domain whatever the judgement says (-1 writes "
+            "outside the declared memory, counted): SAME",
+            v.kind == Verdict::kSame && Has(t, "slot_args_outside: the game's end values: 6 combination(s)"), t);
+        o.gameRanges = report("slot_never");
+        o.endsDomain = {{"slot_never", &NeverInDomain}};
+        v = Run({{slot("slot_never", &WSlotOurs), GenSlot}}, &t, o);
+        Row("... a judgement that is never true: INCOMPLETE (never compared in the domain)",
+            v.kind == Verdict::kIncomplete && Has(t, "slot_never: END VALUES NEVER COMPARED IN THE DOMAIN: 4 of 4"), t);
+        o.gameRanges = report("slot_writes");
+        o.endsDomain = {{"slot_writes", &WritesMemory}};
+        v = Run({{slot("slot_writes", &WSlotOurs), GenSlot}}, &t, o);
+        Row("... a judgement that changes the memory: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "changed the image without committing it"), t);
+        o.gameRanges = report("slot_typo");
+        o.endsDomain = {{"slot_typ0", &SlotInRange}};
+        v = Run({{slot("slot_typo", &WSlotOurs), GenSlot}}, &t, o);
+        Row("a judgement of the state for a name no registration has: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "which is no registration of the build"), t);
+        g_slotLeft = 100;
     }
     std::printf("SELF-TEST: %s (%d of %d rows gave their result)\n", g_failed ? "FAILED" : "PASSED", g_rows - g_failed,
                 g_rows);

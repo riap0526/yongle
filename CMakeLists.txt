@@ -68,6 +68,7 @@ set(CORE_SOURCES
     src/core/config.cpp
     src/core/startup.cpp
     src/core/hook/hook.cpp
+    src/core/hook/relocate.cpp
     src/core/platform/dpi.cpp
     src/core/platform/timing.cpp
     src/core/platform/files.cpp
