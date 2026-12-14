@@ -4,6 +4,7 @@
 #include "core/diag/guard.h"
 #include "core/diag/trace.h"
 #include "core/hook/hook.h"
+#include "core/hook/limit_table.h"
 #include "core/hook/site.h"
 #include "core/log.h"
 #include "core/platform/files.h"
@@ -241,7 +242,12 @@ struct CountEntry {
 struct ScanDiff {
     std::int32_t args[kMaxArgs];
     std::uint32_t ours, original;
+    std::uint32_t self; // __thiscall: this
 };
+
+// A __thiscall function said not to read this is given the middle of this much memory the scan reserves and never
+// commits: a read or write of this plus or minus half of it faults, and the scan is invalid.
+constexpr std::size_t kNoThisSize = 16u << 20;
 
 struct Scan {
     std::string name, spec;
@@ -253,6 +259,20 @@ struct Scan {
     std::uint64_t hash = 1469598103934665603ull;
     double ms = 0;
     std::string state = "running", why;
+    // __thiscall: the values of this (the outermost, moving slowest) and the memory reserved for "none"
+    bool thiscall = false;
+    std::vector<std::uint32_t> selves;
+    std::size_t selfAt = 0;
+    void *noThis = nullptr;
+    Scan() = default;
+    Scan(const Scan &) = delete;
+    Scan &operator=(const Scan &) = delete;
+    ~Scan()
+    {
+        if (noThis) {
+            VirtualFree(noThis, 0, MEM_RELEASE);
+        }
+    }
 };
 
 // --- the module's state
@@ -764,8 +784,19 @@ void AuditCompare(Entry &e, const BYTE *copy, bool ours, long call)
 
 // The smallest and largest value each argument had, for pure and stateful functions alike: the offline comparison
 // checks that it covered every value the game passed. A function without arguments keeps no range (null in the report).
+// A __thiscall function also keeps the range of this, whatever its number of arguments.
 void NoteArgs(Entry &e, const Frame *f)
 {
+    if (e.r->convention.conv == Conv::kThiscall) {
+        const std::uint32_t self = f->ecx;
+        if (!e.c.thisSeen || self < e.c.thisMin) {
+            e.c.thisMin = self;
+        }
+        if (!e.c.thisSeen || self > e.c.thisMax) {
+            e.c.thisMax = self;
+        }
+        e.c.thisSeen = true;
+    }
     if (e.r->convention.args == 0) {
         return;
     }
@@ -2549,6 +2580,11 @@ std::string BuildReport(bool final)
         else {
             b += "null,\"arg_max\":null";
         }
+        if (e.r->convention.conv == Conv::kThiscall) { // (only these have the field: the others' report is unchanged)
+            b += ",\"this_range\":" + (c.thisSeen ? "[" + Num(static_cast<long long>(c.thisMin)) + "," +
+                                                        Num(static_cast<long long>(c.thisMax)) + "]"
+                                                  : std::string("null"));
+        }
         b += ",\"diffs\":[";
         for (std::size_t k = 0; k < e.diffs.size(); ++k) {
             const Diff &d = e.diffs[k];
@@ -2612,7 +2648,11 @@ std::string BuildReport(bool final)
              ",\"done\":" + Num(s.done) + ",\"differences\":" + Num(s.diffs) + ",\"original_hash\":" + Json(hash) +
              ",\"ms\":" + std::to_string(s.ms) + ",\"first\":[";
         for (std::size_t k = 0; k < s.first.size(); ++k) {
-            b += (k ? "," : "") + std::string("{\"args\":[");
+            b += (k ? "," : "") + std::string("{");
+            if (s.thiscall) { // (only a __thiscall scan has it: the others' report is unchanged)
+                b += "\"this\":" + Num(static_cast<long long>(s.first[k].self)) + ",";
+            }
+            b += "\"args\":[";
             for (std::size_t a = 0; a < s.values.size(); ++a) {
                 b += (a ? "," : "") + Num(s.first[k].args[a]);
             }
@@ -2714,6 +2754,49 @@ bool ParseSpec(const std::string &s, std::vector<std::int32_t> *out)
     return !out->empty() && out->size() <= 200000;
 }
 
+// The values of this for a __thiscall scan, comma-separated items: a fixed address, or objects of an array written
+// <base>+<stride>*<a>..<b> (base + stride * i for i from a to b). A pointer is not an integer: a plain range a..b
+// (every byte address) is refused, and so is 0 (a function that does not read this is scanned with "none").
+bool ParseThis(const std::string &s, std::vector<std::uint32_t> *out)
+{
+    out->clear();
+    auto number = [](const std::string &t, unsigned long long *v) {
+        char *end = nullptr;
+        if (t.empty() || t[0] == '-' || t[0] == '+') {
+            return false;
+        }
+        *v = std::strtoull(t.c_str(), &end, 0);
+        return !*end && *v <= 0xffffffffull;
+    };
+    for (const std::string &item : Split(s, ',')) {
+        const std::size_t plus = item.find('+'), star = item.find('*');
+        if (plus == std::string::npos && star == std::string::npos) {
+            unsigned long long v = 0;
+            if (!number(item, &v) || v == 0) { // (a..b is not a number: refused)
+                return false;
+            }
+            out->push_back(static_cast<std::uint32_t>(v));
+            continue;
+        }
+        if (plus == std::string::npos || star == std::string::npos || star < plus) {
+            return false;
+        }
+        const std::string range = item.substr(star + 1);
+        const std::size_t dots = range.find("..");
+        unsigned long long base = 0, stride = 0, lo = 0, hi = 0;
+        if (dots == std::string::npos || !number(item.substr(0, plus), &base) ||
+            !number(item.substr(plus + 1, star - plus - 1), &stride) || !number(range.substr(0, dots), &lo) ||
+            !number(range.substr(dots + 2), &hi) || base == 0 || stride == 0 || lo > hi || hi - lo > 100000 ||
+            base + stride * hi > 0xffffffffull) {
+            return false;
+        }
+        for (unsigned long long i = lo; i <= hi; ++i) {
+            out->push_back(static_cast<std::uint32_t>(base + stride * i));
+        }
+    }
+    return !out->empty() && out->size() <= 200000;
+}
+
 struct ScanCtx {
     Scan *s;
     LARGE_INTEGER until;
@@ -2734,6 +2817,7 @@ void ScanBody(void *p)
         for (int a = 0; a < n; ++a) {
             f.args[a] = static_cast<std::uint32_t>(s.values[a][s.at[a]]);
         }
+        f.ecx = s.thiscall ? s.selves[s.selfAt] : 0;
         CoreReimplRegs ro{}, rg{};
         CallWith(e.r->impl.fn, &f, n, &ro);
         CallWith(e.trampoline, &f, n, &rg);
@@ -2747,16 +2831,24 @@ void ScanBody(void *p)
                     d.args[a] = static_cast<std::int32_t>(f.args[a]);
                 }
                 d.ours = ro.eax, d.original = rg.eax;
+                d.self = f.ecx;
                 s.first.push_back(d);
             }
             ++s.diffs;
         }
         ++s.done;
-        for (int a = n - 1; a >= 0; --a) { // the last argument moves fastest
+        int a = n - 1;
+        for (; a >= 0; --a) { // the last argument moves fastest
             if (++s.at[a] < s.values[a].size()) {
                 break;
             }
             s.at[a] = 0;
+        }
+        if (a < 0 && s.thiscall) { // every argument went round: the next this
+            ++s.selfAt;
+            if (s.selfAt == s.selves.size()) {
+                s.selfAt = 0;
+            }
         }
         if (++sinceClock == 4096) {
             sinceClock = 0;
@@ -2807,12 +2899,15 @@ bool StartScan(const std::vector<std::string> &words, std::string *why)
         *why = "\"" + words[0] + "\" is not switched on (compare or ours) in this run";
         return false;
     }
-    if (e->r->impl.kind != Kind::kPure || e->r->convention.conv == Conv::kThiscall) {
-        *why = "only pure __cdecl and __stdcall functions are scanned";
+    if (e->r->impl.kind != Kind::kPure) {
+        *why = "only pure functions are scanned";
         return false;
     }
-    if (static_cast<int>(words.size()) - 1 != e->r->convention.args) {
-        *why = "one spec per argument: " + std::to_string(e->r->convention.args) + " expected";
+    const bool thiscall = e->r->convention.conv == Conv::kThiscall;
+    if (static_cast<int>(words.size()) - 1 != e->r->convention.args + (thiscall ? 1 : 0)) {
+        *why = thiscall ? "one spec for this (first) and one per argument: " +
+                              std::to_string(e->r->convention.args + 1) + " expected"
+                        : "one spec per argument: " + std::to_string(e->r->convention.args) + " expected";
         return false;
     }
     if (!core::diag::Enabled(e->feature) || !core::diag::Enabled(g_scanFeature)) {
@@ -2823,7 +2918,27 @@ bool StartScan(const std::vector<std::string> &words, std::string *why)
     s->name = words[0];
     s->e = e;
     s->total = 1;
-    for (std::size_t i = 1; i < words.size(); ++i) {
+    std::size_t first = 1;
+    if (thiscall) {
+        s->thiscall = true;
+        if (words[1] == "none") {
+            s->noThis = VirtualAlloc(nullptr, kNoThisSize, MEM_RESERVE, PAGE_NOACCESS);
+            if (!s->noThis) {
+                *why = "the memory for \"none\" cannot be reserved";
+                return false;
+            }
+            s->selves.push_back(static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(s->noThis)) +
+                                static_cast<std::uint32_t>(kNoThisSize / 2));
+        }
+        else if (!ParseThis(words[1], &s->selves)) {
+            *why = "this spec \"" + words[1] + "\" cannot be read (an address, <base>+<stride>*<a>..<b>, or none)";
+            return false;
+        }
+        s->spec = words[1];
+        s->total = s->selves.size();
+        first = 2;
+    }
+    for (std::size_t i = first; i < words.size(); ++i) {
         std::vector<std::int32_t> v;
         if (!ParseSpec(words[i], &v)) {
             *why = "spec \"" + words[i] + "\" cannot be read";
@@ -2912,6 +3027,12 @@ bool Attach(const core::reimpl::Game &game)
     const bool hasReimpl = Env(L"IMPRESSIONS_REIMPL", &reimpl);
     const bool hasCount = Env(L"IMPRESSIONS_REIMPL_COUNT", &count);
     if (!hasReimpl && !hasCount) {
+        return false;
+    }
+    if (core::site::g_largerLayout) {
+        // The replacements compute addresses from the game's own counts and places (core/hook/limit_table.h): past them
+        // they would read and write the wrong table. Nothing of them is installed, so such a run proves nothing.
+        core_log("reimpl: nothing installed: the game's tables lie in the larger layout (core/hook/relocate)");
         return false;
     }
     if (!Env(L"IMPRESSIONS_REIMPL_REPORT", &report) || report.empty()) {

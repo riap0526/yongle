@@ -10,6 +10,7 @@ const char *const kShadowDifferenceFormat = "Shadow check: a difference was logg
 const char *const kShadowFaultFormat = "Shadow check: our %s failed; the original runs from now on.";
 const char *const kShadowOutsideFormat =
     "Shadow check: %s reached outside the game while being checked; the original runs from now on.";
+const char *const kCityTooLargeToSave = "Game not saved: this city is too large for the game's save file.";
 // The pictures' (moved from Yongle's options_text.cpp). The numbers are their widths in Yongle's notice font (px,
 // measured from the font): Yongle's box is 400 pixels wide for a text up to 320 pixels (with its side
 // ornaments), 460 for a longer one. Errors are shown in red.

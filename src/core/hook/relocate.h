@@ -18,12 +18,21 @@
 // Once moved, the game cannot go back (its code uses the new addresses): a feature that fails is switched off as
 // always and the game's own function runs, which uses the new place too.
 //
+// With more records (Enlarge): each table gets its own new start, in the old order and with the old gaps, so what
+// follows a table still follows it (the game reads, and writes, one record past some tables). A field's value is then
+// its table's new start plus its old offset, except the listed ones (a loop's end is the new end), and the numbers of
+// the code that are a table's limit are rewritten too. A matrix with longer rows is one moved range per row.
+//
 // Switched by the environment only (IMPRESSIONS_LIMIT_TABLES), off by default:
 //   moved          move the tables;
 //   moved_guarded  move them and make the old place unreadable (a field the list missed then stops with an exception
 //                  at its address instead of reading zeros);
 //   reserved       reserve and commit the same memory but move nothing (the baseline the moved runs are compared to:
-//                  the same allocations, the same environment).
+//                  the same allocations, the same environment);
+//   enlarged, enlarged_guarded    move the tables and give them the larger counts;
+//   enlarged_layout, enlarged_layout_guarded   the larger layout with the game's own counts (tells a wrong layout from
+//                  a wrong limit);
+//   enlarged_reserved  the baseline of those: the same memory reserved and committed, nothing moved.
 #pragma once
 
 #define WIN32_LEAN_AND_MEAN
@@ -31,6 +40,7 @@
 
 #include <cstdint>
 
+#include "core/hook/limit_table.h"
 #include "core/hook/site.h"
 
 namespace core::relocate {
@@ -41,8 +51,8 @@ struct Table {
     DWORD from, to;
 };
 
-// A field of the code to leave as it is although its value lies in or next to a moved table (it belongs to a table
-// that is not moved): its value must be in [low, high].
+// A field of the code to leave as it is although its value lies in or next to a moved table (it belongs to a table that
+// is not moved, or it is a number and no address): its value must be in [low, high].
 struct Kept {
     DWORD address, low, high;
 };
@@ -52,11 +62,58 @@ struct DataWord {
     DWORD address, value;
 };
 
-// The game layer's list. fields are sorted by address; each field's range is an index into tables.
+// What some fields get in the larger layout instead of their own table's distance: the distance of table, and add
+// bytes more (limit: that part only when the counts grow too, a loop's end).
+struct Growth {
+    int table;
+    DWORD add;
+    bool limit;
+};
+
+// A field of the plan with a growth of its own (an index into growths).
+struct GrownField {
+    DWORD address;
+    int growth;
+};
+
+// A number of the code (width 4, or 1: the count of a shift) that is a table's limit (only rewritten when the counts
+// grow), or a matrix's row length or the length of a block clear (rewritten with the layout).
+struct Number {
+    DWORD address;
+    int width;
+    bool limit;
+    DWORD from, to;
+};
+
+// A table of rows that get longer: each row is a moved range of its own.
+struct Rows {
+    int table;
+    DWORD rows, oldBytes, newBytes;
+};
+
+// The larger layout and counts. newSizes has one entry per table of the plan (bytes, at least the old size).
+struct Enlarge {
+    const DWORD *newSizes;
+    const Growth *growths;
+    int growthCount;
+    const GrownField *fields; // sorted by address
+    int fieldCount;
+    const Number *numbers; // sorted by address, none within 4 bytes of a field or another number
+    int numberCount;
+    const Rows *rows;
+    int rowsCount;
+    const core::site::EnlargedTable *counts;
+    int countCount;
+};
+
+// A field of the code and the table (an index into tables) its value belongs to.
+using Field = core::site::MovedField;
+
+// The game layer's list. fields are sorted by address; each field's add is an index into tables.
 struct Plan {
     const Table *tables;
     int tableCount;
-    const core::site::MovedField *fields;
+    const Field *fields;
     int fieldCount;
     std::uint64_t valuesHash; // FNV-1a (64 bits) of every field's value as 4 little-endian bytes, in the list's order
     const Kept *kept;
@@ -65,12 +122,26 @@ struct Plan {
     int dataCount;
     DWORD codeLow, codeHigh; // the exe's code section, game addresses
     DWORD slack;             // how far outside its table a field's value may lie (a loop's end, a biased base)
+    const Enlarge *enlarge = nullptr; // nullptr: the enlarged modes are refused
 };
 
-enum class Mode { kOff, kReserved, kMoved, kMovedGuarded };
+enum class Mode {
+    kOff,
+    kReserved,
+    kMoved,
+    kMovedGuarded,
+    kEnlargedReserved,
+    kEnlargedLayout,
+    kEnlargedLayoutGuarded,
+    kEnlarged,
+    kEnlargedGuarded,
+};
 
 // IMPRESSIONS_LIMIT_TABLES (trailing spaces dropped): kOff when it is not set or says something else.
 Mode Requested();
+
+// Whether a mode moves the tables into the larger layout.
+bool Larger(Mode mode);
 
 // The whole move (the steps above). atEntry: called at the exe's entry point, before any of the game's code ran;
 // tested: the exe is the one the list was made from. Returns true when the tables were moved.

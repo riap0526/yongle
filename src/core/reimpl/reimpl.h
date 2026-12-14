@@ -56,8 +56,8 @@
 // WideCharToMultiByte, LCMapStringA, LCMapStringW, GetStringTypeA, GetStringTypeW, PtInRect.
 //
 // Pure functions can also be scanned (core/diag/autorun "reimpl scan"): ours and the original called with every
-// combination of the given integer arguments, the full return register compared. Only __cdecl and __stdcall
-// functions whose stack arguments are all integers.
+// combination of the given integer arguments, the full return register compared. Functions whose stack arguments are
+// all integers; a __thiscall function's this is scanned over given objects or addresses, or "none" (see StartScan).
 //
 // Nothing here knows a game: addresses come from the registrations, the rest from Game.
 #pragma once
@@ -380,8 +380,11 @@ private:
 };
 
 // "reimpl scan <switch> <spec> ..." (core/diag/autorun): one spec per stack argument, items separated by ',', each a
-// number or a range "lo..hi" (both included). False with why when the line cannot be done (the switch is not
-// registered or not switched on, not pure, not __cdecl or __stdcall, a spec that cannot be read, another scan running).
+// number or a range "lo..hi" (both included). A __thiscall function has one spec more, first, for this: addresses
+// separated by ',', each a fixed address or objects "<base>+<stride>*<a>..<b>" (base + stride * i), or "none" for a
+// function that does not read this (it is given the middle of 16 MB reserved no-access: a read faults, the scan is
+// invalid). False with why when the line cannot be done (the switch is not registered or not switched on, not pure, a
+// spec that cannot be read, another scan running).
 bool StartScan(const std::vector<std::string> &words, std::string *why);
 // Runs the scan for about budgetMs on the game thread (autorun, every frame). Nothing when none runs.
 void ScanStep(unsigned long budgetMs);
@@ -419,6 +422,10 @@ struct Counts {
     long branchOutOfRange;
     std::int32_t argMin[kMaxArgs], argMax[kMaxArgs];
     bool argSeen;
+    // __thiscall: the smallest and largest this (ecx) seen, as addresses (unsigned); kept apart from the arguments so
+    // that a function without stack arguments has it too
+    std::uint32_t thisMin, thisMax;
+    bool thisSeen;
 };
 // The counts of a registration by its switch name (false: not attached), or of a count-only address.
 bool CountsFor(const char *name, Counts *out);

@@ -36,6 +36,9 @@ constexpr u32 kSentinel = 0x5eed5eedu;
 // would be more gets the pairwise ones instead; pairwise ones that are still more are INCOMPLETE, not fed).
 constexpr long kBucketCalls = 20;
 constexpr int kBuckets = 64;
+// The values whose ranges are checked: the stack arguments, then this (by the object's number) for a registration
+// with ThisObjects.
+constexpr int kSlots = kMaxArgs + 1;
 constexpr unsigned long long kMaxEndCombos = 1ull << 21;
 unsigned long long g_maxEndCombos = kMaxEndCombos; // a self-test row may lower it
 
@@ -965,8 +968,8 @@ struct Stats {
     long markOutOfRange = 0;
     std::vector<long> marks, marksAny; // reached in a compared call without a difference; in any call of ours
     bool argSeen = false;
-    s32 argMin[kMaxArgs], argMax[kMaxArgs];
-    std::vector<long> buckets; // compared calls by argument and bucket (kBuckets per argument)
+    s32 argMin[kSlots], argMax[kSlots];
+    std::vector<long> buckets; // compared calls by argument (slot) and bucket (kBuckets per argument)
     std::vector<Diff> diffs;
     std::vector<long> comparedByPhase, diffsByPhase; // phase 0: synthetic, k: snapshot k
     std::vector<std::string> rangeErrors;
@@ -990,6 +993,7 @@ struct CalleeInfo {
     int patch = -1; // its entry patch
     std::string name;
     int args = -1; // the stack arguments recorded (-1: only that it was entered)
+    CalleeThis self = CalleeThis::kNone; // a Twice callee's this (CalleeArgs)
 };
 
 struct Fn {
@@ -1014,7 +1018,20 @@ struct Fn {
     unsigned long long endsPairwiseOf = 0; // every combination (all reports), when that was too many: pairwise instead
     int endReports = 0;
     bool gameRange = false; // the union of the reports' ranges, for the domain of the end values
-    s32 gameMin[kMaxArgs] = {}, gameMax[kMaxArgs] = {};
+    s32 gameMin[kSlots] = {}, gameMax[kSlots] = {};
+    // Where this may point (Game::objects; empty: nowhere declared) and how many objects that is; the caller buffers
+    // (Game::bufferArgs) and where each is in the phase being run.
+    std::vector<ThisObjects> objects;
+    long objectTotal = 0;
+    std::vector<BufferArg> buffers;
+    std::vector<DWORD> bufferAt;
+    // The values whose ranges are checked (the arguments, then this by number when there are objects), and which of
+    // them are buffers (their range not checked).
+    int slots = 0;
+    bool bufferSlot[kSlots] = {};
+    // Reports this function's game range could not be read from: without this_range although it has objects, or
+    // with a this that is on none of them.
+    std::vector<std::string> thisProblems;
 };
 
 struct GameRange {
@@ -1022,8 +1039,97 @@ struct GameRange {
     bool argSeen = false;
     int args = 0; // how many arguments the report gives a range for
     s32 argMin[kMaxArgs] = {}, argMax[kMaxArgs] = {};
+    bool thisSeen = false; // "this_range": the smallest and largest this the game gave (a __thiscall registration)
+    DWORD thisMin = 0, thisMax = 0;
+    long long calls = -1; // the function's calls in the game, all of them (-1: not in the report as [a, b])
     std::vector<long> branches;
 };
+
+// The k-th object of a function's ThisObjects, and the number of the object at an address (-1: on none).
+DWORD ObjectAddress(const Fn &f, long k)
+{
+    for (const ThisObjects &o : f.objects) {
+        if (k < o.count) {
+            return o.base + o.stride * static_cast<DWORD>(k);
+        }
+        k -= o.count;
+    }
+    return 0;
+}
+long ObjectNumber(const Fn &f, DWORD a)
+{
+    long before = 0;
+    for (const ThisObjects &o : f.objects) {
+        if (a >= o.base) {
+            const DWORD off = a - o.base;
+            if (o.stride == 0 ? off == 0 : (off % o.stride == 0 && off / o.stride < static_cast<DWORD>(o.count))) {
+                return before + static_cast<long>(o.stride == 0 ? 0 : off / o.stride);
+            }
+        }
+        before += o.count;
+    }
+    return -1;
+}
+bool HasThisSlot(const Fn &f)
+{
+    return !f.objects.empty();
+}
+// The value of slot k of an input: an argument, or this's object number.
+s32 SlotValue(const Fn &f, const Input &in, int k)
+{
+    if (k < f.reg->convention.args) {
+        return in.args[k];
+    }
+    return static_cast<s32>(ObjectNumber(f, in.self));
+}
+
+// A report's range of each slot of f. 0: the report gives none for f (it did not call it, or its argument count is
+// another: that is reported where the arguments are); 1: lo and hi hold it; -1: it called f and has no range of this,
+// or one whose ends are on none of the objects (why says which).
+int ReportSlots(const Fn &f, const GameRange &g, s32 *lo, s32 *hi, std::string *why)
+{
+    const int args = f.reg->convention.args;
+    if (args > 0 && (!g.argSeen || g.args != args)) {
+        return 0;
+    }
+    if (!HasThisSlot(f)) {
+        if (args == 0) {
+            return 0;
+        }
+    }
+    else if (!g.thisSeen) {
+        // Passed over only when the report shows the game never called it (both counts 0); a report that does not
+        // say, or one of another form, is not taken as that.
+        if (g.calls == 0 && !g.argSeen) {
+            return 0;
+        }
+        *why = "THE REPORT HAS NO RANGE OF THIS (" + g.file + ")";
+        return -1;
+    }
+    for (int a = 0; a < args && a < kMaxArgs; ++a) {
+        lo[a] = g.argMin[a];
+        hi[a] = g.argMax[a];
+    }
+    if (HasThisSlot(f)) {
+        const long a = ObjectNumber(f, g.thisMin), b = ObjectNumber(f, g.thisMax);
+        if (a < 0 || b < 0) {
+            char line[200];
+            std::snprintf(line, sizeof(line), "THIS IS NOT ON A DECLARED OBJECT: 0x%lx (%s)",
+                          static_cast<unsigned long>(a < 0 ? g.thisMin : g.thisMax), g.file.c_str());
+            *why = line;
+            return -1;
+        }
+        lo[args] = static_cast<s32>(a);
+        hi[args] = static_cast<s32>(b);
+    }
+    return 1;
+}
+
+// How a slot is named in the output: "argument 2", "this (object number)".
+std::string SlotName(const Fn &f, int k)
+{
+    return k < f.reg->convention.args ? "argument " + std::to_string(k + 1) : std::string("this (object number)");
+}
 
 } // namespace
 
@@ -1843,6 +1949,26 @@ public:
                 return false;
             }
         }
+        // This on one of the declared objects; each caller buffer handed in where the tool put it.
+        if (HasThisSlot(*cur) && ObjectNumber(*cur, in.self) < 0) {
+            Fail(std::string(cur->reg->name) + ": an input's this " + Hex(in.self) + " is on none of its declared objects");
+            return false;
+        }
+        for (size_t i = 0; i < cur->buffers.size(); ++i) {
+            const BufferArg &b = cur->buffers[i];
+            const DWORD at = cur->bufferAt[i];
+            const DWORD given = b.arg < 0 ? in.self : static_cast<DWORD>(in.args[b.arg]);
+            bool handed = false;
+            for (int k = 0; k < in.bufferCount; ++k) {
+                handed = handed || (in.buffers[k].address == at && in.buffers[k].size == b.size);
+            }
+            if (!at || given != at || !handed) {
+                Fail(std::string(cur->reg->name) + ": an input does not hand in its caller buffer " +
+                     (b.arg < 0 ? std::string("this") : "argument " + std::to_string(b.arg + 1)) +
+                     " (Feed::Buffers)");
+                return false;
+            }
+        }
         ++st.calls;
         if (losePatchAt && !allOurs && !endPass && st.calls == losePatchAt) {
             // The test switch: the entry patches in the image are gone from here on, from the image and from the
@@ -2173,15 +2299,16 @@ public:
             ++st.comparedByPhase[static_cast<size_t>(phaseIndex)];
             ++(in.inDomain ? st.comparedInDomain : st.comparedOutOfDomain);
             st.ledToOurs += g_ledToOurs; // (of ours' side, which ran last; also when the call differs)
-            const int na = std::min(cur->reg->convention.args, kMaxArgs);
+            const int na = std::min(cur->slots, kSlots);
             for (int i = 0; i < na; ++i) {
-                if (!st.argSeen || in.args[i] < st.argMin[i]) {
-                    st.argMin[i] = in.args[i];
+                const s32 v = SlotValue(*cur, in, i);
+                if (!st.argSeen || v < st.argMin[i]) {
+                    st.argMin[i] = v;
                 }
-                if (!st.argSeen || in.args[i] > st.argMax[i]) {
-                    st.argMax[i] = in.args[i];
+                if (!st.argSeen || v > st.argMax[i]) {
+                    st.argMax[i] = v;
                 }
-                ++st.buckets[static_cast<size_t>(i) * kBuckets + static_cast<size_t>(BucketOf(in.args[i]))];
+                ++st.buckets[static_cast<size_t>(i) * kBuckets + static_cast<size_t>(BucketOf(v))];
             }
             st.argSeen = st.argSeen || na > 0;
             if (!differs) {
@@ -2268,6 +2395,43 @@ DWORD Feed::Scratch(DWORD size)
     s_->scratchNext += want + 16;
     return a;
 }
+int Feed::Objects() const
+{
+    return static_cast<int>(s_->cur->objectTotal);
+}
+DWORD Feed::Object(int k) const
+{
+    return ObjectAddress(*s_->cur, k);
+}
+void Feed::Buffers(Input &in)
+{
+    Fn &f = *s_->cur;
+    for (size_t i = 0; i < f.buffers.size() && i < f.bufferAt.size(); ++i) {
+        const BufferArg &b = f.buffers[i];
+        const DWORD at = f.bufferAt[i];
+        if (!at || in.bufferCount >= kMaxBuffers) {
+            continue; // (the input is then refused: Session::Compare)
+        }
+        if (b.fill) {
+            b.fill(*this, at, b.size);
+        }
+        else {
+            for (DWORD o = 0; o + 4 <= b.size; o += 4) {
+                *At<s32>(at + o) = Rnd(0, 3) ? Rnd(0, 227) : Rnd(-2, 300);
+            }
+        }
+        Commit(at, b.size);
+        if (b.arg < 0) {
+            in.self = at;
+        }
+        else {
+            in.args[b.arg] = static_cast<s32>(at);
+        }
+        in.buffers[in.bufferCount].address = at;
+        in.buffers[in.bufferCount].size = b.size;
+        ++in.bufferCount;
+    }
+}
 DWORD Feed::ImageBase() const
 {
     return s_->base;
@@ -2351,6 +2515,23 @@ void TrialPointers(Feed &f, Input &in)
     }
 }
 
+// This for a generic input of a __thiscall registration: one of its declared objects (now and then the first or the
+// last), or kNoThis without objects; then its caller buffers. Nothing for other registrations.
+void GenericThis(Feed &f, Input &in)
+{
+    if (f.Registration()->convention.conv == Conv::kThiscall) {
+        const int n = f.Objects();
+        if (n > 0) {
+            const int pick = f.Rnd(0, 7);
+            in.self = f.Object(pick == 0 ? 0 : pick == 1 ? n - 1 : f.Rnd(0, n - 1));
+        }
+        else {
+            in.self = kNoThis;
+        }
+    }
+    f.Buffers(in);
+}
+
 // The generic generator: every argument from fixed classes, the state as it is.
 void Generic(Feed &f)
 {
@@ -2363,6 +2544,7 @@ void Generic(Feed &f)
             in.args[a] = GenericArgument(f, writes);
         }
         TrialPointers(f, in);
+        GenericThis(f, in);
         in.inDomain = false; // a generic input is not known to be in any domain
         if (!f.Compare(in)) {
             return;
@@ -2460,6 +2642,7 @@ void FromCode(Feed &f)
             in.args[a] = GenericArgument(f, writes);
         }
         TrialPointers(f, in);
+        GenericThis(f, in);
         in.inDomain = false;
         const bool go = f.Compare(in);
         if (!f.NewMarks() && f.Rnd(0, 9)) {
@@ -2543,6 +2726,22 @@ bool ReadGameReport(const std::string &text, const std::string &file, std::vecto
                 g.argMax[i] = static_cast<s32>(hi[i]);
             }
         }
+        {
+            // "calls": [outside the tick, inside it] (the game counts them apart): the sum.
+            std::vector<long long> calls;
+            if (numbers(obj, "calls", &calls) && calls.size() == 2 && calls[0] >= 0 && calls[1] >= 0) {
+                g.calls = calls[0] + calls[1];
+            }
+        }
+        std::vector<long long> th;
+        if (numbers(obj, "this_range", &th)) {
+            if (th.size() != 2 || th[0] < 0 || th[1] < th[0] || th[1] > 0xffffffffll) {
+                return false; // (refused, not skipped)
+            }
+            g.thisSeen = true;
+            g.thisMin = static_cast<DWORD>(th[0]);
+            g.thisMax = static_cast<DWORD>(th[1]);
+        }
         if (numbers(obj, "branches", &br)) {
             for (long long x : br) {
                 g.branches.push_back(static_cast<long>(x));
@@ -2563,7 +2762,10 @@ struct RunConfig {
     std::string reserved;
     std::vector<CalleeArgs> calleeArgs;
     std::vector<StackAddress> stackAddresses;
+    std::vector<ThisObjects> objects;
+    std::vector<BufferArg> bufferArgs;
     std::vector<EndsDomain> endsDomain;
+    std::vector<UnreachedMark> unreachedMarks;
     std::vector<const Replaced *> registrations; // every registration of the build (also those not compared now)
     bool kindRules = true; // the registrations' kinds judged as the game's install judges them
 };
@@ -2577,7 +2779,7 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                   "same-pg");
     out += line;
     long totalMarks = 0, reachedMarks = 0, totalCompared = 0, totalDiffs = 0, allOursCompared = 0;
-    int allOursFunctions = 0;
+    int allOursFunctions = 0, approvedMarks = 0;
     std::vector<std::string> incomplete, details;
     for (const Fn &f : s.fns) {
         const Stats &st = f.st;
@@ -2597,9 +2799,38 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                       st.comparedInDomain, st.comparedOutOfDomain, st.differences, st.bothFault, st.truncated,
                       st.voided, reached, nm, st.sameValuePages);
         out += line;
+        // The game layer's list of approved marks: a listed one not reached is left out of the unreached ones; a
+        // listed one reached, or one this registration does not have, means the list is out of date.
+        const auto listed = [&](int k) {
+            return std::any_of(cfg.unreachedMarks.begin(), cfg.unreachedMarks.end(), [&](const UnreachedMark &u) {
+                return std::strcmp(u.function, f.reg->name) == 0 && u.mark == k;
+            });
+        };
+        std::string approved, stale;
+        for (const UnreachedMark &u : cfg.unreachedMarks) {
+            if (std::strcmp(u.function, f.reg->name) != 0) {
+                continue;
+            }
+            if (u.mark < 0 || u.mark >= nm || st.marks[static_cast<size_t>(u.mark)]) {
+                stale += (stale.empty() ? "" : " ") + std::to_string(u.mark);
+            }
+            else {
+                approved += (approved.empty() ? "" : " ") + std::to_string(u.mark);
+                ++approvedMarks;
+            }
+        }
+        if (!approved.empty()) {
+            details.push_back(std::string("  ") + f.reg->name + ": marks approved as not reachable, not reached: " +
+                              approved);
+        }
+        if (!stale.empty()) {
+            details.push_back(std::string("  ") + f.reg->name +
+                              ": marks listed as not reachable that were reached or do not exist: " + stale);
+            incomplete.push_back(std::string(f.reg->name) + " approved marks");
+        }
         std::string unreached;
         for (int k = 0; k < nm; ++k) {
-            if (!st.marks[static_cast<size_t>(k)]) {
+            if (!st.marks[static_cast<size_t>(k)] && !listed(k)) {
                 unreached += (unreached.empty() ? "" : " ") + std::to_string(k);
                 if (st.marksAny[static_cast<size_t>(k)]) {
                     unreached += "(only in calls not compared)";
@@ -2667,7 +2898,12 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             for (size_t k = 0; k < f.callees.size(); ++k) {
                 const CalleeInfo &p = f.callees[k];
                 c += " " + p.name + " " + std::to_string(st.calleeEntered[k]) +
-                     (p.args < 0 ? " (order and number only)" : " (with " + std::to_string(p.args) + " arguments)");
+                     (p.args < 0 ? " (order and number only)"
+                                 : " (with " + std::to_string(p.args) + " arguments" +
+                                       (p.self == CalleeThis::kCompared  ? " and this"
+                                        : p.self == CalleeThis::kNotRead ? ", this not read"
+                                                                          : "") +
+                                       ")");
                 if (!st.calleeEntered[k]) {
                     incomplete.push_back(std::string(f.reg->name) + " callees");
                 }
@@ -2727,7 +2963,7 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
         // compared here.
         int rangeFiles = 0, markFiles = 0;
         bool anyRange = false;
-        s32 gameMin[kMaxArgs], gameMax[kMaxArgs];
+        s32 gameMin[kSlots], gameMax[kSlots], rlo[kSlots], rhi[kSlots];
         std::vector<long> gameMarks(static_cast<size_t>(nm), 0);
         for (const auto &g : cfg.gameRanges) {
             if (g.first != f.reg->name) {
@@ -2740,11 +2976,17 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                 incomplete.push_back(std::string(f.reg->name) + " arguments");
                 continue;
             }
-            if (g.second.argSeen) {
+            std::string why;
+            const int got = ReportSlots(f, g.second, rlo, rhi, &why);
+            if (got < 0) {
+                details.push_back(std::string("  ") + f.reg->name + ": " + why);
+                incomplete.push_back(std::string(f.reg->name) + " this");
+            }
+            else if (got > 0) {
                 ++rangeFiles;
-                for (int i = 0; i < f.reg->convention.args && i < kMaxArgs; ++i) {
-                    gameMin[i] = anyRange ? std::min(gameMin[i], g.second.argMin[i]) : g.second.argMin[i];
-                    gameMax[i] = anyRange ? std::max(gameMax[i], g.second.argMax[i]) : g.second.argMax[i];
+                for (int i = 0; i < f.slots; ++i) {
+                    gameMin[i] = anyRange ? std::min(gameMin[i], rlo[i]) : rlo[i];
+                    gameMax[i] = anyRange ? std::max(gameMax[i], rhi[i]) : rhi[i];
                 }
                 anyRange = true;
             }
@@ -2758,7 +3000,10 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
         if (anyRange) {
             std::string r = std::string("  ") + f.reg->name + ": the game's arguments (" + std::to_string(rangeFiles) +
                             " report(s)) against the compared ones:";
-            for (int i = 0; i < f.reg->convention.args && i < kMaxArgs; ++i) {
+            for (int i = 0; i < f.slots; ++i) {
+                if (i == f.reg->convention.args) {
+                    r += " this";
+                }
                 std::snprintf(line, sizeof(line), " [%ld .. %ld in %ld .. %ld]", static_cast<long>(gameMin[i]),
                               static_cast<long>(gameMax[i]), st.argSeen ? static_cast<long>(st.argMin[i]) : 0L,
                               st.argSeen ? static_cast<long>(st.argMax[i]) : 0L);
@@ -2773,7 +3018,11 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
         // compared calls of the function's own inputs.
         if (anyRange) {
             const long need = kBucketCalls * s.scale;
-            for (int i = 0; i < f.reg->convention.args && i < kMaxArgs; ++i) {
+            for (int i = 0; i < f.slots; ++i) {
+                if (f.bufferSlot[i]) {
+                    continue; // (a stack address in the game: printed with the buffers)
+                }
+                const std::string slot = SlotName(f, i);
                 const int b0 = BucketOf(gameMin[i]), b1 = BucketOf(gameMax[i]);
                 long fewest = -1;
                 int shown = 0, thin = 0;
@@ -2786,24 +3035,32 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                             long long lo = 0, hi = 0;
                             BucketRange(b, &lo, &hi);
                             std::snprintf(line, sizeof(line),
-                                          "  %s: TOO FEW COMPARED CALLS IN A BUCKET OF THE GAME'S RANGE: argument %d, "
+                                          "  %s: TOO FEW COMPARED CALLS IN A BUCKET OF THE GAME'S RANGE: %s, "
                                           "%lld .. %lld: %ld (at least %ld)",
-                                          f.reg->name, i + 1, lo, hi, n, need);
+                                          f.reg->name, slot.c_str(), lo, hi, n, need);
                             details.push_back(line);
                         }
                     }
                 }
                 std::snprintf(line, sizeof(line),
-                              "  %s: argument %d by bucket: %d bucket(s) in the game's %ld .. %ld, the fewest compared "
+                              "  %s: %s by bucket: %d bucket(s) in the game's %ld .. %ld, the fewest compared "
                               "calls in one %ld (at least %ld)%s",
-                              f.reg->name, i + 1, b1 - b0 + 1, static_cast<long>(gameMin[i]),
+                              f.reg->name, slot.c_str(), b1 - b0 + 1, static_cast<long>(gameMin[i]),
                               static_cast<long>(gameMax[i]), fewest, need,
                               thin ? (", " + std::to_string(thin) + " with fewer").c_str() : "");
                 details.push_back(line);
                 if (thin) {
-                    incomplete.push_back(std::string(f.reg->name) + " argument buckets");
+                    incomplete.push_back(std::string(f.reg->name) + (i < f.reg->convention.args ? " argument buckets"
+                                                                                                : " this buckets"));
                 }
             }
+        }
+        // The caller buffers: their contents come from the generator only (the game records none).
+        for (const BufferArg &b : f.buffers) {
+            details.push_back(std::string("  ") + f.reg->name + ": " +
+                              (b.arg < 0 ? std::string("this") : "argument " + std::to_string(b.arg + 1)) +
+                              " is a buffer of " + std::to_string(b.size) +
+                              " bytes: its contents are the generator's only; its range in the game is not checked");
         }
         // The game's end values: every combination compared at least once (in the first pass).
         if (f.endsPairwiseOf) {
@@ -2823,7 +3080,7 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             incomplete.push_back(std::string(f.reg->name) + " end values");
         }
         if (!f.endCompared.empty()) {
-            const int n = f.reg->convention.args;
+            const int n = f.slots; // (the last one this's object number, when there are objects)
             size_t compared = 0;
             std::string missing;
             int shown = 0;
@@ -2924,17 +3181,19 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             if (g.first != f.reg->name) {
                 continue;
             }
-            if (g.second.argSeen && g.second.args == f.reg->convention.args) {
-                for (int i = 0; i < f.reg->convention.args && i < kMaxArgs; ++i) {
-                    const bool outside = !st.argSeen || g.second.argMin[i] < st.argMin[i] ||
-                                         g.second.argMax[i] > st.argMax[i];
+            std::string why;
+            if (ReportSlots(f, g.second, rlo, rhi, &why) > 0) {
+                for (int i = 0; i < f.slots; ++i) {
+                    if (f.bufferSlot[i]) {
+                        continue;
+                    }
+                    const bool outside = !st.argSeen || rlo[i] < st.argMin[i] || rhi[i] > st.argMax[i];
                     if (outside) {
                         std::snprintf(line, sizeof(line),
-                                      "  %s: OUTSIDE THE GENERATED RANGE: argument %d in the game %ld .. %ld, "
+                                      "  %s: OUTSIDE THE GENERATED RANGE: %s in the game %ld .. %ld, "
                                       "generated %ld .. %ld (%s)",
-                                      f.reg->name, i + 1, static_cast<long>(g.second.argMin[i]),
-                                      static_cast<long>(g.second.argMax[i]),
-                                      st.argSeen ? static_cast<long>(st.argMin[i]) : 0L,
+                                      f.reg->name, SlotName(f, i).c_str(), static_cast<long>(rlo[i]),
+                                      static_cast<long>(rhi[i]), st.argSeen ? static_cast<long>(st.argMin[i]) : 0L,
                                       st.argSeen ? static_cast<long>(st.argMax[i]) : 0L, g.second.file.c_str());
                         details.push_back(line);
                         incomplete.push_back(std::string(f.reg->name) + " arguments");
@@ -3060,7 +3319,11 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
     else {
         v.kind = Verdict::kSame;
         v.line = "OFFLINE: SAME (" + std::to_string(s.fns.size()) + " functions, " + std::to_string(totalCompared) +
-                 " compared calls, 0 differences, every mark reached)";
+                 " compared calls, 0 differences, " +
+                 (approvedMarks == 0 ? std::string("every mark reached")
+                                     : "every mark reached but " + std::to_string(approvedMarks) +
+                                           " approved as not reachable") +
+                 ")";
     }
     out += v.line + "\n";
     *text = out;
@@ -3148,6 +3411,16 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             j += "],\"arg_max\":[";
             for (int a = 0; st.argSeen && a < f.reg->convention.args; ++a) {
                 j += std::string(a ? "," : "") + std::to_string(st.argMax[a]);
+            }
+            if (HasThisSlot(f)) {
+                const int k = f.slots - 1;
+                j += "],\"this_number_min\":" + std::string(st.argSeen ? std::to_string(st.argMin[k]) : "null") +
+                     ",\"this_number_max\":" + std::string(st.argSeen ? std::to_string(st.argMax[k]) : "null") +
+                     ",\"this_buckets\":[";
+                for (int b = 0; b < kBuckets; ++b) {
+                    const long n = st.buckets.empty() ? 0 : st.buckets[static_cast<size_t>(k) * kBuckets + b];
+                    j += std::string(b ? "," : "") + std::to_string(n);
+                }
             }
             j += "],\"buckets\":[";
             for (int a = 0; a < f.reg->convention.args && a < kMaxArgs; ++a) {
@@ -3297,12 +3570,15 @@ void InstallPatches(Session &s, const RunConfig &cfg)
             else {
                 bytesMatch(c.site->name, c.site->address, c.site->expect);
                 info.name = c.site->name;
+                bool thisCompared = false;
                 for (const CalleeArgs &a : cfg.calleeArgs) {
                     if (info.name == a.name) {
                         info.args = a.args;
+                        thisCompared = a.self == CalleeThis::kCompared;
+                        info.self = a.self;
                     }
                 }
-                info.patch = add(c.site->address, c.site->name, info.args, false, nullptr);
+                info.patch = add(c.site->address, c.site->name, info.args, thisCompared, nullptr);
             }
             f.callees.push_back(info);
         }
@@ -3521,7 +3797,7 @@ void MapCoverage(Session &s)
 // (PairwiseEnds); pairwise ones going past it are left out and the function's end values are INCOMPLETE.
 void PrepareEnds(Fn &f, const RunConfig &cfg)
 {
-    const int n = std::min(f.reg->convention.args, kMaxArgs);
+    const int n = std::min(f.slots, kSlots);
     std::vector<std::vector<s32>> combos;
     struct Report {
         std::vector<std::vector<s32>> values;
@@ -3530,9 +3806,11 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
         unsigned long long all = 1;   // every combination (at most 2^62)
     };
     std::vector<Report> reports;
+    s32 glo[kSlots], ghi[kSlots];
     for (const auto &g : cfg.gameRanges) {
-        if (g.first != f.reg->name || !g.second.argSeen || g.second.args != f.reg->convention.args || n == 0) {
-            continue;
+        std::string why;
+        if (g.first != f.reg->name || n == 0 || ReportSlots(f, g.second, glo, ghi, &why) <= 0) {
+            continue; // (a report that called it without a range of this is INCOMPLETE: Decide)
         }
         ++f.endReports;
         Report r;
@@ -3540,11 +3818,20 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
         values.resize(static_cast<size_t>(n));
         unsigned long long &count = r.count;
         for (int a = 0; a < n; ++a) {
-            for (long long base : {static_cast<long long>(g.second.argMin[a]), static_cast<long long>(g.second.argMax[a])}) {
-                for (long long d = -1; d <= 1; ++d) {
-                    const long long v = base + d;
-                    if (v >= -2147483648ll && v <= 2147483647ll) {
-                        values[static_cast<size_t>(a)].push_back(static_cast<s32>(v));
+            if (f.bufferSlot[a]) {
+                // A caller buffer: one value, replaced by the buffer when fed.
+                glo[a] = ghi[a] = 0;
+                values[static_cast<size_t>(a)].push_back(0);
+            }
+            else {
+                // (this's object number: one object below and above each end, on the objects.)
+                const bool self = a >= f.reg->convention.args;
+                for (long long base : {static_cast<long long>(glo[a]), static_cast<long long>(ghi[a])}) {
+                    for (long long d = -1; d <= 1; ++d) {
+                        const long long v = base + d;
+                        if (self ? (v >= 0 && v < f.objectTotal) : (v >= -2147483648ll && v <= 2147483647ll)) {
+                            values[static_cast<size_t>(a)].push_back(static_cast<s32>(v));
+                        }
                     }
                 }
             }
@@ -3553,15 +3840,15 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
             v.erase(std::unique(v.begin(), v.end()), v.end());
             count = std::min<unsigned long long>(count * v.size(), g_maxEndCombos + 1);
             r.all = std::min<unsigned long long>(r.all * v.size(), 1ull << 62);
-            r.lo.push_back(g.second.argMin[a]);
-            r.hi.push_back(g.second.argMax[a]);
+            r.lo.push_back(glo[a]);
+            r.hi.push_back(ghi[a]);
             if (!f.gameRange) {
-                f.gameMin[a] = g.second.argMin[a];
-                f.gameMax[a] = g.second.argMax[a];
+                f.gameMin[a] = glo[a];
+                f.gameMax[a] = ghi[a];
             }
             else {
-                f.gameMin[a] = std::min(f.gameMin[a], g.second.argMin[a]);
-                f.gameMax[a] = std::max(f.gameMax[a], g.second.argMax[a]);
+                f.gameMin[a] = std::min(f.gameMin[a], glo[a]);
+                f.gameMax[a] = std::max(f.gameMax[a], ghi[a]);
             }
         }
         f.gameRange = true;
@@ -3625,20 +3912,33 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
 // union of the game's ranges is in the domain; one outside it is not.
 void RunEnds(Session &s, Fn &f)
 {
-    const int n = std::min(f.reg->convention.args, kMaxArgs);
+    const int n = std::min(f.slots, kSlots);
     if (f.endCompared.empty() || !s.invalid.empty() || s.reproDone) {
         return;
     }
     s.endPass = true;
     Stats &st = s.CurStats();
+    Feed feed(&s);
+    const bool thiscall = f.reg->convention.conv == Conv::kThiscall;
     for (size_t k = 0; k < f.endCompared.size(); ++k) {
         Input in;
+        if (thiscall) {
+            in.self = kNoThis; // (without objects; a buffer for this replaces it below)
+        }
         bool inside = true;
         for (int a = 0; a < n; ++a) {
-            in.args[a] = f.endValues[k * static_cast<size_t>(n) + static_cast<size_t>(a)];
-            inside = inside && in.args[a] >= f.gameMin[a] && in.args[a] <= f.gameMax[a];
+            const s32 v = f.endValues[k * static_cast<size_t>(n) + static_cast<size_t>(a)];
+            if (a < f.reg->convention.args) {
+                in.args[a] = v;
+            }
+            else {
+                in.self = ObjectAddress(f, v);
+            }
+            inside = inside && (f.bufferSlot[a] || (v >= f.gameMin[a] && v <= f.gameMax[a]));
         }
-        // The state judged too, before the call (Session::Compare refuses a change it made to the memory).
+        feed.Buffers(in);
+        // The state judged too, before the call (Session::Compare refuses a change it made to the memory), with this
+        // and the caller buffers already in place.
         bool state = true;
         if (inside && f.endsDomain) {
             Feed feed(&s);
@@ -3666,8 +3966,149 @@ void RunEnds(Session &s, Fn &f)
     s.endPass = false;
 }
 
+// The range around kNoThis holds no memory and none can be given out there while the run is on: every page of it
+// reserved and not committed (the parent reserves every free range below this program as no-access; a free page
+// could be handed to an allocation during the run). False with the first address that is not so.
+bool NoThisRangeEmpty(DWORD *at)
+{
+    for (DWORD a = kNoThis - kNoThisReach; a < kNoThis + kNoThisReach;) {
+        MEMORY_BASIC_INFORMATION m{};
+        if (!VirtualQuery(reinterpret_cast<void *>(static_cast<std::uintptr_t>(a)), &m, sizeof(m))) {
+            *at = a;
+            return false;
+        }
+        if (m.State != MEM_RESERVE) {
+            *at = std::max(a, static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(m.BaseAddress)));
+            return false;
+        }
+        const DWORD next = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(m.BaseAddress) + m.RegionSize);
+        if (next <= a) {
+            *at = a;
+            return false;
+        }
+        a = next;
+    }
+    return true;
+}
+
+void CheckNoThisRange(Session &s);
+
+// The game layer's ThisObjects and BufferArgs onto the functions of the run, each checked (a mistake there must not
+// pass as faults on both sides or as inputs nobody compares): a row naming no registration of the build, objects for a
+// function that is not __thiscall, rows out of order or overlapping, an object outside the exe's writable sections, a
+// buffer argument the function does not have, a buffer for this besides objects.
+void Declare(Session &s, const RunConfig &cfg)
+{
+    const auto known = [&](const char *name) {
+        for (const Replaced *r : cfg.registrations) {
+            if (std::strcmp(r->name, name) == 0) {
+                return true;
+            }
+        }
+        for (const Fn &f : s.fns) {
+            if (std::strcmp(f.reg->name, name) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const ThisObjects &o : cfg.objects) {
+        if (!known(o.name)) {
+            s.Fail(std::string("objects are declared for ") + o.name + ", which is no registration of the build");
+        }
+    }
+    for (const BufferArg &b : cfg.bufferArgs) {
+        if (!known(b.name)) {
+            s.Fail(std::string("a caller buffer is declared for ") + b.name + ", which is no registration of the build");
+        }
+    }
+    for (Fn &f : s.fns) {
+        const char *name = f.reg->name;
+        const bool thiscall = f.reg->convention.conv == Conv::kThiscall;
+        f.objects.clear();
+        f.buffers.clear();
+        f.objectTotal = 0;
+        for (const ThisObjects &o : cfg.objects) {
+            if (std::strcmp(o.name, name) != 0) {
+                continue;
+            }
+            const DWORD each = o.stride ? o.stride : 4;
+            const unsigned long long end = static_cast<unsigned long long>(o.base) +
+                                           static_cast<unsigned long long>(each) * static_cast<unsigned long long>(
+                                               o.count > 0 ? o.count : 0);
+            DWORD lo = 0, hi = 0, ch = 0;
+            if (!thiscall) {
+                s.Fail(std::string(name) + ": objects are declared for this, but it is not __thiscall");
+            }
+            else if (o.count <= 0 || (o.stride == 0 && o.count != 1)) {
+                s.Fail(std::string(name) + ": declared objects at " + Hex(o.base) + ": a count of " +
+                       std::to_string(o.count) + (o.stride ? "" : " with stride 0 (one object)"));
+            }
+            else if (!s.SectionOf(o.base, &lo, &hi, &ch) || !(ch & 0x80000000u) || end > hi) {
+                s.Fail(std::string(name) + ": declared objects at " + Hex(o.base) +
+                       " are not inside a section of the image the exe writes");
+            }
+            else if (!f.objects.empty()) {
+                const ThisObjects &p = f.objects.back();
+                const unsigned long long pend =
+                    static_cast<unsigned long long>(p.base) +
+                    static_cast<unsigned long long>(p.stride ? p.stride : 4) * static_cast<unsigned long long>(p.count);
+                if (o.base < pend) {
+                    s.Fail(std::string(name) + ": declared objects at " + Hex(o.base) +
+                           " are not after the ones before them");
+                }
+            }
+            f.objects.push_back(o);
+            f.objectTotal += o.count > 0 ? o.count : 0;
+        }
+        for (const BufferArg &b : cfg.bufferArgs) {
+            if (std::strcmp(b.name, name) != 0) {
+                continue;
+            }
+            if (b.arg >= f.reg->convention.args || b.arg < -1 || (b.arg == -1 && !thiscall) || b.size == 0 ||
+                b.size > kArenaScratch / 4) {
+                s.Fail(std::string(name) + ": a caller buffer for " +
+                       (b.arg < 0 ? std::string("this") : "argument " + std::to_string(b.arg + 1)) +
+                       ", which it does not have (or of " + std::to_string(b.size) + " bytes)");
+            }
+            else if (b.arg == -1 && !f.objects.empty()) {
+                s.Fail(std::string(name) + ": this is declared both on objects and as a caller buffer");
+            }
+            for (const BufferArg &c : f.buffers) {
+                if (c.arg == b.arg) {
+                    s.Fail(std::string(name) + ": two caller buffers for the same argument");
+                }
+            }
+            f.buffers.push_back(b);
+        }
+        f.bufferAt.assign(f.buffers.size(), 0);
+        f.slots = std::min(f.reg->convention.args, kMaxArgs) + (HasThisSlot(f) ? 1 : 0);
+        std::fill(std::begin(f.bufferSlot), std::end(f.bufferSlot), false);
+        for (const BufferArg &b : f.buffers) {
+            if (b.arg >= 0 && b.arg < kSlots) {
+                f.bufferSlot[b.arg] = true;
+            }
+        }
+    }
+    CheckNoThisRange(s);
+}
+
+// A run with a __thiscall function: the memory around kNoThis must hold nothing (checked before and after the run).
+void CheckNoThisRange(Session &s)
+{
+    for (const Fn &f : s.fns) {
+        DWORD at = 0;
+        if (f.reg->convention.conv == Conv::kThiscall && !NoThisRangeEmpty(&at)) {
+            s.Fail("the memory at " + Hex(at) + " is not reserved no-access, in the range a this without objects (" +
+                   Hex(kNoThis) + ") must fault in");
+            break;
+        }
+    }
+}
+
 void RunFunctions(Session &s, const RunConfig &cfg)
 {
+    Declare(s, cfg);
     // The game layer's judgements of the state for the end values, onto the functions; one for a name no registration
     // of the build has is a mistake (a mistyped name would otherwise leave its function without one, without a word).
     for (const EndsDomain &d : cfg.endsDomain) {
@@ -3694,7 +4135,7 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             st->marks.assign(static_cast<size_t>(f.reg->branches.count), 0);
             st->marksAny.assign(static_cast<size_t>(f.reg->branches.count), 0);
             st->calleeEntered.assign(static_cast<size_t>(f.reg->calls.count), 0);
-            st->buckets.assign(static_cast<size_t>(kMaxArgs) * kBuckets, 0);
+            st->buckets.assign(static_cast<size_t>(kSlots) * kBuckets, 0);
         }
         if (!s.coverage) {
             PrepareEnds(f, cfg);
@@ -3744,6 +4185,13 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             prepare(phaseIndex);
             s.allOurs = pass == 1;
             s.cur = &f;
+            // The caller buffers first (the same addresses in both passes and every phase of the function).
+            for (size_t i = 0; i < f.buffers.size(); ++i) {
+                f.bufferAt[i] = feed.Scratch(f.buffers[i].size);
+                if (!f.bufferAt[i]) {
+                    s.Fail(std::string(f.reg->name) + ": no scratch memory left for its caller buffers");
+                }
+            }
             s.phase = phase;
             s.phaseIndex = phaseIndex;
             s.seq = 0;
@@ -3799,6 +4247,7 @@ void RunFunctions(Session &s, const RunConfig &cfg)
     RemovePatches(s);
     s.snapshot = false;
     s.Reset();
+    CheckNoThisRange(s);
 }
 
 // A coverage run's table: for each registration's code (and each callee that is still the original), how many of its
@@ -3936,7 +4385,10 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     RunConfig &cfg = *cfgOwned;
     cfg.calleeArgs = o.calleeArgs;
     cfg.stackAddresses = o.stackAddresses;
+    cfg.objects = o.objects;
+    cfg.bufferArgs = o.bufferArgs;
     cfg.endsDomain = o.endsDomain;
+    cfg.unreachedMarks = o.unreachedMarks;
     cfg.kindRules = o.kindRules;
     for (const TestFunction &t : o.functions) {
         cfg.registrations.push_back(t.reg);
@@ -3968,7 +4420,15 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
         g_trial.oldBytes = o.trialOld;
         g_trial.newBytes = o.trialNew;
     }
+    void *noThisPage = nullptr;
+    if (o.commitInNoThis) {
+        noThisPage = VirtualAlloc(reinterpret_cast<void *>(static_cast<std::uintptr_t>(o.commitInNoThis)), kPage,
+                                  MEM_COMMIT, PAGE_READWRITE);
+    }
     RunWatched([&] { RunFunctions(s, cfg); });
+    if (noThisPage) {
+        VirtualFree(noThisPage, kPage, MEM_DECOMMIT);
+    }
     g_trial = keepTrial;
     g_timeoutMs = keep;
     g_maxEvents = keepEvents;
@@ -4386,8 +4846,17 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     for (int i = 0; i < game.calleeArgCount; ++i) {
         cfg.calleeArgs.push_back(game.calleeArgs[i]);
     }
+    for (int i = 0; i < game.objectCount; ++i) {
+        cfg.objects.push_back(game.objects[i]);
+    }
+    for (int i = 0; i < game.bufferArgCount; ++i) {
+        cfg.bufferArgs.push_back(game.bufferArgs[i]);
+    }
     for (int i = 0; i < game.endsDomainCount; ++i) {
         cfg.endsDomain.push_back(game.endsDomain[i]);
+    }
+    for (int i = 0; i < game.unreachedMarkCount; ++i) {
+        cfg.unreachedMarks.push_back(game.unreachedMarks[i]);
     }
     if (trialWhy.empty() && !g_trial.on && (g_trial.patch || !g_trial.pointers.empty() || !g_trial.cover.empty() ||
                                             !models.empty())) {

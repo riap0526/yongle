@@ -43,10 +43,12 @@ if (-not (Test-Path (Join-Path $root 'build\sdl3-i686-install\lib\cmake\SDL3')))
     }
 }
 
+# compile_commands.json in the output folder: the exact command of every file, for checks that ask the compiler about
+# the code again. It does not change what is built.
 & $CMake -S $root -B $out -G 'MinGW Makefiles' `
     "-DCMAKE_TOOLCHAIN_FILE=$(Join-Path $root 'tools\cmake\llvm-mingw-i686.cmake')" `
     "-DLLVM_MINGW_ROOT=$($Toolchain -replace '\\','/')" `
-    "-DENGINE_GAME=$Game" @sdl @gameOptions
+    "-DENGINE_GAME=$Game" '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON' @sdl @gameOptions
 if ($LASTEXITCODE -ne 0) { throw "configure failed ($LASTEXITCODE)" }
 & $CMake --build $out -j 8
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }

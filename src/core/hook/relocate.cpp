@@ -15,6 +15,25 @@ constexpr DWORD kHighest = 0x80000000; // the game compares loop pointers signed
 
 BYTE *g_base = nullptr;                  // the reserved span (one page of nothing before and after the tables)
 std::vector<core::site::MovedRange> g_ranges;
+std::vector<Field> g_fields;       // the rewritten fields and what was added to them (site.h)
+std::vector<DWORD> g_adds;
+
+// What a mode does.
+struct ModeInfo {
+    Mode mode;
+    const char *name;
+    bool moves, larger, counts, guarded;
+};
+constexpr ModeInfo kModes[] = {
+    {Mode::kReserved, "reserved", false, false, false, false},
+    {Mode::kMoved, "moved", true, false, false, false},
+    {Mode::kMovedGuarded, "moved_guarded", true, false, false, true},
+    {Mode::kEnlargedReserved, "enlarged_reserved", false, true, false, false},
+    {Mode::kEnlargedLayout, "enlarged_layout", true, true, false, false},
+    {Mode::kEnlargedLayoutGuarded, "enlarged_layout_guarded", true, true, false, true},
+    {Mode::kEnlarged, "enlarged", true, true, true, false},
+    {Mode::kEnlargedGuarded, "enlarged_guarded", true, true, true, true},
+};
 
 BYTE *Ptr(DWORD gameAddress)
 {
@@ -51,16 +70,6 @@ bool Readable(DWORD gameAddress, DWORD size)
     return true;
 }
 
-const char *ModeName(Mode m)
-{
-    switch (m) {
-    case Mode::kReserved: return "reserved";
-    case Mode::kMoved: return "moved";
-    case Mode::kMovedGuarded: return "moved_guarded";
-    default: return "off";
-    }
-}
-
 std::string Hex(DWORD v)
 {
     char b[16];
@@ -85,14 +94,14 @@ std::string Check(const Plan &p)
     std::uint64_t h = 14695981039346656037ULL;
     for (int i = 0; i < p.fieldCount; ++i) {
         const core::site::MovedField &f = p.fields[i];
-        if (f.range < 0 || f.range >= p.tableCount) {
+        if (f.add < 0 || f.add >= p.tableCount) {
             return "field " + Hex(f.address) + " names no table";
         }
         if (f.address < p.codeLow || f.address > p.codeHigh - 4 || (i > 0 && f.address < p.fields[i - 1].address + 4)) {
             return "field " + Hex(f.address) + " is outside the code or not after the one before";
         }
         const DWORD v = Read32(f.address);
-        const Table &t = p.tables[f.range];
+        const Table &t = p.tables[f.add];
         if (v < t.from - p.slack || v >= t.to + p.slack) {
             return "field " + Hex(f.address) + " holds " + Hex(v) + ", not near table " + t.name;
         }
@@ -123,6 +132,148 @@ std::string Check(const Plan &p)
     return "";
 }
 
+// The numbers and the lists of the larger layout, with the plan they go with. Returns "" or the first thing wrong.
+std::string CheckLarger(const Plan &p)
+{
+    if (!p.enlarge) {
+        return "this build has no larger tables";
+    }
+    const Enlarge &e = *p.enlarge;
+    for (int i = 0; i < p.tableCount; ++i) {
+        if (e.newSizes[i] < p.tables[i].to - p.tables[i].from) {
+            return std::string("the new size of table ") + p.tables[i].name + " is below the old one";
+        }
+    }
+    for (int i = 0; i < e.growthCount; ++i) {
+        if (e.growths[i].table < 0 || e.growths[i].table >= p.tableCount) {
+            return "a growth names no table";
+        }
+    }
+    int k = 0;
+    for (int i = 0; i < e.fieldCount; ++i) { // both sorted: every grown field is one of the plan's
+        while (k < p.fieldCount && p.fields[k].address < e.fields[i].address) {
+            ++k;
+        }
+        if (k == p.fieldCount || p.fields[k].address != e.fields[i].address || e.fields[i].growth < 0 ||
+            e.fields[i].growth >= e.growthCount) {
+            return "grown field " + Hex(e.fields[i].address) + " is not in the list, or has no growth";
+        }
+    }
+    for (int i = 0; i < e.rowsCount; ++i) {
+        const Rows &r = e.rows[i];
+        if (r.table < 0 || r.table >= p.tableCount || r.newBytes < r.oldBytes || r.rows == 0 ||
+            r.rows * r.oldBytes != p.tables[r.table].to - p.tables[r.table].from ||
+            r.rows * r.newBytes != e.newSizes[r.table]) {
+            return "the rows of a matrix do not add up to its table";
+        }
+    }
+    k = 0;
+    for (int i = 0; i < e.numberCount; ++i) {
+        const Number &n = e.numbers[i];
+        if ((n.width != 4 && n.width != 1) || n.address < p.codeLow || n.address > p.codeHigh - 4 ||
+            (i > 0 && n.address < e.numbers[i - 1].address + 4) || (n.width == 1 && (n.from > 0xff || n.to > 0xff))) {
+            return "number " + Hex(n.address) + " is not a place in the code after the one before";
+        }
+        while (k < p.fieldCount && p.fields[k].address + 4 <= n.address) {
+            ++k;
+        }
+        if (k < p.fieldCount && p.fields[k].address < n.address + 4) {
+            return "number " + Hex(n.address) + " overlaps a field";
+        }
+        const DWORD v = n.width == 4 ? Read32(n.address) : *Ptr(n.address);
+        if (v != n.from) {
+            return "number " + Hex(n.address) + " is " + std::to_string(v) + ", not " + std::to_string(n.from);
+        }
+    }
+    return "";
+}
+
+// Where the tables go: each one's new start and size, the first at newLow, in the old order and with the old gaps.
+struct Placed {
+    DWORD from, size;
+};
+std::vector<Placed> Place(const Plan &p, bool larger, DWORD newLow)
+{
+    std::vector<Placed> out;
+    DWORD at = newLow;
+    for (int i = 0; i < p.tableCount; ++i) {
+        if (i > 0) {
+            at += p.tables[i].from - p.tables[i - 1].to;
+        }
+        out.push_back({at, larger ? p.enlarge->newSizes[i] : p.tables[i].to - p.tables[i].from});
+        at += out.back().size;
+    }
+    return out;
+}
+
+// What every rewritten place gets: g_fields (sorted) and g_adds. With the old layout the plan's own fields and each
+// table's distance; with the larger one the grown fields' own additions and the numbers as well.
+void BuildFields(const Plan &p, const ModeInfo &m, const std::vector<Placed> &placed)
+{
+    g_fields.assign(p.fields, p.fields + p.fieldCount);
+    g_adds.clear();
+    for (int i = 0; i < p.tableCount; ++i) {
+        g_adds.push_back(placed[i].from - p.tables[i].from);
+    }
+    if (!m.larger) {
+        return;
+    }
+    const Enlarge &e = *p.enlarge;
+    const int firstGrowth = static_cast<int>(g_adds.size());
+    for (int i = 0; i < e.growthCount; ++i) {
+        const Growth &g = e.growths[i];
+        g_adds.push_back(g_adds[g.table] + (g.limit && !m.counts ? 0 : g.add));
+    }
+    int k = 0;
+    for (int i = 0; i < e.fieldCount; ++i) {
+        while (g_fields[k].address != e.fields[i].address) { // CheckLarger: it is there
+            ++k;
+        }
+        g_fields[k].add = firstGrowth + e.fields[i].growth;
+    }
+    std::vector<Field> all;
+    k = 0;
+    for (const Field &f : g_fields) {
+        for (; k < e.numberCount && e.numbers[k].address < f.address; ++k) {
+            if (!e.numbers[k].limit || m.counts) {
+                all.push_back({e.numbers[k].address, static_cast<int>(g_adds.size())});
+                // Of a 1-byte number the addition stays in its byte (from and to are below 0x100): the three bytes
+                // after it keep their value.
+                g_adds.push_back(e.numbers[k].to - e.numbers[k].from);
+            }
+        }
+        all.push_back(f);
+    }
+    for (; k < e.numberCount; ++k) {
+        if (!e.numbers[k].limit || m.counts) {
+            all.push_back({e.numbers[k].address, static_cast<int>(g_adds.size())});
+            g_adds.push_back(e.numbers[k].to - e.numbers[k].from);
+        }
+    }
+    g_fields = std::move(all);
+}
+
+// One range per table, or per row of a matrix whose rows grow.
+void BuildRanges(const Plan &p, const ModeInfo &m, const std::vector<Placed> &placed)
+{
+    g_ranges.clear();
+    for (int i = 0; i < p.tableCount; ++i) {
+        const DWORD from = p.tables[i].from, size = p.tables[i].to - from;
+        DWORD rows = 1, oldBytes = size, newBytes = size;
+        for (int k = 0; m.larger && k < p.enlarge->rowsCount; ++k) {
+            if (p.enlarge->rows[k].table == i) {
+                rows = p.enlarge->rows[k].rows;
+                oldBytes = p.enlarge->rows[k].oldBytes;
+                newBytes = p.enlarge->rows[k].newBytes;
+            }
+        }
+        for (DWORD r = 0; r < rows; ++r) {
+            g_ranges.push_back({from + r * oldBytes, from + (r + 1) * oldBytes,
+                                placed[i].from + r * newBytes - (from + r * oldBytes)});
+        }
+    }
+}
+
 void Free()
 {
     if (g_base) {
@@ -131,35 +282,37 @@ void Free()
     }
 }
 
-// Step 2: reserve the span and commit the tables' pages. Returns the distance (game addresses) or 0.
-DWORD Reserve(const Plan &p, std::string *why)
+// Step 2: reserve the span and commit the tables' pages. Returns where each table goes (empty: failed).
+std::vector<Placed> Reserve(const Plan &p, bool larger, std::string *why)
 {
     const DWORD low = p.tables[0].from & ~(kPage - 1);
-    const DWORD high = (p.tables[p.tableCount - 1].to + kPage - 1) & ~(kPage - 1);
+    const std::vector<Placed> old = Place(p, larger, p.tables[0].from); // as if the first table stayed
+    const DWORD high = (old.back().from + old.back().size + kPage - 1) & ~(kPage - 1);
     // Wherever the system puts it: a run that only reserves (Mode::kReserved) makes the same call at the same point,
     // so both start from the same allocations.
     g_base = static_cast<BYTE *>(VirtualAlloc(nullptr, high - low + 2 * kPage, MEM_RESERVE, PAGE_NOACCESS));
     if (!g_base) {
         *why = "no address space for " + Hex(high - low) + " bytes";
-        return 0;
+        return {};
     }
     const DWORD newLow = reinterpret_cast<DWORD>(g_base) + kPage - core::site::g_imageShift;
     const DWORD shift = newLow - low;
     if (reinterpret_cast<DWORD>(g_base) + (high - low) + 2 * kPage > kHighest || shift == 0) {
         *why = "the new place " + Hex(newLow) + " is not below 2 GB";
         Free();
-        return 0;
+        return {};
     }
+    const std::vector<Placed> placed = Place(p, larger, p.tables[0].from + shift);
     for (int i = 0; i < p.tableCount; ++i) {
-        const DWORD a = (p.tables[i].from & ~(kPage - 1)) + shift;
-        const DWORD b = ((p.tables[i].to + kPage - 1) & ~(kPage - 1)) + shift;
+        const DWORD a = placed[i].from & ~(kPage - 1);
+        const DWORD b = (placed[i].from + placed[i].size + kPage - 1) & ~(kPage - 1);
         if (!VirtualAlloc(Ptr(a), b - a, MEM_COMMIT, PAGE_READWRITE)) {
             *why = std::string("cannot commit the pages of table ") + p.tables[i].name;
             Free();
-            return 0;
+            return {};
         }
     }
-    return shift;
+    return placed;
 }
 
 // Makes [address, address + size) writable; the old protection of each region goes to undo.
@@ -208,27 +361,33 @@ Mode Requested()
         --n;
     }
     v[n] = 0;
-    if (std::wcscmp(v, L"moved") == 0) {
-        return Mode::kMoved;
+    char shown[64] = "";
+    WideCharToMultiByte(CP_UTF8, 0, v, -1, shown, sizeof(shown), nullptr, nullptr);
+    shown[sizeof(shown) - 1] = 0;
+    for (const ModeInfo &m : kModes) {
+        if (std::strcmp(shown, m.name) == 0) {
+            return m.mode;
+        }
     }
-    if (std::wcscmp(v, L"moved_guarded") == 0) {
-        return Mode::kMovedGuarded;
-    }
-    if (std::wcscmp(v, L"off") == 0) { // the baseline of the moved runs, asked for by name
-        return Mode::kOff;
-    }
-    if (std::wcscmp(v, L"reserved") == 0) {
-        return Mode::kReserved;
-    }
-    if (n > 0) {
-        char shown[40];
-        WideCharToMultiByte(CP_UTF8, 0, v, -1, shown, sizeof(shown), nullptr, nullptr);
-        shown[sizeof(shown) - 1] = 0;
-        core_log("limit tables: IMPRESSIONS_LIMIT_TABLES is \"%s\": not a mode (moved, moved_guarded, reserved), "
-                 "nothing moved",
-                 shown);
+    if (n > 0 && std::strcmp(shown, "off") != 0) { // off: the baseline of the moved runs, asked for by name
+        std::string names;
+        for (const ModeInfo &m : kModes) {
+            names += std::string(names.empty() ? "" : ", ") + m.name;
+        }
+        core_log("limit tables: IMPRESSIONS_LIMIT_TABLES is \"%s\": not a mode (%s), nothing moved", shown,
+                 names.c_str());
     }
     return Mode::kOff;
+}
+
+bool Larger(Mode mode)
+{
+    for (const ModeInfo &m : kModes) {
+        if (m.mode == mode) {
+            return m.moves && m.larger;
+        }
+    }
+    return false;
 }
 
 std::uint64_t ValuesHash(const Plan &p)
@@ -249,7 +408,14 @@ bool Run(const Plan &p, Mode mode, bool atEntry, bool tested)
     if (mode == Mode::kOff) {
         return false;
     }
-    const char *name = ModeName(mode);
+    const ModeInfo *info = nullptr;
+    for (const ModeInfo &m : kModes) {
+        info = m.mode == mode ? &m : info;
+    }
+    if (!info) {
+        return false;
+    }
+    const char *name = info->name;
     if (!atEntry) {
         core_log("limit tables: %s asked for, but not at the exe's entry point (the game's code may have run): "
                  "nothing moved",
@@ -263,19 +429,27 @@ bool Run(const Plan &p, Mode mode, bool atEntry, bool tested)
     LARGE_INTEGER t0, t1, f;
     QueryPerformanceCounter(&t0);
     std::string why = Check(p);
+    if (why.empty() && info->larger) {
+        why = CheckLarger(p);
+    }
     if (!why.empty()) {
         core_log("limit tables: nothing moved: %s", why.c_str());
         return false;
     }
-    const DWORD shift = Reserve(p, &why);
-    if (shift == 0) {
+    const std::vector<Placed> placed = Reserve(p, info->larger, &why);
+    if (placed.empty()) {
         core_log("limit tables: nothing moved: %s", why.c_str());
         return false;
     }
     const DWORD low = p.tables[0].from, high = p.tables[p.tableCount - 1].to;
-    if (mode == Mode::kReserved) {
-        core_log("limit tables: reserved: 0x%lx bytes at 0x%lx (the tables' %d ranges committed), nothing moved",
-                 static_cast<unsigned long>(high - low), static_cast<unsigned long>(low + shift), p.tableCount);
+    const DWORD newLow = placed.front().from, newHigh = placed.back().from + placed.back().size;
+    // Before the baseline returns: both take the same memory of the process' heap, too.
+    BuildRanges(p, *info, placed);
+    BuildFields(p, *info, placed);
+    core::site::g_largerMemory = info->larger;
+    if (!info->moves) {
+        core_log("limit tables: %s: 0x%lx bytes at 0x%lx (the tables' %d ranges committed), nothing moved", name,
+                 static_cast<unsigned long>(newHigh - newLow), static_cast<unsigned long>(newLow), p.tableCount);
         return false;
     }
     // Step 3. The code first (all of it at once: one call that can fail before anything is written), then the data.
@@ -290,37 +464,44 @@ bool Run(const Plan &p, Mode mode, bool atEntry, bool tested)
     if (!ok) {
         Restore(undo);
         Free();
+        core::site::g_largerMemory = false;
         core_log("limit tables: nothing moved: the code or the data cannot be made writable");
         return false;
     }
-    for (int i = 0; i < p.tableCount; ++i) {
-        std::memcpy(Ptr(p.tables[i].from + shift), Ptr(p.tables[i].from), p.tables[i].to - p.tables[i].from);
+    for (const core::site::MovedRange &r : g_ranges) {
+        std::memcpy(Ptr(r.from + r.shift), Ptr(r.from), r.to - r.from);
     }
-    for (int i = 0; i < p.fieldCount; ++i) {
-        Write32(p.fields[i].address, Read32(p.fields[i].address) + shift);
+    for (const Field &f : g_fields) {
+        Write32(f.address, Read32(f.address) + g_adds[f.add]);
     }
     for (int i = 0; i < p.dataCount; ++i) {
-        Write32(p.data[i].address, Read32(p.data[i].address) + shift);
+        for (int k = 0; k < p.tableCount; ++k) {
+            if (p.data[i].value >= p.tables[k].from && p.data[i].value < p.tables[k].to) {
+                Write32(p.data[i].address, p.data[i].value + g_adds[k]);
+            }
+        }
     }
     Restore(undo);
     FlushInstructionCache(GetCurrentProcess(), Ptr(p.codeLow), p.codeHigh - p.codeLow);
 
     // Step 4.
-    g_ranges.clear();
-    for (int i = 0; i < p.tableCount; ++i) {
-        g_ranges.push_back({p.tables[i].from, p.tables[i].to, shift});
-    }
     core::site::g_moved = g_ranges.data();
     core::site::g_movedCount = static_cast<int>(g_ranges.size());
     core::site::g_movedLow = low;
     core::site::g_movedHigh = high;
-    core::site::g_movedNewLow = low + shift;
-    core::site::g_movedNewHigh = high + shift;
-    core::site::g_movedFields = p.fields;
-    core::site::g_movedFieldCount = p.fieldCount;
+    core::site::g_movedNewLow = newLow;
+    core::site::g_movedNewHigh = newHigh;
+    core::site::g_fieldAdds = g_adds.data();
+    core::site::g_movedFields = g_fields.data();
+    core::site::g_movedFieldCount = static_cast<int>(g_fields.size());
+    core::site::g_largerLayout = info->larger;
+    if (info->counts) {
+        core::site::g_enlarged = p.enlarge->counts;
+        core::site::g_enlargedCount = p.enlarge->countCount;
+    }
 
     int guarded = 0;
-    if (mode == Mode::kMovedGuarded) {
+    if (info->guarded) {
         for (int i = 0; i < p.tableCount; ++i) {
             const DWORD a = (p.tables[i].from + kPage - 1) & ~(kPage - 1); // the pages wholly inside the table
             const DWORD b = p.tables[i].to & ~(kPage - 1);
@@ -332,12 +513,19 @@ bool Run(const Plan &p, Mode mode, bool atEntry, bool tested)
     }
     QueryPerformanceCounter(&t1);
     QueryPerformanceFrequency(&f);
-    core_log("limit tables: %s: %d tables 0x%lx..0x%lx now at 0x%lx..0x%lx (shift 0x%lx), %d code fields and %d data "
-             "words rewritten, %d kept fields checked, %d old pages unreadable, %.1f ms",
+    core_log("limit tables: %s: %d tables 0x%lx..0x%lx now at 0x%lx..0x%lx (the first moved by 0x%lx), %d code fields "
+             "(%d of them numbers) and %d data words rewritten, %d kept fields checked, %d old pages unreadable, %.1f ms",
              name, p.tableCount, static_cast<unsigned long>(low), static_cast<unsigned long>(high),
-             static_cast<unsigned long>(low + shift), static_cast<unsigned long>(high + shift),
-             static_cast<unsigned long>(shift), p.fieldCount, p.dataCount, p.keptCount, guarded,
+             static_cast<unsigned long>(newLow), static_cast<unsigned long>(newHigh),
+             static_cast<unsigned long>(newLow - low), core::site::g_movedFieldCount,
+             core::site::g_movedFieldCount - p.fieldCount, p.dataCount, p.keptCount, guarded,
              1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(f.QuadPart));
+    for (int i = 0; info->larger && i < p.enlarge->countCount; ++i) {
+        const DWORD start = p.enlarge->counts[i].start;
+        core_log("limit tables: the table at 0x%lx is at 0x%lx, room for %lu records%s",
+                 static_cast<unsigned long>(start), static_cast<unsigned long>(core::site::Map(start)),
+                 static_cast<unsigned long>(p.enlarge->counts[i].count), info->counts ? "" : " (the game's count kept)");
+    }
     return true;
 }
 
@@ -349,7 +537,14 @@ void ResetForTest()
     core::site::g_movedNewLow = core::site::g_movedNewHigh = 0;
     core::site::g_movedFields = nullptr;
     core::site::g_movedFieldCount = 0;
+    core::site::g_fieldAdds = nullptr;
+    core::site::g_largerLayout = false;
+    core::site::g_largerMemory = false;
+    core::site::g_enlarged = nullptr;
+    core::site::g_enlargedCount = 0;
     g_ranges.clear();
+    g_fields.clear();
+    g_adds.clear();
     Free();
 }
 

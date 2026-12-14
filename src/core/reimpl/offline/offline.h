@@ -42,6 +42,12 @@
 // invalid. So that the declared memory is still checked against every value the game gave, each combination inside the
 // game's range must have been compared in the domain at least once (in the first pass, in any phase), else INCOMPLETE;
 // the end values a judgement took out of the domain are counted and printed, by phase.
+//
+// __thiscall: a registration whose this points to objects of the game's data names them (ThisObjects); this is then
+// one more argument for every check above, by the object's number, and the game's reports must give its range
+// ("this_range": the smallest and largest this seen), on the objects. A registration without objects is given a this
+// that faults when read (kNoThis). An argument (or this) that points to a caller's buffer is handed scratch memory
+// (BufferArg), and its range in the game is not checked.
 //   OFFLINE: SAME (...)
 #pragma once
 
@@ -120,6 +126,12 @@ public:
     bool WideArguments() const;
     // A line for the run's output ("note: ...").
     void Note(const std::string &text);
+    // The objects the registration's this may point to (Game::objects), by number: how many, and the k-th's address.
+    int Objects() const;
+    DWORD Object(int k) const;
+    // The registration's caller buffers (Game::bufferArgs) into an input: each filled and handed in as its argument (or
+    // as this), the function's own for the call. A generator of a registration with buffers calls it for every input.
+    void Buffers(Input &in);
 
     explicit Feed(Session *s) : s_(s) {}
 
@@ -144,9 +156,49 @@ struct Inputs {
 // each is compared (its value, the bytes it points to, or not at all), are in the registration. While an Effect
 // callee runs, what it writes outside the caller's declared memory is counted, not judged (the two sides' bytes are
 // still compared, but for a listed StackAddress); what the function itself writes around it is judged as always.
+// A __thiscall callee's this (ecx): recorded after its arguments and compared (kCompared), or not recorded at all
+// because the callee does not read ecx (kNotRead: then the two sides' ecx at the call is whatever each left there,
+// and comparing it would show a difference that is none). Not __thiscall: kNone.
+enum class CalleeThis { kNone, kCompared, kNotRead };
 struct CalleeArgs {
     const char *name; // the Site's name
     int args;
+    CalleeThis self = CalleeThis::kNone;
+};
+
+// Where a __thiscall registration's this may point: count objects of stride bytes from base (stride 0: one object,
+// count 1). Rows of one registration in ascending order, apart from each other, each inside a section of the image the
+// exe itself writes. With rows, this is treated as an argument of its own, by the object's number (its place in the
+// rows, from 0): every input's this must be on one of the objects; the game's range of this, in its reports, is checked
+// as an argument's is (its two ends, by bucket, its end values: one object below and above each end). Without rows,
+// the generic generator and the game's end values give this = kNoThis.
+struct ThisObjects {
+    const char *name; // the registration's switch name
+    DWORD base;
+    DWORD stride;
+    int count;
+};
+
+// This for a __thiscall registration without objects: in the middle of a range that is checked to hold no memory at
+// every run, so that a read through it, at an offset of up to kNoThisReach either way, faults in both sides (an input
+// on which both fault is not a compared one). 0 is not used: memory the system set up before the tool's ranges were
+// reserved can lie a little above it.
+constexpr DWORD kNoThis = 0x40000000, kNoThisReach = 0x10000000;
+
+// What fills a caller's buffer (below) before each input: size bytes at address, then committed by the tool.
+using Fill = void (*)(Feed &, DWORD address, DWORD size);
+
+// An argument that points to a buffer of the caller's (a local variable it hands in to be read or written; arg from
+// 0), or a this that points to an object on the caller's stack (arg = -1). In the game the value is a stack address,
+// meaningless here: the generic generator and the game's end values hand in size bytes of scratch memory instead, the
+// same address in both sides, filled by fill (null: small values) before each input, and the function's own for the
+// call. Its range in the game's reports is not checked (the contents of the buffer are the generator's only; the run
+// prints that once).
+struct BufferArg {
+    const char *name; // the registration's switch name
+    int arg;
+    DWORD size;
+    Fill fill;
 };
 
 // A dword in which an Effect callee leaves the address of a local variable of its own (it stores a pointer to a buffer
@@ -181,6 +233,16 @@ struct EndsDomain {
     StateInDomain inDomain;
 };
 
+// A branch mark the comparison does not require: one that neither the game nor any input a generator can build
+// reaches, each approved on its own and listed by the game layer with the reason. Such a mark not reached does not
+// make the run INCOMPLETE: it is printed on a line of its own, and the SAME line counts the approved ones instead of
+// saying that every mark was reached. A listed mark that is reached, or one the registration does not have, makes the
+// run INCOMPLETE (the list must be kept exact). An empty list: every mark is required.
+struct UnreachedMark {
+    const char *function; // the registration's name
+    int mark;
+};
+
 // What the game layer gives.
 struct Game {
     const char *name;            // e.g. "zeus"
@@ -193,8 +255,14 @@ struct Game {
     int calleeArgCount;
     const StackAddress *stackAddresses;
     int stackAddressCount;
+    const ThisObjects *objects = nullptr;
+    int objectCount = 0;
+    const BufferArg *bufferArgs = nullptr;
+    int bufferArgCount = 0;
     const EndsDomain *endsDomain = nullptr;
     int endsDomainCount = 0;
+    const UnreachedMark *unreachedMarks = nullptr;
+    int unreachedMarkCount = 0;
 };
 
 // The program's main: parses the command line (see the usage it prints), starts itself again with the image's range
@@ -231,6 +299,7 @@ struct TestOptions {
     DWORD timeoutMs = 300;
     std::vector<CalleeArgs> calleeArgs;
     std::vector<StackAddress> stackAddresses;
+    std::vector<UnreachedMark> unreachedMarks;
     std::vector<const Replaced *> alsoRegistered; // registrations of the build that are not compared in this run
     std::vector<ImportModel> models; // besides the program's own
     bool dropPatches = false;     // lose the callees' entry patches when the image is put back (must be seen)
@@ -243,6 +312,9 @@ struct TestOptions {
     bool trial = false;           // the first function is a trial (its "ours" is its own address)
     DWORD trialPatchAt = 0;       // with these bytes changed while ours' side runs (0: none)
     std::vector<std::uint8_t> trialOld, trialNew;
+    std::vector<ThisObjects> objects;
+    std::vector<BufferArg> bufferArgs;
+    DWORD commitInNoThis = 0;     // a page committed there while the run is on (0: none; must be seen)
     std::vector<EndsDomain> endsDomain;
     std::size_t maxEvents = 0;    // entries one call's record holds (0: the program's default)
     unsigned long long maxEndCombos = 0; // combinations of the game's end values fed at most (0: the program's own)

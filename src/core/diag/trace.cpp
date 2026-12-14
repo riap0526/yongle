@@ -4,6 +4,7 @@
 #include "core/diag/background.h"
 #include "core/diag/guard.h"
 #include "core/log.h"
+#include "core/hook/limit_table.h"
 #include "core/hook/site.h"
 #include "core/platform/exe_identity.h"
 
@@ -406,6 +407,14 @@ void WriteHeader()
             const core::site::MovedRange &r = core::site::g_moved[i];
             h += (i ? ",[" : "[") + std::to_string(r.from) + "," + std::to_string(r.to) + "," +
                  std::to_string(r.shift) + "]";
+        }
+        h += "]";
+    }
+    if (core::site::g_enlargedCount > 0) { // only when tables hold more records: [the table's old address, records]
+        h += ",\"enlarged\":[";
+        for (int i = 0; i < core::site::g_enlargedCount; ++i) {
+            h += (i ? ",[" : "[") + std::to_string(core::site::g_enlarged[i].start) + "," +
+                 std::to_string(core::site::g_enlarged[i].count) + "]";
         }
         h += "]";
     }

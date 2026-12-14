@@ -22,6 +22,9 @@ extern const char *const kZoomFormat;
 extern const char *const kCityPictureSaved, *const kMinimapPictureSaved, *const kPictureNotSaved, *const kPictureBusy,
     *const kPictureOnlyCity, *const kPictureUnavailable, *const kPictureNoMemory, *const kPictureClosePanel;
 
+// A city with more than the game's save file holds was not saved (only a test run can have one).
+extern const char *const kCityTooLargeToSave;
+
 // What the game layer does on the game thread. Every field is given; there are no defaults.
 struct Game {
     // Whether the game has a red font for notices (Red::kNone: errors are shown in its plain notice font; the log says

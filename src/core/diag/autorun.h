@@ -37,7 +37,8 @@
 //                        the trace
 //   reimpl scan <switch> <spec>...
 //                        a parameter scan of a replaced pure function (core/reimpl.h: one spec per argument, e.g.
-//                        0..227); it runs in parts on the following frames. An error when it cannot be started.
+//                        0..227; a __thiscall function's this first); it runs in parts on the following frames. An
+//                        error when it cannot be started.
 //   wait scan            until that scan is done (an error when it was invalid or none was started)
 //   trace click <x> <y>  while the trace records: a message that two right clicks did not close (one with buttons)
 //                        gets a left click at that point of the display mode (its button), the mouse moved back after

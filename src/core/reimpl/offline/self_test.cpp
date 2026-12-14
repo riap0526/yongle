@@ -79,8 +79,10 @@ std::vector<u8> FakeExe(bool conflicting = false)
     Put32(f, o + 96 + 12, 40);
     struct Sec {
         const char *name;
-        u32 va, vsize, raw;
-    } secs[3] = {{".text", 0x1000, 0x200, 0x200}, {".rdata", 0x2000, 0x200, 0x400}, {".data", 0x3000, kSize - 0x3000, 0x600}};
+        u32 va, vsize, raw, characteristics; // (code: execute and read; .rdata: read; .data: read and write)
+    } secs[3] = {{".text", 0x1000, 0x200, 0x200, 0x60000020u},
+                 {".rdata", 0x2000, 0x200, 0x400, 0x40000040u},
+                 {".data", 0x3000, kSize - 0x3000, 0x600, 0xc0000040u}};
     for (int i = 0; i < 3; ++i) {
         const size_t s = o + 0xe0 + 40 * i;
         std::memcpy(&f[s], secs[i].name, std::strlen(secs[i].name));
@@ -88,6 +90,7 @@ std::vector<u8> FakeExe(bool conflicting = false)
         Put32(f, s + 12, secs[i].va);
         Put32(f, s + 16, 0x200);
         Put32(f, s + 20, secs[i].raw);
+        Put32(f, s + 36, secs[i].characteristics);
     }
     const u8 add[] = {0x8b, 0x44, 0x24, 0x04, 0x03, 0x44, 0x24, 0x08, 0xc3};
     std::memcpy(&f[0x200], add, sizeof(add));
@@ -552,8 +555,9 @@ __attribute__((noinline)) int __cdecl LeaveOwn(int id)
 volatile LeaveFn g_leaveOwn = &LeaveOwn;
 // kOwn: 1 the function calls LeaveOwn first; 2 it changes the dword the callee left by 4; 3 it calls LeaveShow2, not
 // LeaveShow; 4 it calls LeaveShow a second time, which leaves nothing; 5 the same, the second one deeper; 6 it calls
-// LeaveOuter; 7 it reads address 0x20 afterwards for an odd a; 8 LeaveShow for an odd a, LeaveOwn for an even one; 9 it calls
-// LeaveBetween; 10 it changes the dword by -1.
+// LeaveOuter; 7 it reads address 0x20 afterwards for an odd a; 8 LeaveShow for an even a, LeaveOwn for an odd one (the
+// first input, 0, enters the callee: what a later call without it finds left is this function's own, not an earlier
+// test's); 9 it calls LeaveBetween; 10 it changes the dword by -1.
 template <int kMode, int kOther, int kWhere, int kOwn> int __cdecl LeaveBody(int a)
 {
     D()[a & 7] = static_cast<u32>(a);
@@ -572,7 +576,7 @@ template <int kMode, int kOther, int kWhere, int kOwn> int __cdecl LeaveBody(int
     else if (kOwn == 9) {
         g_leaveBetween(a + 1);
     }
-    else if (kOwn == 8 && !(a & 1)) {
+    else if (kOwn == 8 && (a & 1)) {
         g_leaveOwn(a);
     }
     else {
@@ -956,7 +960,37 @@ int ForeverOn3();
 int TBadRet();
 int TWrongThis();
 int BadEbp();
+int TObjOrig();
+int TObjOurs();
+int TObjWrong();
+int TFarRead();
+int TFarReadOurs();
+int TInnerT();
+int TOuterOrig();
+int TOuterOurs();
+int TOuterOursOtherThis();
+int TObj0Orig();
+int TObj0Ours();
 }
+// this->field (+4) with no argument (the padding: the entry is patched).
+__asm__(".text\n"
+        ".globl _TObj0Orig\n_TObj0Orig:\n mov 4(%ecx), %eax\n nop\n nop\n nop\n ret\n"
+        ".globl _TObj0Ours\n_TObj0Ours:\n mov 4(%ecx), %eax\n nop\n nop\n nop\n ret\n");
+// The objects: this->field (+4) plus the argument; ours reading +8 instead. TFarRead reads this + 0x403100 for an even
+// argument: with this = 0 that is the fake image's data (no fault), with kNoThis memory that is not there. TInnerT
+// (__thiscall, one argument) does not read ecx; the outer functions (__cdecl, one argument) call it with ecx
+// 0x11111111, or ours with 0x22222222.
+__asm__(".text\n"
+        ".globl _TObjOrig\n_TObjOrig:\n mov 4(%ecx), %eax\n add 4(%esp), %eax\n ret $4\n"
+        ".globl _TObjOurs\n_TObjOurs:\n mov 4(%ecx), %eax\n add 4(%esp), %eax\n ret $4\n"
+        ".globl _TObjWrong\n_TObjWrong:\n mov 8(%ecx), %eax\n add 4(%esp), %eax\n ret $4\n"
+        ".globl _TFarRead\n_TFarRead:\n testb $1, 4(%esp)\n jnz 1f\n mov 0x403100(%ecx), %eax\n1:\n ret $4\n"
+        ".globl _TFarReadOurs\n_TFarReadOurs:\n testb $1, 4(%esp)\n jnz 1f\n mov 0x403100(%ecx), %eax\n1:\n ret $4\n"
+        ".globl _TInnerT\n_TInnerT:\n mov 4(%esp), %eax\n add %eax, %eax\n nop\n nop\n nop\n ret $4\n"
+        ".globl _TOuterOrig\n_TOuterOrig:\n mov $0x11111111, %ecx\n pushl 4(%esp)\n call _TInnerT\n ret\n"
+        ".globl _TOuterOurs\n_TOuterOurs:\n mov $0x11111111, %ecx\n pushl 4(%esp)\n call _TInnerT\n ret\n"
+        ".globl _TOuterOursOtherThis\n_TOuterOursOtherThis:\n mov $0x22222222, %ecx\n pushl 4(%esp)\n call _TInnerT\n"
+        " ret\n");
 __asm__(".text\n"
         ".globl _TOrig\n_TOrig:\n mov (%ecx), %eax\n add 4(%esp), %eax\n ret $4\n"
         ".globl _TOurs\n_TOurs:\n mov (%ecx), %eax\n add 4(%esp), %eax\n ret $4\n"
@@ -1086,6 +1120,70 @@ void GenThis(Feed &f)
         Input in;
         in.args[0] = i;
         in.self = kData + 0x100;
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// Eight objects of 16 bytes from kData + 0x200 (kObjects), their field +4 set; this on one of them (g_objectsFrom ..
+// g_objectsTo, or only the first and the last), the argument -5 .. 5. g_offObject: a this between two objects.
+constexpr DWORD kObjects = kData + 0x200;
+int g_objectsFrom = 0, g_objectsTo = 7;
+bool g_objectEnds = false, g_offObject = false;
+void GenObjects(Feed &f)
+{
+    for (int k = 0; k < 8; ++k) {
+        *f.At<u32>(kObjects + 16 * k + 4) = static_cast<u32>(k * 3);
+        *f.At<u32>(kObjects + 16 * k + 8) = static_cast<u32>(k * 3 + (k == 4 ? 1 : 0));
+    }
+    f.Commit(kObjects, 128);
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = f.Rnd(-5, 5);
+        const int k = g_objectEnds ? (i % 2 ? 7 : 0) : f.Rnd(g_objectsFrom, g_objectsTo);
+        in.self = g_offObject && i == 3 ? kObjects + 4 : f.Object(k);
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// The same objects for a function without arguments, every declared object in turn.
+void GenObjects0(Feed &f)
+{
+    for (int k = 0; k < 8; ++k) {
+        *f.At<u32>(kObjects + 16 * k + 4) = static_cast<u32>(k * 3);
+    }
+    f.Commit(kObjects, 128);
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.self = f.Object(i % f.Objects());
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// this as a caller's buffer (a this on the caller's stack): the argument -5 .. 5, the buffer handed in.
+void GenThisBuffer(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = f.Rnd(-5, 5);
+        f.Buffers(in);
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// A hand-written generator of a function with a caller buffer that hands it in (or forgets to).
+bool g_handBuffer = true;
+void GenHandBuffer(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[1] = i % 50;
+        if (g_handBuffer) {
+            f.Buffers(in);
+        }
         if (!f.Compare(in)) {
             return;
         }
@@ -1915,6 +2013,38 @@ int SelfTest()
                 m);
         Row("the inner one's marks are not counted as the outer one's when every registration is ours: INCOMPLETE",
             v.kind == Verdict::kIncomplete && text("outer_marks: marks not reached in a compared call: 1 2\n"), t);
+        // The game layer's list of marks approved as not reachable: exactly the two unreached ones, SAME with them
+        // counted; one of them only, INCOMPLETE for the other; a listed mark that is reached, INCOMPLETE (the list is
+        // out of date); one the registration does not have, the same.
+        m.unreachedMarks = {{"outer_marks", 1}, {"outer_marks", 2}};
+        v = Run({{RegCalls("outer_marks", &OuterR, V(&OuterROurs), Kind::kPure, 3, {Ours(*innerMarks)}), GenAB}}, &t,
+                m);
+        Row("both unreached marks listed as approved: SAME, the line counts them, a line names them",
+            v.kind == Verdict::kSame && Has(v.line, "every mark reached but 2 approved as not reachable") &&
+                text("outer_marks: marks approved as not reachable, not reached: 1 2\n"),
+            t);
+        m.unreachedMarks = {{"outer_marks", 2}};
+        v = Run({{RegCalls("outer_marks", &OuterR, V(&OuterROurs), Kind::kPure, 3, {Ours(*innerMarks)}), GenAB}}, &t,
+                m);
+        Row("one of the two listed: INCOMPLETE for the other",
+            v.kind == Verdict::kIncomplete && text("outer_marks: marks not reached in a compared call: 1\n") &&
+                text("outer_marks: marks approved as not reachable, not reached: 2\n"),
+            t);
+        m.unreachedMarks = {{"outer_marks", 0}, {"outer_marks", 1}, {"outer_marks", 2}};
+        v = Run({{RegCalls("outer_marks", &OuterR, V(&OuterROurs), Kind::kPure, 3, {Ours(*innerMarks)}), GenAB}}, &t,
+                m);
+        Row("a listed mark that is reached: INCOMPLETE (the list out of date)",
+            v.kind == Verdict::kIncomplete && Has(v.line, "outer_marks approved marks") &&
+                text("outer_marks: marks listed as not reachable that were reached or do not exist: 0\n"),
+            t);
+        m.unreachedMarks = {{"outer_marks", 1}, {"outer_marks", 2}, {"outer_marks", 3}};
+        v = Run({{RegCalls("outer_marks", &OuterR, V(&OuterROurs), Kind::kPure, 3, {Ours(*innerMarks)}), GenAB}}, &t,
+                m);
+        Row("a listed mark the registration does not have: INCOMPLETE",
+            v.kind == Verdict::kIncomplete && Has(v.line, "outer_marks approved marks") &&
+                text("outer_marks: marks listed as not reachable that were reached or do not exist: 3\n"),
+            t);
+        m.unreachedMarks.clear();
         TestOptions notLed;
         notLed.alsoRegistered = {innerWrong};
         notLed.noLeadToOurs = true;
@@ -2499,6 +2629,233 @@ int SelfTest()
         v = Run({same}, &t, outOfImage);
         Row("a stack address listed outside the image (three of its bytes inside): INVALID",
             v.kind == Verdict::kInvalid && Has(v.line, "which is not in the image"), t);
+    }
+    // ---- __thiscall: this on declared objects, a this that faults when there are none, caller buffers, a callee's
+    // this
+    {
+        const auto dec = [](DWORD a) { return std::to_string(static_cast<unsigned long>(a)); };
+        // A report as the game writes it ("calls": outside and inside the tick): the argument -5 .. 5; this from object lo to
+        // object hi (addresses), or none, or between objects.
+        const auto report = [&](const char *name, const std::string &thisRange) {
+            return std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"") + name +
+                   "\",\"calls\":[10,0],\"arg_min\":[-5],\"arg_max\":[5]" +
+                   (thisRange.empty() ? "" : ",\"this_range\":[" + thisRange + "]") + "}]}\n";
+        };
+        const auto range = [&](int lo, int hi) { return dec(kObjects + 16 * lo) + "," + dec(kObjects + 16 * hi); };
+        const auto obj = [&](const char *name, const void *ours) {
+            return Reg(name, &TObjOrig, ours, Thiscall(1), Kind::kPure, {}, 0xffffffffu, 0);
+        };
+        TestOptions o;
+        g_count = 2000;
+        o.objects = {{"this_objects", kObjects, 16, 8}};
+        o.gameRanges = report("this_objects", range(1, 5));
+        v = Run({{obj("this_objects", reinterpret_cast<const void *>(&TObjOurs)), GenObjects}}, &t, o);
+        Row("this on declared objects, the game's range of this given: SAME, this checked by object number (its "
+            "buckets and end values)",
+            v.kind == Verdict::kSame &&
+                Has(t, "this_objects: this (object number) by bucket: 3 bucket(s) in the game's 1 .. 5") &&
+                Has(t, "this_objects: the game's end values: 36 combination(s) from 1 report(s), 36 compared, 0 "
+                       "differences") &&
+                Has(t, " this [1 .. 5 in 0 .. 7]"),
+            t);
+        o.objects = {{"this_wrong_field", kObjects, 16, 8}};
+        o.gameRanges = report("this_wrong_field", range(1, 5));
+        v = Run({{obj("this_wrong_field", reinterpret_cast<const void *>(&TObjWrong)), GenObjects}}, &t, o);
+        Row("ours reads another field of this (it differs in one object): DIFFERENT, with this",
+            v.kind == Verdict::kDifferent && Has(t, "eax differs: args ") &&
+                Has(t, (" this " + std::string("0x00403240")).c_str()),
+            t);
+        o.objects = {{"this_off", kObjects, 16, 8}};
+        o.gameRanges = report("this_off", std::to_string(kObjects + 16) + "," + std::to_string(kObjects + 16 * 5 + 4));
+        v = Run({{obj("this_off", reinterpret_cast<const void *>(&TObjOurs)), GenObjects}}, &t, o);
+        Row("the game's report has a this that is on none of the declared objects: INCOMPLETE, the address named",
+            v.kind == Verdict::kIncomplete && Has(v.line, "this_off this") &&
+                Has(t, "this_off: THIS IS NOT ON A DECLARED OBJECT: 0x403254 (test report)"),
+            t);
+        o.objects = {{"this_missing", kObjects, 16, 8}};
+        o.gameRanges = report("this_missing", "");
+        v = Run({{obj("this_missing", reinterpret_cast<const void *>(&TObjOurs)), GenObjects}}, &t, o);
+        Row("objects declared and the game's report has no range of this: INCOMPLETE",
+            v.kind == Verdict::kIncomplete && Has(v.line, "this_missing this") &&
+                Has(t, "this_missing: THE REPORT HAS NO RANGE OF THIS (test report)"),
+            t);
+        // The same for a function without arguments (no argument range either): only the calls tell that the game
+        // called it; a report with 0 calls in both counts is passed over.
+        const auto report0 = [&](const char *name, const char *calls) {
+            return std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"") + name +
+                   "\",\"calls\":" + calls + ",\"arg_min\":null,\"arg_max\":null}]}\n";
+        };
+        const auto obj0 = [&](const char *name) {
+            return Reg(name, &TObj0Orig, reinterpret_cast<const void *>(&TObj0Ours), Thiscall(0), Kind::kPure, {},
+                       0xffffffffu, 0);
+        };
+        o.objects = {{"this_missing_0", kObjects, 16, 8}};
+        o.gameRanges = report0("this_missing_0", "[7,0]");
+        v = Run({{obj0("this_missing_0"), GenObjects0}}, &t, o);
+        Row("... a function without arguments, called in the game, no range of this: INCOMPLETE",
+            v.kind == Verdict::kIncomplete && Has(t, "this_missing_0: THE REPORT HAS NO RANGE OF THIS (test report)"), t);
+        o.gameRanges = report0("this_missing_0", "7");
+        v = Run({{obj0("this_missing_0"), GenObjects0}}, &t, o);
+        Row("... a report whose calls are not as the game writes them: INCOMPLETE (not taken as never called)",
+            v.kind == Verdict::kIncomplete && Has(t, "this_missing_0: THE REPORT HAS NO RANGE OF THIS (test report)"), t);
+        o.gameRanges = report0("this_missing_0", "[0,0]");
+        v = Run({{obj0("this_missing_0"), GenObjects0}}, &t, o);
+        Row("... a report in which the game never called it: passed over, SAME", v.kind == Verdict::kSame, t);
+        // Two rows of objects: numbered across them in order; rows out of order or overlapping refused.
+        o.objects = {{"this_two_rows", kObjects, 16, 4}, {"this_two_rows", kObjects + 0x100, 0, 1}};
+        o.gameRanges = std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"this_two_rows\","
+                                   "\"calls\":[10,0],\"this_range\":[") +
+                       dec(kObjects + 16) + "," + dec(kObjects + 0x100) + "],\"arg_min\":null,\"arg_max\":null}]}\n";
+        v = Run({{obj0("this_two_rows"), GenObjects0}}, &t, o);
+        Row("two rows of objects (four of 16 bytes, then one alone): numbered 0 .. 4 across them, SAME",
+            v.kind == Verdict::kSame && Has(t, " this [1 .. 4 in 0 .. 4]"), t);
+        o.objects = {{"this_rows_overlap", kObjects, 16, 4}, {"this_rows_overlap", kObjects + 0x20, 16, 2}};
+        o.gameRanges = "";
+        v = Run({{obj0("this_rows_overlap"), GenObjects0}}, &t, o);
+        Row("two rows of objects that overlap: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "are not after the ones before them"), t);
+        // this on the caller's stack: a buffer for this.
+        TestOptions tb;
+        tb.bufferArgs = {{"this_buffer", -1, 32, nullptr}};
+        v = Run({{obj("this_buffer", reinterpret_cast<const void *>(&TObjOurs)), GenThisBuffer}}, &t, tb);
+        Row("this as a caller buffer: scratch memory handed in as this, SAME",
+            v.kind == Verdict::kSame && Has(t, "this_buffer: this is a buffer of 32 bytes"), t);
+        v = Run({{obj("this_buffer_wrong", reinterpret_cast<const void *>(&TObjWrong)), GenThisBuffer}}, &t,
+                [&] {
+                    TestOptions w = tb;
+                    w.bufferArgs = {{"this_buffer_wrong", -1, 32, nullptr}};
+                    return w;
+                }());
+        Row("... ours reads another field of it: DIFFERENT", v.kind == Verdict::kDifferent, t);
+        tb.bufferArgs = {{"this_both", -1, 32, nullptr}};
+        tb.objects = {{"this_both", kObjects, 16, 8}};
+        v = Run({{obj("this_both", reinterpret_cast<const void *>(&TObjOurs)), GenThisBuffer}}, &t, tb);
+        Row("this declared both on objects and as a caller buffer: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "declared both on objects and as a caller buffer"), t);
+        g_objectEnds = true;
+        o.objects = {{"this_thin", kObjects, 16, 8}};
+        o.gameRanges = report("this_thin", range(1, 5));
+        v = Run({{obj("this_thin", reinterpret_cast<const void *>(&TObjOurs)), GenObjects}}, &t, o);
+        g_objectEnds = false;
+        Row("only the first and the last object given: INCOMPLETE, the buckets of this between them named",
+            v.kind == Verdict::kIncomplete && Has(v.line, "this_thin this buckets") &&
+                Has(t, "TOO FEW COMPARED CALLS IN A BUCKET OF THE GAME'S RANGE: this (object number), 1 .. 1: 0"),
+            t);
+        g_objectsTo = 5;
+        o.objects = {{"this_outside", kObjects, 16, 8}};
+        o.gameRanges = report("this_outside", range(1, 7));
+        v = Run({{obj("this_outside", reinterpret_cast<const void *>(&TObjOurs)), GenObjects}}, &t, o);
+        g_objectsTo = 7;
+        Row("the game gave a this beyond the objects generated: INCOMPLETE, OUTSIDE THE GENERATED RANGE for this",
+            v.kind == Verdict::kIncomplete &&
+                Has(t, "OUTSIDE THE GENERATED RANGE: this (object number) in the game 1 .. 7, generated 0 .. 5"),
+            t);
+        g_offObject = true;
+        o.objects = {{"this_input_off", kObjects, 16, 8}};
+        o.gameRanges = "";
+        v = Run({{obj("this_input_off", reinterpret_cast<const void *>(&TObjOurs)), GenObjects}}, &t, o);
+        g_offObject = false;
+        Row("an input's this between two declared objects: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "is on none of its declared objects"), t);
+        o.objects = {{"this_in_code", kCode, 16, 4}};
+        v = Run({{obj("this_in_code", reinterpret_cast<const void *>(&TObjOurs)), GenObjects}}, &t, o);
+        Row("objects declared in the code: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "not inside a section of the image the exe writes"), t);
+        o.objects = {{"no_such_function", kObjects, 16, 8}};
+        v = Run({{Reg("pure_cdecl", &PAdd, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2), Kind::kPure, {},
+                      0xffffffffu, 2),
+                  GenAB}},
+                &t, o);
+        Row("objects declared for a name no registration has: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "which is no registration of the build"), t);
+        o.objects = {};
+        // Without objects: the generic inputs and the end values give kNoThis; a read at this + 4 MB faults there,
+        // where this = 0 would have read the image.
+        o.gameRanges = report("this_none", "");
+        v = Run({{Reg("this_none", &TFarRead, reinterpret_cast<const void *>(&TFarReadOurs), Thiscall(1), Kind::kPure,
+                      {}, 0xffffffffu, 0),
+                  nullptr}},
+                &t, o);
+        Row("no objects: this faults when read 4 MB past it (both sides fault on the even arguments, end values too)",
+            Column(t, "this_none", 7) > 0 && Column(t, "this_none", 3) > 0 &&
+                Has(t, "this_none: the game's end values: 6 combination(s) from 1 report(s), 2 compared") &&
+                Has(t, "this_none: END VALUES NOT COMPARED: 4 of 6"),
+            t);
+        TestOptions mapped;
+        mapped.commitInNoThis = kNoThis + 0x01000000;
+        v = Run({{Reg("this_none_mapped", &TFarRead, reinterpret_cast<const void *>(&TFarReadOurs), Thiscall(1),
+                      Kind::kPure, {}, 0xffffffffu, 0),
+                  nullptr}},
+                &t, mapped);
+        Row("memory in the range a this without objects must fault in: INVALID, its address named",
+            v.kind == Verdict::kInvalid && Has(v.line, "in the range a this without objects (0x40000000) must fault in") &&
+                Has(v.line, "the memory at 0x41000000 is not reserved no-access"),
+            t);
+        // Caller buffers: the generic generator and a hand-written one hand in scratch memory for the argument.
+        TestOptions b;
+        g_count = 200;
+        b.bufferArgs = {{"buffer_generic", 0, 64, nullptr}};
+        b.gameRanges = "{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"buffer_generic\",\"calls\":5,"
+                       "\"arg_min\":[1638400,0],\"arg_max\":[1638500,3]}]}\n";
+        v = Run({{Reg("buffer_generic", &Fills, reinterpret_cast<const void *>(&FillsOurs), Cdecl(2), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  nullptr}},
+                &t, b);
+        // (The generic inputs are in no domain: INCOMPLETE for that alone.)
+        Row("a caller buffer declared: the generic inputs and the end values hand in scratch memory, its range in the "
+            "game not checked",
+            v.kind == Verdict::kIncomplete && v.line == "OFFLINE: INCOMPLETE (buffer_generic domain)" &&
+                Column(t, "buffer_generic", 3) == 20000 && Column(t, "buffer_generic", 6) == 0 &&
+                Has(t, "buffer_generic: argument 1 is a buffer of 64 bytes: its contents are the generator's only") &&
+                !Has(t, "OUTSIDE THE GENERATED RANGE: argument 1") &&
+                Has(t, "buffer_generic: the game's end values: 6 combination(s) from 1 report(s), 6 compared"),
+            t);
+        b.bufferArgs = {{"buffer_wrong", 0, 64, nullptr}};
+        b.gameRanges = "";
+        v = Run({{Reg("buffer_wrong", &Fills, reinterpret_cast<const void *>(&FillsWrong), Cdecl(2), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  GenHandBuffer}},
+                &t, b);
+        Row("ours writes one wrong value into the caller buffer: DIFFERENT",
+            v.kind == Verdict::kDifferent && Has(t, "the memory written differs"), t);
+        g_handBuffer = false;
+        b.bufferArgs = {{"buffer_forgotten", 0, 64, nullptr}};
+        v = Run({{Reg("buffer_forgotten", &Fills, reinterpret_cast<const void *>(&FillsOurs), Cdecl(2),
+                      Kind::kStateful, Declared(), 0u, 1),
+                  GenHandBuffer}},
+                &t, b);
+        g_handBuffer = true;
+        Row("a hand-written generator that does not hand in the declared buffer: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "does not hand in its caller buffer argument 1"), t);
+        b.bufferArgs = {{"buffer_bad_arg", 2, 64, nullptr}};
+        v = Run({{Reg("buffer_bad_arg", &Fills, reinterpret_cast<const void *>(&FillsOurs), Cdecl(2), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  GenHandBuffer}},
+                &t, b);
+        Row("a caller buffer for an argument the function does not have: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "which it does not have"), t);
+        // A __thiscall callee that is still the original: its this recorded and compared, or declared not read.
+        g_count = 200;
+        const auto tinner = [&] { return Twice(SiteAt("tinner", static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(&TInnerT)))); };
+        const auto outer = [&](const char *name, int (*ours)()) {
+            return RegCalls(name, &TOuterOrig, reinterpret_cast<const void *>(ours), Kind::kPure, 0, {tinner()});
+        };
+        TestOptions c;
+        c.calleeArgs = {{"tinner", 1, CalleeThis::kCompared}};
+        v = Run({{outer("callee_this_same", &TOuterOurs), GenAB}}, &t, c);
+        Row("a __thiscall callee entered with the same this: SAME, its this recorded",
+            v.kind == Verdict::kSame && Has(t, "callee_this_same: callees entered in compared calls: tinner 200 (with 1 "
+                                                "arguments and this)"),
+            t);
+        v = Run({{outer("callee_this_other", &TOuterOursOtherThis), GenAB}}, &t, c);
+        Row("ours enters a __thiscall callee with another this, the result the same: DIFFERENT, by the record alone",
+            v.kind == Verdict::kDifferent && Has(t, "the calls made differ, the result is the same") &&
+                !Has(t, "eax differs"),
+            t);
+        c.calleeArgs = {{"tinner", 1, CalleeThis::kNotRead}};
+        v = Run({{outer("callee_this_not_read", &TOuterOursOtherThis), GenAB}}, &t, c);
+        Row("the same with the callee declared not to read this: SAME (its this not recorded)",
+            v.kind == Verdict::kSame && Has(t, "tinner 200 (with 1 arguments, this not read)"), t);
     }
     // ---- the game's end values on a state the game does not call the function in (a slot held in memory, out of
     // range after the function's own inputs), and the game layer's judgement of the state

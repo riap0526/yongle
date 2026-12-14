@@ -63,14 +63,16 @@ inline DWORD Unmap(DWORD address)
     return address;
 }
 
-// The 4-byte fields of the game's code that were rewritten when the tables moved (sorted by address; each names the
-// moved range its value belongs to), for the byte checks of hooks: the code there no longer holds the known bytes.
+// The 4-byte fields of the game's code that were rewritten when the tables moved (sorted by address), for the byte
+// checks of hooks: the code there no longer holds the known bytes. Each names what was added to it, an index into
+// g_fieldAdds (how far its table moved; with larger tables also a loop's end or a number that is a limit).
 struct MovedField {
     DWORD address;
-    int range;
+    int add;
 };
 inline const MovedField *g_movedFields = nullptr;
 inline int g_movedFieldCount = 0;
+inline const DWORD *g_fieldAdds = nullptr;
 
 // The bytes the game's code has at address now: expect (the known build's n bytes) with every rewritten field that
 // overlaps them shifted as it was in the code. Without moved tables: expect itself.
@@ -96,7 +98,7 @@ inline void Expected(DWORD address, const BYTE *expect, BYTE *out, std::size_t n
         if (f.address >= address && f.address + 4 <= address + n) {
             DWORD v = 0;
             std::memcpy(&v, out + (f.address - address), 4);
-            v += g_moved[f.range].shift;
+            v += g_fieldAdds[f.add];
             std::memcpy(value, &v, 4);
         }
         else {

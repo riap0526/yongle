@@ -1206,6 +1206,219 @@ void ScanTests()
     }
 }
 
+// --- __thiscall in the scan and in the report: fakes of their own (this in ecx, the callee removes its arguments)
+
+// Objects of an array, 8 bytes apart: the first dword of each is read.
+alignas(16) int g_scanObjects[16] = {5, -1, 9, -1, 13, -1, 2, -1, 40, -1, 7, -1, 0, -1, 11, -1};
+// eax = [this] * 3 + the argument.
+extern "C" __attribute__((naked, noinline)) int FakeScanField()
+{
+    asm volatile(".intel_syntax noprefix\n"
+                 "mov eax, [ecx]\n"
+                 "lea eax, [eax + eax * 2]\n"
+                 "add eax, [esp+4]\n"
+                 "ret 4\n"
+                 ".att_syntax prefix\n");
+}
+int __thiscall OursScanField(void *self, int a)
+{
+    return *static_cast<const int *>(self) * 3 + a;
+}
+int __thiscall OursScanFieldNoThis(void *, int a) // does not read this: differs wherever [this] is not 0
+{
+    return a;
+}
+// Reads far from this (2 MB on): a function said not to read this, which does.
+extern "C" __attribute__((naked, noinline)) int FakeScanFar()
+{
+    asm volatile(".intel_syntax noprefix\n"
+                 "mov eax, [ecx + 0x200000]\n"
+                 "add eax, [esp+4]\n"
+                 "ret 4\n"
+                 ".att_syntax prefix\n");
+}
+int __thiscall OursScanFar(void *, int a)
+{
+    return a;
+}
+// Does not read this: eax = the argument * 2.
+extern "C" __attribute__((naked, noinline)) int FakeScanPlain()
+{
+    asm volatile(".intel_syntax noprefix\n"
+                 "mov eax, [esp+4]\n"
+                 "add eax, eax\n"
+                 "ret 4\n"
+                 ".att_syntax prefix\n");
+}
+int __thiscall OursScanPlain(void *, int a)
+{
+    return a * 2;
+}
+// No stack argument: eax = [this].
+extern "C" __attribute__((naked, noinline)) int FakeScanZero()
+{
+    asm volatile(".intel_syntax noprefix\n"
+                 "mov eax, [ecx]\n"
+                 "nop\n" // (the hook's jump needs 5 bytes of this function)
+                 "nop\n"
+                 "nop\n"
+                 "nop\n"
+                 "ret\n"
+                 ".att_syntax prefix\n");
+}
+int __thiscall OursScanZero(void *self)
+{
+    return *static_cast<const int *>(self);
+}
+
+ri::Replaced ThisReg(const char *name, const void *fn, ri::Implementation impl, int args)
+{
+    BYTE b[8];
+    Bytes(fn, b);
+    return ri::Replaced(name, Addr(fn), b, ri::Thiscall(args), impl, ri::Branches(0));
+}
+
+std::string ScanRun(std::vector<std::string> w)
+{
+    std::string why;
+    if (!ri::StartScan(w, &why)) {
+        return "not started";
+    }
+    for (int i = 0; i < 10000 && std::strcmp(ri::ScanState(), "running") == 0; ++i) {
+        ri::ScanStep(50);
+    }
+    return std::string(ri::ScanState());
+}
+
+bool Has(const std::string &s, const std::string &part)
+{
+    return s.find(part) != std::string::npos;
+}
+
+void ScanThisTests()
+{
+    std::printf("scan and report, __thiscall\n");
+    for (const void *fn : {reinterpret_cast<const void *>(&FakeScanField), reinterpret_cast<const void *>(&FakeScanFar),
+                           reinterpret_cast<const void *>(&FakeScanPlain), reinterpret_cast<const void *>(&FakeScanZero)}) {
+        Remember(fn);
+    }
+    const DWORD base = Addr(g_scanObjects);
+    const std::string objects = std::to_string(base) + "+8*0..7"; // the 8 objects, written in decimal
+    char hexObjects[48];
+    std::snprintf(hexObjects, sizeof(hexObjects), "0x%lx+0x8*0..7", static_cast<unsigned long>(base));
+    const void *field = reinterpret_cast<const void *>(&FakeScanField);
+    {
+        ri::Replaced r = ThisReg("sfield", field, ri::Pure(&OursScanField), 1);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:sfield", nullptr, nullptr);
+        Check(ScanRun({"sfield", objects, "-3..3"}) == "done" &&
+                  Has(ri::ReportText(false), "\"combinations\":56,\"done\":56,\"differences\":0"),
+              "this from the objects: 8 objects x 7 values, 0 differences");
+        Check(ScanRun({"sfield", hexObjects, "0"}) == "done" &&
+                  Has(ri::ReportText(false), "\"combinations\":8,\"done\":8,\"differences\":0"),
+              "the objects written in hex: the same 8");
+        Check(ScanRun({"sfield", std::to_string(base + 32), "0,1"}) == "done" &&
+                  Has(ri::ReportText(false), "\"combinations\":2,\"done\":2,\"differences\":0"),
+              "one fixed address for this");
+        Check(ScanRun({"sfield", "-3..3"}) == "not started", "no spec for this: refused");
+        Check(ScanRun({"sfield", objects, "0", "0"}) == "not started", "one spec too many: refused");
+        bool refusedAll = true;
+        for (const std::string &bad :
+             {std::string("0..7"), std::string("0"), std::string("x+8*0..7"), std::string("0x1000+0*0..3"),
+              std::string("0x1000+8*3..1"), std::string("0x1000*8+0..3"), std::string("0x1000+8*0"),
+              std::string("-8+8*0..3"), std::string("0xfffffff0+0x10*0..1"), std::string("0+8*0..3")}) {
+            const bool refused = ScanRun({"sfield", bad, "0"}) == "not started";
+            if (!refused) {
+                std::printf("    accepted: %s\n", bad.c_str());
+            }
+            refusedAll = refusedAll && refused;
+        }
+        Check(refusedAll, "this specs that are not objects or an address (a plain range, 0, stride 0, overflow): refused");
+    }
+    {
+        ri::Replaced r = ThisReg("sfield", field, ri::Pure(&OursScanFieldNoThis), 1);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:sfield", nullptr, nullptr);
+        const std::string first = "{\"this\":" + std::to_string(base) + ",\"args\":[0],\"ours\":0,\"orig\":15}";
+        Check(ScanRun({"sfield", objects, "0"}) == "done" && Has(ri::ReportText(false), "\"differences\":7,") &&
+                  Has(ri::ReportText(false), first),
+              "ours ignores this: the 7 objects whose field is not 0 differ, this in each difference");
+    }
+    {
+        ri::Replaced r = ThisReg("sfar", reinterpret_cast<const void *>(&FakeScanFar), ri::Pure(&OursScanFar), 1);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:sfar", nullptr, nullptr);
+        Check(ScanRun({"sfar", "none", "0..3"}) == "invalid" && !ri::InvalidWhy().empty(),
+              "none, while the original reads this + 2 MB: invalid (not 0 differences)");
+    }
+    {
+        ri::Replaced r =
+            ThisReg("splain", reinterpret_cast<const void *>(&FakeScanPlain), ri::Pure(&OursScanPlain), 1);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:splain", nullptr, nullptr);
+        Check(ScanRun({"splain", "none", "-50..50"}) == "done" &&
+                  Has(ri::ReportText(false), "\"spec\":\"none -50..50\"") &&
+                  Has(ri::ReportText(false), "\"combinations\":101,\"done\":101,\"differences\":0") &&
+                  ri::InvalidWhy().empty(),
+              "none, a function that does not read this: done, 0 differences");
+    }
+    // The report: the range of this for __thiscall registrations (also without stack arguments), no field for others.
+    {
+        ri::Replaced r = ThisReg("sfield", field, ri::Pure(&OursScanField), 1);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:sfield", nullptr, nullptr);
+        Check(Has(ri::ReportText(false), "\"this_range\":null"), "__thiscall, not called yet: this_range null");
+        bool ok = true;
+        for (int k : {3, 1, 6}) {
+            ok = ok && CallAsGame(field, {2}, base + 8u * k).eax ==
+                           static_cast<std::uint32_t>(g_scanObjects[2 * k] * 3 + 2);
+        }
+        const ri::Counts c = CountsOf("sfield");
+        Check(ok && c.thisSeen && c.thisMin == base + 8 && c.thisMax == base + 48 &&
+                  Has(ri::ReportText(false), "\"this_range\":[" + std::to_string(base + 8) + "," +
+                                                 std::to_string(base + 48) + "]"),
+              "__thiscall: this_range is the smallest and largest this the game gave (decimal)");
+    }
+    {
+        const void *plain = reinterpret_cast<const void *>(&FakeScanPlain);
+        ri::Replaced r = ThisReg("splain", plain, ri::Pure(&OursScanPlain), 1);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:splain", nullptr, nullptr);
+        CallAsGame(plain, {1}, 0x90000000u);
+        CallAsGame(plain, {1}, 0x10u);
+        Check(Has(ri::ReportText(false), "\"this_range\":[16,2415919104]"),
+              "this past 2 GB: compared and written as an address (unsigned)");
+    }
+    {
+        const void *zero = reinterpret_cast<const void *>(&FakeScanZero);
+        ri::Replaced r = ThisReg("szero", zero, ri::Pure(&OursScanZero), 0);
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:szero", nullptr, nullptr);
+        const CoreReimplRegs g = CallAsGame(zero, {}, base + 16);
+        const CoreReimplRegs g2 = CallAsGame(zero, {}, base + 40);
+        const std::string t = ri::ReportText(false);
+        Check(g.eax == 13u && g2.eax == 7u && Has(t, "\"arg_min\":null,\"arg_max\":null") &&
+                  Has(t, "\"this_range\":[" + std::to_string(base + 16) + "," + std::to_string(base + 40) + "]"),
+              "__thiscall without stack arguments: no argument range, this_range kept");
+        Check(ri::Verdict().rfind("SHADOW: SAME", 0) == 0, "__thiscall without stack arguments: compared, SAME");
+    }
+    {
+        const ri::Replaced r = PureReg("direction", reinterpret_cast<const void *>(&FakeDirection), ri::Pure(&OursDirection));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:direction", nullptr, nullptr);
+        CallAsGame(reinterpret_cast<const void *>(&FakeDirection), {5, 1, 2, 3});
+        Check(!Has(ri::ReportText(false), "this_range"), "not __thiscall: no this_range in the report");
+    }
+}
+
 void Branches()
 {
     std::printf("branches\n");
@@ -2552,6 +2765,7 @@ int main()
     StatefulArgRanges();
     CountOnlyTests();
     ScanTests();
+    ScanThisTests();
     Branches();
     Report();
     Twice();
