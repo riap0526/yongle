@@ -33,6 +33,29 @@ struct SaveTexts {
     std::string newFile;     // Save: the name in the box is not a file yet
     std::string saved;       // "Saved %s" (%s: the date and time)
     std::string notOpenable; // a listed file the game cannot be given (a '.' in the name, too long)
+    std::string reading;     // the preview of the selected file is taking long
+    std::string noPreview;   // the selected file has no preview
+    std::string population;  // the preview's labels before the numbers
+    std::string funds;
+};
+
+// RGB565 pixels (0xf81f transparent), owned by the caller.
+struct PixelsRef {
+    const uint16_t *px = nullptr;
+    int w = 0, h = 0;
+};
+
+// The selected file's preview, as the owner has it now (core/options/save_preview_loader).
+struct SavePreview {
+    enum class State { None, Reading, NoPreview, Ready } state = State::None;
+    std::string city, level, date, population, funds; // Ready: the lines ("" left out)
+    PixelsRef map;                                    // Ready: the minimap with its line around it (none: no map)
+};
+
+// The clipboard as UTF-16 text (the owner's Win32 one; the offline test's fake). get: "" when there is no text.
+struct Clipboard {
+    std::wstring (*get)() = nullptr;
+    void (*set)(const std::wstring &text) = nullptr;
 };
 
 // What the window wants done (taken by the owner, see Take).
@@ -54,6 +77,14 @@ public:
     void SetTimeText(TimeText f) { timeText_ = f; }
     // Typable characters and the longest name (core/options/save_files).
     void SetNameRules(const save_files::ExtraLetters &extra, unsigned acp, int maxLength);
+    void SetClipboard(Clipboard c) { clipboard_ = c; }
+    // The icons before the preview's population and funds (none: left out).
+    void SetIcons(PixelsRef population, PixelsRef funds)
+    {
+        populationIcon_ = population;
+        fundsIcon_ = funds;
+    }
+    void SetPreview(SavePreview p) { preview_ = std::move(p); }
 
     // Opens in a mode with the saves folder's files (already listed), sorted by order. name: Save's starting name.
     void Open(SaveMode mode, std::vector<save_files::Entry> files, save_files::Order order, const std::string &name);
@@ -83,14 +114,30 @@ public:
     void MouseUp(int x, int y);
     void Wheel(int notches); // > 0: up
     void RightClick();        // closes, as the games' dialogs
-    void Key(int vk, bool ctrl);
+    // ctrl: Ctrl held without Alt (Ctrl+Alt is AltGr on many keyboards: its letters are typed, not shortcuts). In the
+    // box: Ctrl+A selects all of it; Ctrl+C or Ctrl+Insert copies the selection, Ctrl+X or Shift+Delete cuts it,
+    // Ctrl+V or Shift+Insert pastes (each character as the box takes a typed one).
+    void Key(int vk, bool ctrl, bool shift = false);
     void Char(unsigned char c);
+    bool HasSelection() const { return selFrom_ < selTo_; }
+    size_t Caret() const { return caret_; }
 
     // What the window wants done, once (None when nothing).
     SaveRequest Take();
 
     // nowMs: the text cursor blinks (shown for 530 ms, hidden for 530 ms; shown again at each Touch).
     void Draw(Painter &p, unsigned nowMs = 0);
+    // The preview on the right (SetPreview), drawn after Draw (the owner guards it on its own).
+    void DrawPreview(Painter &p);
+    // Where the preview's parts go (window coordinates), for the offline test.
+    struct PreviewPlaces {
+        int room = 0;     // the minimap's room's top (kMapRoom square, centred on the right side)
+        int city = 0;     // the city's line's top; the level and the date follow
+        int table = 0;    // the population's line's top; the funds' follows
+        int roomX = 0;
+    };
+    PreviewPlaces Places() const;
+    static constexpr int kMapRoom = 230; // the largest map (228 x 227) and its line
     void Touch(unsigned nowMs) { caretMs_ = nowMs; } // a key or a click: the cursor shown from now
 
 private:
@@ -114,6 +161,10 @@ private:
     void Request(SaveRequest::Kind kind, std::string name = std::string());
     void Edit(); // after the box changed: Load / Delete filter, Save picks a file of that name
     bool BoxFocus() const { return true; }
+    void Deselect() { selFrom_ = selTo_ = 0; }
+    bool EraseSelection(); // true when there was one (the caret where it started)
+    void Copy();
+    void Paste();
 
     SaveTexts texts_;
     TimeText timeText_ = nullptr;
@@ -128,6 +179,10 @@ private:
     std::vector<int> shown_;               // indexes into files_ that the filter holds
     std::string box_;                      // the filter (Load, Delete) or the name (Save)
     size_t caret_ = 0;
+    size_t selFrom_ = 0, selTo_ = 0; // the box's selected text [selFrom_, selTo_) (none when equal)
+    Clipboard clipboard_;
+    PixelsRef populationIcon_, fundsIcon_;
+    SavePreview preview_;
     int selected_ = -1, first_ = 0;
     std::string message_;
     HitAt hover_, pressed_;

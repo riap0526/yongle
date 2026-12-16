@@ -113,5 +113,16 @@ const char *const kSaveNotOpenable = "The game can't open this file name.";
 // In place of the window's title (800 pixels).
 const char *const kSaveNoRecycleBin = "Not deleted: Windows would not keep it in the Recycle Bin.";
 const char *const kSaveNotDeleted = "The file could not be deleted.";
+// The preview of the selected save (core/options/save_host): while it is still read, when there is none, the labels
+// before the numbers, a mission's number after the adventure's name (printf format: the name, the number) and the
+// numbers' thousands separator.
+const char *const kSaveReading = "Reading...";
+const char *const kSaveNoPreview = "No preview for this file.";
+const char *const kSavePopulation = "Population:";
+const char *const kSaveFunds = "Funds:";
+const char *const kSaveMission = "%s, mission %d";
+const char *const kThousands = ",";
+const char *const kSaveDateBefore = "%s %d %s";
+const char *const kSaveDateAfter = "%s %s %d";
 
 } // namespace core::options::menu_text

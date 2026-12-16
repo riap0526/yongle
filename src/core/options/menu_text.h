@@ -64,5 +64,11 @@ extern const char *const kUpdatesTitle, *const kUpdatesVersion, *const kUpdatesB
 extern const char *const kSaveLoad, *const kSaveSave, *const kSaveDelete, *const kSaveCancel, *const kSortNewest,
     *const kSortName, *const kSaveFilter, *const kSaveNewFile, *const kSaved, *const kSaveNotOpenable,
     *const kSaveNoRecycleBin, *const kSaveNotDeleted;
+// The preview of the selected save: while it is still read, when there is none, the labels before the population and
+// the funds, a mission's number after the adventure's name (printf format: the name, the number), and the separator
+// of the thousands in the numbers; the date as the games' top panels write it (printf formats: the month, the year and
+// the era's word before the common era; the month, the era's word and the year after it).
+extern const char *const kSaveReading, *const kSaveNoPreview, *const kSavePopulation, *const kSaveFunds,
+    *const kSaveMission, *const kThousands, *const kSaveDateBefore, *const kSaveDateAfter;
 
 } // namespace core::options::menu_text

@@ -8,6 +8,7 @@
 // Threads: one thread only (the game thread in the DLL): Open, input, Tick, Draw.
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -66,6 +67,14 @@ public:
     // The text cursor in a box, as the game's own text boxes draw it: a short line under where the next letter of text
     // drawn at (x, y) in font f goes, drawn by the program. A painter without one draws none.
     virtual void Caret(int x, int y, Font f) { (void)x, (void)y, (void)f; }
+    // RGB565 pixels, w x h with a row every `stride`, their top left at (x, y); 0xf81f is left out (transparent). The
+    // save window's minimap and icons. A painter without one draws none.
+    virtual void Pixels(int x, int y, int w, int h, const uint16_t *px, int stride)
+    {
+        (void)x, (void)y, (void)w, (void)h, (void)px, (void)stride;
+    }
+    // The highlight behind selected text in a box, drawn before the text. A painter without one draws none.
+    virtual void Selection(int x, int y, int w, int h) { (void)x, (void)y, (void)w, (void)h; }
 };
 
 constexpr int kKnobSize = 16;

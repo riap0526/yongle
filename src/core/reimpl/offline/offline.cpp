@@ -197,7 +197,7 @@ EventLog *g_log = nullptr; // the running side's (null: nothing is recorded)
 
 // An entry of the image's code patched to pass through a stub of ours: a callee whose calls are recorded, and every
 // registration (so that, in the pass where everything is ours, the game's address leads to our implementation).
-constexpr int kMaxPatches = 256;
+constexpr int kMaxPatches = 1024; // the size of two tables only: a run with more entries than this is invalid
 struct Patch {
     DWORD address = 0;
     std::string name;
@@ -3683,9 +3683,14 @@ void InstallPatches(Session &s, const RunConfig &cfg)
         }
     }
     s.fxPages.reserve(s.watchBuf.size());
+    if (g_patches.size() > static_cast<size_t>(kMaxPatches)) {
+        s.Fail("the build has " + std::to_string(g_patches.size()) + " entries to patch (its registrations and the "
+               "callees that are still the original), the tool patches at most " + std::to_string(kMaxPatches));
+        giveUp();
+        return;
+    }
     const MH_STATUS init = MH_Initialize();
-    if (!g_patchCode || g_patches.size() > static_cast<size_t>(kMaxPatches) ||
-        (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED)) {
+    if (!g_patchCode || (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED)) {
         s.Fail("the entry patches could not be set up");
         giveUp();
         return;

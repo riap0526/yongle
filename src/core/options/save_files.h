@@ -40,6 +40,12 @@ bool Openable(const std::string &name, int maxLength);
 // not doubled, at most maxLength.
 std::string Clean(const std::string &text, const ExtraLetters &extra, unsigned acp, int maxLength);
 
+// Text in the ANSI code page acp (a name) as UTF-16, and back (the clipboard's text). Narrow takes each character
+// on its own: one that is not exactly one byte in acp (a letter the code page has not, a double-byte letter) is left
+// out, so no half of one turns into another letter.
+std::wstring Widen(const std::string &text, unsigned acp);
+std::string Narrow(const std::wstring &text, unsigned acp);
+
 // The filter: the name holds the text, ignoring ASCII case (an empty filter holds everything).
 bool Matches(const std::string &name, const std::string &filter);
 
@@ -47,6 +53,7 @@ struct Entry {
     std::string name;     // without the extension
     std::string file;     // the file's name as listed (with the extension)
     uint64_t written = 0; // the last write time (FILETIME, UTC)
+    uint64_t size = 0;    // bytes
     bool openable = false;
 };
 

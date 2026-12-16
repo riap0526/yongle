@@ -4,6 +4,9 @@
 #               fake game functions that fault on purpose; one child process per scenario (no DLL)
 #   test_sg3    core/assets/sg3 on the player's own DATA\China_Interface.sg3, if present (no DLL;
 #               nothing written)
+#   test_save_preview games/emperor/save_preview: a save's preview read from the file alone (a save made in the game's
+#               container read back; cut short, wrong headers, versions and sizes refused) (no DLL)
+Run 'test_save_preview' 'emulated' @()
 # The sidebar edge scenario of test_restore reads the player's own China_Interface pack (run_tests.ps1 -GamePath).
 $pack = if ($GamePath) { Join-Path $GamePath 'DATA\China_Interface.sg3' } else { '' }
 if ($pack -and (Test-Path $pack)) { $env:TEST_RESTORE_PACK = (Resolve-Path $pack).Path; "  the game's pack: $pack" }

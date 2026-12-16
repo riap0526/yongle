@@ -59,6 +59,7 @@
 #include "games/emperor/fullscreen.h"
 #include "games/emperor/game_menu.h"
 #include "core/options/save_host.h"
+#include "games/emperor/save_preview_host.h"
 #include "games/emperor/save_window.h"
 #include "core/sound/layer1.h"
 #include "core/sound/master_volume.h"
@@ -633,6 +634,7 @@ extern "C" void emperor_attach(void)
     core::sound::master_volume::Attach(kVolume); // [audio] master_volume: the game sets its stream volumes again
     emperor::side_extras::Attach(resolution); // [ui] side_extras: below the side panel, drawn with the window's painter
     emperor::save_window::Attach();      // our Load / Save / Delete window (after the options window: its painter)
+    emperor::save_preview_host::Attach(); // its preview of the selected save
     emperor::game_menu::Attach();        // Esc and the pause menu (after the window; before the File menu)
     emperor::options_entry::Attach();    // after the window and options_original: the menus open the window
     emperor::keys::Attach();             // 0.2.0 item 7: the key bindings (F6 opens the options window)

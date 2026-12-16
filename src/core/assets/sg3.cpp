@@ -53,6 +53,7 @@ bool Sg3Pack::Open(const wchar_t *sg3Path)
         core_log("sg3: cannot read %ls", sg3Path);
         return false;
     }
+    std::memcpy(groups_, &d[80], sizeof groups_); // after the 80-byte header
     DWORD version, last;
     std::memcpy(&version, &d[4], 4);
     std::memcpy(&last, &d[16], 4);

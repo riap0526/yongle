@@ -1,0 +1,329 @@
+// Offline test of games/emperor/save_preview (no DLL, no game): a save made here (the game's container around a stream
+// with the words and grids where the game's items put them, in stored zlib blocks) read back; the container cut
+// short, wrong headers, versions and sizes refused.
+//
+//   test_save_preview                                   the checks above
+//   test_save_preview --dump <dir> [--plain] <file...>  each file's preview as text into <dir>\<name>.tiles.txt
+//                                                       (--plain: without the walk); compared with the reference
+//                                                       reader's by hand, not part of the checks
+//   test_save_preview --minimap <dir> <game dir> <exe> <file...>  each file's minimap drawn with the game's pictures
+//                                                       (core/options/save_preview_dump.h MinimapFiles)
+#include "games/emperor/save_preview.h"
+
+#include "core/options/save_preview_dump.h"
+#include "games/emperor/save_walk.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+namespace sp = core::options::save_preview;
+namespace es = emperor::save_preview;
+using Bytes = std::vector<unsigned char>;
+
+int g_failed = 0;
+
+void Check(bool ok, const char *what)
+{
+    std::printf("%s: %s\n", ok ? "PASS" : "FAIL", what);
+    if (!ok) {
+        ++g_failed;
+    }
+}
+
+void Put16(Bytes &b, size_t at, uint16_t v)
+{
+    std::memcpy(&b[at], &v, 2);
+}
+
+void Put32(Bytes &b, size_t at, uint32_t v)
+{
+    std::memcpy(&b[at], &v, 4);
+}
+
+void Add32(Bytes &b, uint32_t v)
+{
+    b.resize(b.size() + 4);
+    Put32(b, b.size() - 4, v);
+}
+
+// One zlib stream of stored (not compressed) deflate blocks.
+Bytes Zlib(const unsigned char *p, size_t n)
+{
+    Bytes z = {0x78, 0x01};
+    size_t at = 0;
+    do {
+        const size_t len = n - at < 65535 ? n - at : 65535;
+        z.push_back(at + len == n ? 1 : 0);
+        z.push_back(static_cast<unsigned char>(len));
+        z.push_back(static_cast<unsigned char>(len >> 8));
+        z.push_back(static_cast<unsigned char>(~len));
+        z.push_back(static_cast<unsigned char>(~len >> 8));
+        z.insert(z.end(), p + at, p + at + len);
+        at += len;
+    } while (at < n);
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < n; ++i) {
+        a = (a + p[i]) % 65521;
+        b = (b + a) % 65521;
+    }
+    const uint32_t adler = b << 16 | a;
+    for (int s = 24; s >= 0; s -= 8) {
+        z.push_back(static_cast<unsigned char>(adler >> s));
+    }
+    return z;
+}
+
+// The game's container around a stream: blocks of 32 KB.
+Bytes Container(const Bytes &stream)
+{
+    Bytes f;
+    Add32(f, 0xfedcbaaa);
+    for (size_t at = 0; at < stream.size(); at += 32768) {
+        const size_t len = stream.size() - at < 32768 ? stream.size() - at : 32768;
+        const Bytes z = Zlib(stream.data() + at, len);
+        Add32(f, 0xabcdefff);
+        Add32(f, static_cast<uint32_t>(z.size()));
+        Add32(f, static_cast<uint32_t>(len));
+        f.insert(f.end(), z.begin(), z.end());
+    }
+    return f;
+}
+
+constexpr size_t kTail = 2383192, kQ17 = 40942, kQ13 = 152 + 12107, kCity = 15366;
+
+struct Made {
+    Bytes stream;
+    size_t i21, q17, q13, cities;
+};
+
+// A stream with everything the preview checks and reads: a 2 x 2 map, the player's city 3 named by text 38.
+Made MakeStream()
+{
+    Made m;
+    const size_t head = 400000; // items 0..12 (only the version words, the city records and item 0 +0x24 set)
+    const size_t n = head + kQ13 + kQ17 + kTail;
+    m.stream.assign(n, 0);
+    Bytes &d = m.stream;
+    m.i21 = n - kTail;
+    m.q17 = m.i21 - kQ17;
+    m.q13 = m.q17 - kQ13;
+    Put16(d, 0, 0x13);
+    Put16(d, 2, 6);
+    Put32(d, 37, 3); // item 0 +0x24: the player's city
+    Put16(d, n - 570, 1);
+    Put16(d, n - 480, 6);
+    Put16(d, m.q17, 6);
+    Put16(d, m.q17 + 1461, 1);
+    Put16(d, m.q17 + 1461 + 23, 3);
+    Put16(d, m.q17 - 152, static_cast<uint16_t>(-200)); // 200 BCE
+    Put32(d, m.q17 - 148, 4);
+    Put32(d, m.q17 + 28, 2);
+    Put32(d, m.q17 + 32, 2);
+    std::memcpy(&d[m.q17 + 1112], "Steel Age", 9);
+    Put32(d, m.q13 + 14, 321376);
+    Put32(d, m.q13 + 38, 8940);
+    Put32(d, m.q13 + 11065, 3);
+    m.cities = m.q13 - 1000 - 22 * kCity;
+    for (int i = 0; i < 22; ++i) {
+        Put16(d, m.cities + i * kCity, 15);
+        d[m.cities + i * kCity + 5] = static_cast<unsigned char>(30 + i);
+    }
+    // The map's tiles: x, y 113..114 in the 228 grid.
+    auto g = [](int x, int y) { return static_cast<size_t>((113 + y) * 228 + 113 + x); };
+    const size_t terrain = m.i21 + 155952, bgrid = m.i21 + 51984;
+    Put32(d, terrain + 4 * g(0, 0), 0x80000);         // outside the edge
+    Put32(d, terrain + 4 * g(1, 0), 8 | 0x10000000);  // a building's tile
+    Put16(d, bgrid + 2 * g(1, 0), 7);
+    Put32(d, terrain + 4 * g(0, 1), 0x20000);         // rule 12
+    d[m.i21 + 1666937 + g(0, 1)] = 0xff;
+    d[m.i21 + 571824 + g(0, 1)] = 1;
+    return m;
+}
+
+bool Read(const Bytes &f, sp::Preview *p, std::string *why)
+{
+    return es::Read(f.data(), f.size(), p, why, nullptr);
+}
+
+void Checks()
+{
+    const Made m = MakeStream();
+    const Bytes file = Container(m.stream);
+    sp::Preview p;
+    std::string why;
+    const bool ok = Read(file, &p, &why);
+    Check(ok, ("the made save is read (" + why + ")").c_str());
+    if (!ok) {
+        return;
+    }
+    Check(p.funds == 321376 && p.population == 8940, "funds and population from item 13");
+    Check(p.year == -200 && p.month == 4, "year and month from items 14 and 15");
+    Check(p.campaign == "Steel Age", "the campaign from item 17");
+    Check(p.cityText == 33 && p.cityBySearch && p.plainBuildings, "the city's record found by its shape: text 33");
+    Check(p.mapWidth == 2 && p.mapHeight == 2 && p.tiles.size() == 4, "the map's size and one tile each");
+    if (p.tiles.size() == 4) {
+        Check(p.tiles[0].kind == sp::Tile::Group && p.tiles[0].value == 0x47, "outside the edge: group 0x47");
+        Check(p.tiles[1].rule == 33 && p.tiles[1].value == 0x3a && p.tiles[1].add == 0x37,
+              "a building's tile without the walk: the game's picture for one without its own");
+        Check(p.tiles[2].rule == 12 && p.tiles[2].value == 0x37 && p.tiles[2].add == 1, "rule 12 (grid 104 at 0xff)");
+        Check(p.tiles[3].rule == 3 && p.tiles[3].value == 0x46, "plain ground: rule 3");
+    }
+
+    int accepted = 0;
+    for (size_t n = 0; n < file.size(); n += 4099) {
+        if (Read(Bytes(file.begin(), file.begin() + n), &p, &why)) {
+            ++accepted;
+        }
+    }
+    Check(accepted == 0, "a file cut short at any place is refused");
+    Bytes bad = file;
+    Put32(bad, 0, 0x12345678);
+    Check(!Read(bad, &p, &why), "another container is refused");
+    bad = file;
+    Put32(bad, 4, 0);
+    Check(!Read(bad, &p, &why), "a block's wrong mark is refused");
+    bad = file;
+    Put32(bad, 8, 0x7fffffff);
+    Check(!Read(bad, &p, &why), "a packed size past the end is refused");
+    bad = file;
+    Put32(bad, 12, 40000);
+    Check(!Read(bad, &p, &why), "a block that does not unpack to its size is refused");
+    bad = file;
+    Put32(bad, 12, 100);
+    Check(!Read(bad, &p, &why), "a block that unpacks to more than it says is refused (nothing grows)");
+    bad = file;
+    bad[20] ^= 0xff; // inside the first block's stored data length
+    Check(!Read(bad, &p, &why), "a block whose data is broken is refused");
+
+    struct Wrong {
+        size_t at;
+        uint32_t value;
+        int bytes;
+        const char *what;
+    };
+    const size_t n = m.stream.size();
+    const Wrong wrong[] = {
+        {0, 0x12, 2, "another main version is refused"},
+        {n - 570, 2, 2, "item 134's version"},
+        {m.q17, 5, 2, "item 17's version"},
+        {m.q17 - 148, 12, 4, "a month past 11"},
+        {m.q17 + 28, 229, 4, "a map wider than 228"},
+        {m.q13 + 11065, 4, 4, "item 13's city not item 0's"},
+    };
+    for (const Wrong &w : wrong) {
+        Made bent = m;
+        if (w.bytes == 2) {
+            Put16(bent.stream, w.at, static_cast<uint16_t>(w.value));
+        }
+        else {
+            Put32(bent.stream, w.at, w.value);
+        }
+        Check(!Read(Container(bent.stream), &p, &why), w.what);
+    }
+    Made shorter = m;
+    shorter.stream.resize(kTail + kQ17 + kQ13 + 40);
+    Check(!Read(Container(shorter.stream), &p, &why), "a stream too short for the tail is refused");
+
+    // The walk from the start: the made stream's head is not a real one, so the walk fails and the preview is read
+    // the fallback way; a walk over any bytes ends without reading past them.
+    const bool walked = es::Read(file.data(), file.size(), &p, &why, &emperor::save_walk::Walk);
+    Check(walked && p.plainBuildings && p.cityBySearch && !why.empty(),
+          ("a walk that fails: read the fallback way (" + why + ")").c_str());
+    int walks = 0;
+    uint32_t seed = 12345;
+    for (int k = 0; k < 2000; ++k) {
+        Bytes junk(2 + (k * 37) % 4000);
+        for (unsigned char &c : junk) {
+            seed = seed * 1103515245 + 12345;
+            c = static_cast<unsigned char>(seed >> 16);
+        }
+        // Mostly valid tags at the start: the main version, item 0's and item 1's version words.
+        if (junk.size() > 60) {
+            Put16(junk, 0, 0x13);
+            Put16(junk, 2, 6);
+            Put16(junk, 45, 2);
+        }
+        es::Walked out;
+        if (emperor::save_walk::Walk(junk, &out, &why)) {
+            ++walks;
+        }
+    }
+    Check(walks == 0, "a walk over random bytes fails (and reads nothing past them)");
+}
+
+int DumpFiles(int argc, char **argv)
+{
+    const std::string dir = argv[2];
+    bool plain = false, stop8 = false;
+    int bad = 0;
+    for (int i = 3; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--plain") == 0) {
+            plain = true;
+            continue;
+        }
+        if (std::strcmp(argv[i], "--stop8") == 0) { // the walk stops in item 8: buildings read, the city searched
+            stop8 = true;
+            continue;
+        }
+        FILE *in = std::fopen(argv[i], "rb");
+        if (!in) {
+            std::printf("%s: cannot open\n", argv[i]);
+            ++bad;
+            continue;
+        }
+        Bytes data;
+        unsigned char buf[65536];
+        size_t got;
+        while ((got = std::fread(buf, 1, sizeof buf, in)) > 0) {
+            data.insert(data.end(), buf, buf + got);
+        }
+        std::fclose(in);
+        std::string name = argv[i];
+        const size_t slash = name.find_last_of("/\\");
+        name = name.substr(slash == std::string::npos ? 0 : slash + 1);
+        name = name.substr(0, name.rfind('.')) + (plain ? ".fallback" : "");
+        sp::Preview p;
+        std::string why;
+        es::Walk_fn stopping = [](const std::vector<unsigned char> &s, es::Walked *o, std::string *w) {
+            return emperor::save_walk::WalkStoppingAt(s, o, w, 8);
+        };
+        const es::Walk_fn walk = plain ? nullptr : stop8 ? stopping : &emperor::save_walk::Walk;
+        if (!es::Read(data.data(), data.size(), &p, &why, walk)) {
+            std::printf("%s: no preview (%s)\n", name.c_str(), why.c_str());
+            ++bad;
+            continue;
+        }
+        FILE *out = std::fopen((dir + "\\" + name + ".tiles.txt").c_str(), "wb");
+        if (!out) {
+            ++bad;
+            continue;
+        }
+        sp::Dump(p, out);
+        std::fclose(out);
+        std::printf("%s: %d x %d%s%s\n", name.c_str(), p.mapWidth, p.mapHeight, why.empty() ? "" : "; ", why.c_str());
+    }
+    return bad == 0 ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    if (argc >= 3 && std::strcmp(argv[1], "--dump") == 0) {
+        return DumpFiles(argc, argv);
+    }
+    if (argc >= 2 && std::strcmp(argv[1], "--minimap") == 0) {
+        auto read = [](const unsigned char *d, size_t n, sp::Preview *p, std::string *why) {
+            return es::Read(d, n, p, why, &emperor::save_walk::Walk);
+        };
+        return sp::MinimapFiles(argc, argv, read, &es::MinimapSetup, 0);
+    }
+    Checks();
+    std::printf(g_failed ? "%d FAILED\n" : "all passed\n", g_failed);
+    return g_failed ? 1 : 0;
+}

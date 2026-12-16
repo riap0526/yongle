@@ -204,6 +204,38 @@ This is free and unencumbered software released into the public domain.
 For more information, please refer to <http://unlicense.org/>
 ```
 
+## stb_image's zlib decoder (the copy of stb_image 2.30 included in SDL 3.4.18)
+
+- Source: `src/video/stb_image.h` of SDL 3.4.18 (https://github.com/libsdl-org/SDL, release-3.4.18), unchanged; only
+  its zlib decoder is compiled, used to read Emperor's saves for the save window's preview
+- License: public domain (Unlicense) or MIT, at the user's choice. The MIT alternative, from the end of the file:
+
+```
+Copyright (c) 2017 Sean Barrett
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Julius
+
+Files `third_party/julius/src/core/zip.c` and `zip.h` are taken from Julius (https://github.com/bvschaik/julius,
+commit 34d1ecd54befb845c0139b371fa8a0438210dac1); used to read Zeus's saves for the save window's preview.
+Copyright (C) the Julius contributors. Licensed under the GNU Affero General Public License v3.0, the same license as
+this project (full text in `LICENSE`).
+
 ## Augustus
 
 Files `third_party/augustus/src/core/speed.c`, `speed.h` and `time.h` are taken from Augustus

@@ -23,7 +23,13 @@ constexpr int kArrow = 24, kThumb = 26;
 constexpr unsigned kDoubleClickMs = 500;
 constexpr unsigned kBlinkMs = 530; // the text cursor's half period (Windows' default)
 constexpr int kVkBack = 0x08, kVkReturn = 0x0d, kVkEscape = 0x1b, kVkPrior = 0x21, kVkNext = 0x22, kVkEnd = 0x23,
-              kVkHome = 0x24, kVkLeft = 0x25, kVkUp = 0x26, kVkRight = 0x27, kVkDown = 0x28, kVkDelete = 0x2e;
+              kVkHome = 0x24, kVkLeft = 0x25, kVkUp = 0x26, kVkRight = 0x27, kVkDown = 0x28, kVkInsert = 0x2d,
+              kVkDelete = 0x2e;
+// The preview (right side): the file's name and time, the minimap's room, then the city, the level and the date
+// centred, then the population and the funds with their icons. Save's right side starts lower (under its name box), so
+// its name and time take less room there.
+constexpr int kLine = 24, kCityLine = 28, kRoomGap = 8, kTableGap = 4, kIconGap = 6, kValueGap = 12;
+constexpr int kNameTimeLoad = 70, kNameTimeSave = 60;
 
 bool In(int x, int y, int rx, int ry, int rw, int rh)
 {
@@ -105,6 +111,8 @@ void SaveWindow::Open(SaveMode mode, std::vector<sf::Entry> files, sf::Order ord
     sf::Sort(files_, order_);
     box_ = mode == SaveMode::Save ? name.substr(0, static_cast<size_t>(std::max(0, maxLength_))) : std::string();
     caret_ = box_.size();
+    Deselect();
+    preview_ = SavePreview{};
     message_.clear();
     selected_ = -1;
     first_ = 0;
@@ -166,6 +174,7 @@ void SaveWindow::Select(int row)
         if (mode_ == SaveMode::Save && Row(selected_).openable) { // a file to save over: its name in the box
             box_ = Row(selected_).name;
             caret_ = box_.size();
+            Deselect();
         }
     }
 }
@@ -380,9 +389,13 @@ void SaveWindow::MouseDown(int x, int y, unsigned nowMs)
     case Hit::Clear:
         box_.clear();
         caret_ = 0;
+        Deselect();
         Edit();
         break;
-    case Hit::Box: caret_ = box_.size(); break;
+    case Hit::Box:
+        caret_ = box_.size();
+        Deselect();
+        break;
     default: break;
     }
 }
@@ -412,30 +425,90 @@ void SaveWindow::RightClick()
     Request(SaveRequest::Close);
 }
 
-void SaveWindow::Key(int vk, bool ctrl)
+void SaveWindow::Key(int vk, bool ctrl, bool shift)
 {
-    (void)ctrl;
     message_.clear();
+    if (ctrl && !shift) {
+        switch (vk) {
+        case 'A':
+            selFrom_ = 0;
+            selTo_ = box_.size();
+            caret_ = box_.size();
+            return;
+        case 'C':
+        case kVkInsert: Copy(); return;
+        case 'X':
+            if (HasSelection()) {
+                Copy();
+                EraseSelection();
+                Edit();
+            }
+            return;
+        case 'V': Paste(); return;
+        default: break;
+        }
+    }
+    if (shift && !ctrl) {
+        if (vk == kVkInsert) {
+            Paste();
+            return;
+        }
+        if (vk == kVkDelete && HasSelection()) {
+            Copy();
+            EraseSelection();
+            Edit();
+            return;
+        }
+    }
+    const bool had = HasSelection();
+    const size_t from = selFrom_, to = selTo_;
     switch (vk) {
     case kVkEscape: Request(SaveRequest::Close); break;
     case kVkReturn: DoAction(); break;
-    case kVkUp: Select(selected_ < 0 ? 0 : std::max(0, selected_ - 1)); if (mode_ == SaveMode::Save) Edit(); break;
-    case kVkDown: Select(selected_ < 0 ? 0 : std::min(RowCount() - 1, selected_ + 1)); if (mode_ == SaveMode::Save) Edit(); break;
+    case kVkUp:
+        Deselect();
+        Select(selected_ < 0 ? 0 : std::max(0, selected_ - 1));
+        if (mode_ == SaveMode::Save) Edit();
+        break;
+    case kVkDown:
+        Deselect();
+        Select(selected_ < 0 ? 0 : std::min(RowCount() - 1, selected_ + 1));
+        if (mode_ == SaveMode::Save) Edit();
+        break;
     case kVkPrior: SetFirst(first_ - VisibleRows()); break;
     case kVkNext: SetFirst(first_ + VisibleRows()); break;
-    case kVkLeft: caret_ = caret_ > 0 ? caret_ - 1 : 0; break;
-    case kVkRight: caret_ = std::min(box_.size(), caret_ + 1); break;
-    case kVkHome: caret_ = 0; break;
-    case kVkEnd: caret_ = box_.size(); break;
+    // With a selection, the arrows leave it at its start or end (as Windows' text boxes).
+    case kVkLeft:
+        Deselect();
+        caret_ = had ? from : caret_ > 0 ? caret_ - 1 : 0;
+        break;
+    case kVkRight:
+        Deselect();
+        caret_ = had ? to : std::min(box_.size(), caret_ + 1);
+        break;
+    case kVkHome:
+        Deselect();
+        caret_ = 0;
+        break;
+    case kVkEnd:
+        Deselect();
+        caret_ = box_.size();
+        break;
     case kVkBack:
-        if (caret_ > 0) {
+        if (EraseSelection()) {
+            Edit();
+        }
+        else if (caret_ > 0) {
             box_.erase(caret_ - 1, 1);
             --caret_;
             Edit();
         }
         break;
     case kVkDelete:
-        if (caret_ < box_.size()) {
+        if (EraseSelection()) {
+            Edit();
+        }
+        else if (caret_ < box_.size()) {
             box_.erase(caret_, 1);
             Edit();
         }
@@ -444,13 +517,66 @@ void SaveWindow::Key(int vk, bool ctrl)
     }
 }
 
-void SaveWindow::Char(unsigned char c)
+bool SaveWindow::EraseSelection()
 {
-    if (!sf::Typable(c, extra_, acp_) || static_cast<int>(box_.size()) >= maxLength_) {
+    if (!HasSelection()) {
+        return false;
+    }
+    const size_t to = std::min(selTo_, box_.size()), from = std::min(selFrom_, to);
+    box_.erase(from, to - from);
+    caret_ = from;
+    Deselect();
+    return true;
+}
+
+void SaveWindow::Copy()
+{
+    if (!HasSelection() || !clipboard_.set) {
         return;
     }
-    if (c == ' ' && box_.empty()) {
-        return; // a name does not start with a space
+    const size_t to = std::min(selTo_, box_.size()), from = std::min(selFrom_, to);
+    const std::string part = box_.substr(from, to - from);
+    clipboard_.set(sf::Widen(part, acp_));
+}
+
+void SaveWindow::Paste()
+{
+    if (!clipboard_.get) {
+        return;
+    }
+    const std::wstring text = clipboard_.get();
+    if (text.empty()) {
+        return;
+    }
+    const bool erased = EraseSelection();
+    const std::string typed = sf::Narrow(text, acp_);
+    size_t added = 0;
+    for (const char ch : typed) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (!sf::Typable(c, extra_, acp_) || static_cast<int>(box_.size()) >= maxLength_ ||
+            (c == ' ' && box_.empty())) {
+            continue; // as a typed character: not typable, too long, or a space at the start
+        }
+        box_.insert(caret_, 1, ch);
+        ++caret_;
+        ++added;
+    }
+    if (erased || added > 0) {
+        Edit();
+    }
+}
+
+void SaveWindow::Char(unsigned char c)
+{
+    if (!sf::Typable(c, extra_, acp_)) {
+        return; // also Ctrl+A, C, V, X's own characters (0x01, 0x03, 0x16, 0x18)
+    }
+    const bool erased = EraseSelection();
+    if (static_cast<int>(box_.size()) >= maxLength_ || (c == ' ' && box_.empty())) {
+        if (erased) {
+            Edit();
+        }
+        return; // too long, or a name that would start with a space
     }
     message_.clear();
     box_.insert(caret_, 1, static_cast<char>(c));
@@ -486,6 +612,15 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
         std::string view = box_.substr(from);
         while (!view.empty() && p.NameTextWidth(view.c_str(), Font::Label) > inner) {
             view.pop_back();
+        }
+        if (HasSelection()) { // the selected part of what is in view, highlighted under the letters
+            const size_t s0 = std::clamp(selFrom_, from, from + view.size());
+            const size_t s1 = std::clamp(selTo_, from, from + view.size());
+            if (s1 > s0) {
+                const int x0 = p.NameTextWidth(box_.substr(from, s0 - from).c_str(), Font::Label);
+                const int x1 = p.NameTextWidth(box_.substr(from, s1 - from).c_str(), Font::Label);
+                p.Selection(bx + 11 + x0, kBoxY + 7, x1 - x0 + 2, 18);
+            }
         }
         p.NameText(view.c_str(), bx + 12, kBoxY + 10, Font::Label);
         const int cx = bx + 12 + p.NameTextWidth(box_.substr(from, caret_ - from).c_str(), Font::Label) + 1;
@@ -524,8 +659,10 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     p.ArrowButton(kScrollX + 4, kListY + kListH - 28, Arrow::Down, state(Hit::ArrowDown));
     p.Thumb(kScrollX + 3, ThumbY());
 
-    // The right side, on the panel itself: the file and when it was saved (a preview later goes below).
-    const int ry = mode_ == SaveMode::Save ? kListY : kBoxY;
+    // The right side, on the panel itself: the file and when it was saved (its preview below: DrawPreview). Save's
+    // starts under the name box and takes less room (the box stays clear above it).
+    const bool save = mode_ == SaveMode::Save;
+    const int ry = save ? kListY - 6 : kBoxY;
     const sf::Entry *e = SelectedEntry();
     auto centred = [&](const std::string &s, int y, Font f, bool name) {
         const std::string fit = name ? Fit(p, s, kRightW - 16, f) : s;
@@ -540,7 +677,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     if (e) {
         centred(e->file, ry + 16, Font::Gold, true);
         if (timeText_) {
-            centred(Format(texts_.saved, timeText_(e->written)), ry + 40, Font::Normal, false);
+            centred(Format(texts_.saved, timeText_(e->written)), ry + (save ? 38 : 40), Font::Normal, false);
         }
         if (!e->openable) {
             centred(texts_.notOpenable, ry + 64, Font::Normal, false);
@@ -559,6 +696,75 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     button(Hit::Sort, kSortX, kSortW, order_ == sf::Order::Newest ? texts_.sortNewest : texts_.sortName, true);
     button(Hit::Action, kActionX, kButtonW, texts_.action[static_cast<int>(mode_)], ActionEnabled());
     button(Hit::Cancel, kCancelX, kButtonW, texts_.cancel, true);
+}
+
+SaveWindow::PreviewPlaces SaveWindow::Places() const
+{
+    PreviewPlaces pl;
+    pl.room = mode_ == SaveMode::Save ? kListY + kNameTimeSave : kBoxY + kNameTimeLoad;
+    pl.roomX = kRightX + (kRightW - kMapRoom) / 2;
+    pl.city = pl.room + kMapRoom + kRoomGap;
+    pl.table = pl.city + kCityLine + 2 * kLine + kTableGap;
+    return pl;
+}
+
+void SaveWindow::DrawPreview(Painter &p)
+{
+    const sf::Entry *e = SelectedEntry();
+    if (!e || !e->openable || preview_.state == SavePreview::State::None) {
+        return;
+    }
+    const PreviewPlaces pl = Places();
+    auto centred = [&](const std::string &s, int y, Font f) {
+        if (s.empty()) {
+            return;
+        }
+        const std::string fit = Fit(p, s, kRightW - 16, f);
+        p.Text(fit.c_str(), kRightX + (kRightW - p.TextWidth(fit.c_str(), f)) / 2, y, f);
+    };
+    if (preview_.state == SavePreview::State::Reading) {
+        centred(texts_.reading, pl.room, Font::Normal);
+        return;
+    }
+    if (preview_.state == SavePreview::State::NoPreview) {
+        centred(texts_.noPreview, pl.room, Font::Normal);
+        return;
+    }
+    const PixelsRef &m = preview_.map;
+    if (m.px && m.w > 0 && m.h > 0 && m.w <= kMapRoom && m.h <= kMapRoom) {
+        p.Pixels(pl.roomX + (kMapRoom - m.w) / 2, pl.room + (kMapRoom - m.h) / 2, m.w, m.h, m.px, m.w);
+    }
+    centred(preview_.city, pl.city, Font::Gold);
+    centred(preview_.level, pl.city + kCityLine, Font::Normal);
+    centred(preview_.date, pl.city + kCityLine + kLine, Font::Normal);
+
+    // The table: the icon, the label and the number, each column flush left, the whole centred.
+    struct Row {
+        const PixelsRef *icon;
+        const std::string *label, *value;
+    } rows[2] = {{&populationIcon_, &texts_.population, &preview_.population},
+                 {&fundsIcon_, &texts_.funds, &preview_.funds}};
+    int iconW = 0, labelW = 0, valueW = 0;
+    for (const Row &r : rows) {
+        iconW = std::max(iconW, r.icon->px ? r.icon->w : 0);
+        labelW = std::max(labelW, p.TextWidth(r.label->c_str(), Font::Normal));
+        valueW = std::max(valueW, p.TextWidth(r.value->c_str(), Font::Normal));
+    }
+    const int lead = iconW > 0 ? iconW + kIconGap : 0;
+    const int left = kRightX + (kRightW - (lead + labelW + kValueGap + valueW)) / 2;
+    int y = pl.table;
+    for (const Row &r : rows) {
+        if (r.value->empty()) {
+            continue;
+        }
+        if (r.icon->px) { // centred on the letters (about 12 high from the line's top)
+            p.Pixels(left + (iconW - r.icon->w) / 2, y + (12 - r.icon->h) / 2, r.icon->w, r.icon->h, r.icon->px,
+                     r.icon->w);
+        }
+        p.Text(r.label->c_str(), left + lead, y, Font::Normal);
+        p.Text(r.value->c_str(), left + lead + labelW + kValueGap, y, Font::Normal);
+        y += kLine;
+    }
 }
 
 } // namespace core::options

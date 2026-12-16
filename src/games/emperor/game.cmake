@@ -46,12 +46,23 @@ set(GAME_SOURCES
     src/games/emperor/keys.cpp
     src/games/emperor/game_menu.cpp
     src/games/emperor/save_window.cpp
+    src/games/emperor/save_preview.cpp
+    src/games/emperor/save_walk.cpp
+    src/games/emperor/save_preview_host.cpp
     src/games/emperor/smoke.cpp
 )
 
 # The offline tests of this game layer (run by src/games/emperor/tests.ps1 through proxy/ddraw/run_tests.ps1).
 # They are defined by game_add_tests() below, called from the root after the shared libraries exist.
 macro(game_add_tests)
+    # games/emperor/save_preview: a save's preview read from the file (a save made in the game's container; cut short,
+    # wrong headers, versions and sizes refused) (no game, no DLL). --dump writes real saves' previews as text.
+    add_executable(test_save_preview src/games/emperor/test_save_preview.cpp src/games/emperor/save_preview.cpp
+        src/games/emperor/save_walk.cpp src/core/options/save_minimap.cpp src/core/options/save_minimap_sg3.cpp
+        src/core/assets/sg3.cpp src/core/log.cpp)
+    target_include_directories(test_save_preview PRIVATE src)
+    target_link_libraries(test_save_preview PRIVATE zlib_inflate)
+    target_link_options(test_save_preview PRIVATE -static)
     # The failure fallbacks of scrolling, resolution and panel pause: the real detours of games/emperor on a copy of the game's address
     # range with fake game functions. The parts of the DLL they call that are not under test (output, panel,
     # virtual display) are stubbed in the test.
@@ -68,8 +79,9 @@ macro(game_add_tests)
         src/core/options/game_options.cpp src/core/options/display_dialog.cpp
         src/core/options/updates.cpp src/core/platform/shell_open.cpp
         src/core/options/setting_rows.cpp src/core/options/hotkeys_page.cpp src/core/options/options_host.cpp
-        src/core/options/save_host.cpp src/core/options/save_window.cpp src/core/options/save_files.cpp
-        src/games/emperor/game_menu.cpp src/games/emperor/save_window.cpp
+        ${SAVE_HOST_SOURCES}
+        src/games/emperor/game_menu.cpp src/games/emperor/save_window.cpp src/games/emperor/save_preview_host.cpp
+        src/games/emperor/save_preview.cpp src/games/emperor/save_walk.cpp
         src/core/display/common_sizes.cpp src/core/display/framing.cpp
         src/games/emperor/sound.cpp src/core/sound/sound.cpp src/core/sound/master_volume.cpp src/core/diag/background.cpp
         src/core/sound/ambient_rate.cpp src/core/sound/layer1.cpp
@@ -101,5 +113,5 @@ macro(game_add_tests)
     target_include_directories(test_restore PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_options(test_restore PRIVATE -fno-exceptions)
     target_link_options(test_restore PRIVATE -static)
-    target_link_libraries(test_restore PRIVATE minhook augustus_core imgui png_encode SDL3::SDL3-static winmm)
+    target_link_libraries(test_restore PRIVATE minhook augustus_core imgui png_encode zlib_inflate SDL3::SDL3-static winmm)
 endmacro()

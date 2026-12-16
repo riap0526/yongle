@@ -142,6 +142,38 @@ std::string Clean(const std::string &text, const ExtraLetters &extra, unsigned a
     return out;
 }
 
+std::wstring Widen(const std::string &text, unsigned acp)
+{
+    if (text.empty()) {
+        return std::wstring();
+    }
+    const int n = MultiByteToWideChar(acp, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring out(n > 0 ? static_cast<size_t>(n) : 0, L'\0');
+    if (n > 0) {
+        MultiByteToWideChar(acp, 0, text.data(), static_cast<int>(text.size()), out.data(), n);
+    }
+    return out;
+}
+
+std::string Narrow(const std::wstring &text, unsigned acp)
+{
+    std::string out;
+    for (const wchar_t w : text) {
+        if (w >= 0xd800 && w <= 0xdfff) {
+            continue; // half of a character outside the basic plane: never one byte
+        }
+        char b[8];
+        BOOL usedDefault = FALSE;
+        // UTF-8 takes no "used default" flag; a character of one byte there is ASCII.
+        const int n = WideCharToMultiByte(acp, acp == CP_UTF8 ? 0 : WC_NO_BEST_FIT_CHARS, &w, 1, b, sizeof b, nullptr,
+                                          acp == CP_UTF8 ? nullptr : &usedDefault);
+        if (n == 1 && !usedDefault) {
+            out += b[0];
+        }
+    }
+    return out;
+}
+
 bool Matches(const std::string &name, const std::string &filter)
 {
     if (filter.empty()) {
@@ -185,6 +217,7 @@ std::vector<Entry> List(const std::string &folder, const char *ext, int maxLengt
         e.file = file;
         e.name = file.substr(0, dot);
         e.written = (static_cast<uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        e.size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
         e.openable = Openable(e.name, maxLength);
         out.push_back(e);
     } while (FindNextFileA(h, &fd));

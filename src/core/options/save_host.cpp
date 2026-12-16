@@ -8,7 +8,12 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <cwchar>
+#include <memory>
+#include <utility>
 #include <vector>
 
 namespace core::options::save_host {
@@ -35,6 +40,19 @@ struct Pending {
     std::string name;
 };
 Pending g_pending;
+
+namespace pl = core::options::save_preview_loader;
+
+// The preview.
+std::unique_ptr<PreviewGame> g_preview;
+bool g_iconsTried = false;
+struct Icon {
+    std::vector<uint16_t> px;
+    int w = 0, h = 0;
+    PixelsRef Ref() const { return px.empty() ? PixelsRef{} : PixelsRef{px.data(), w, h}; }
+};
+Icon g_populationIcon, g_fundsIcon;
+std::shared_ptr<pl::Done> g_shown; // the preview drawn now (kept while the window draws it)
 
 const char *const kOrders[] = {"newest", "name"};
 const char *const kOrderLabels[] = {"newest (the newest first)", "name (by name)"};
@@ -170,6 +188,142 @@ std::string StartName(const char **source)
     return name;
 }
 
+// The clipboard's owner: the game's window (Windows wants a window to put text on the clipboard).
+HWND ClipboardOwner()
+{
+    HWND w = GetActiveWindow();
+    return w ? w : GetForegroundWindow();
+}
+
+std::wstring ClipboardGet()
+{
+    constexpr size_t kMost = 4096; // far more than a name; the rest is left out
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+        return std::wstring();
+    }
+    if (!OpenClipboard(ClipboardOwner())) {
+        core_log("save window: the clipboard could not be opened (error %lu)", GetLastError());
+        return std::wstring();
+    }
+    std::wstring text;
+    if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+        const size_t room = GlobalSize(h) / sizeof(wchar_t);
+        if (const auto *p = static_cast<const wchar_t *>(GlobalLock(h))) {
+            text.assign(p, wcsnlen(p, std::min(room, kMost)));
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return text;
+}
+
+void ClipboardSet(const std::wstring &text)
+{
+    if (!OpenClipboard(ClipboardOwner())) {
+        core_log("save window: the clipboard could not be opened (error %lu)", GetLastError());
+        return;
+    }
+    EmptyClipboard();
+    HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t));
+    bool ok = false;
+    if (g) {
+        if (auto *p = static_cast<wchar_t *>(GlobalLock(g))) {
+            std::memcpy(p, text.c_str(), (text.size() + 1) * sizeof(wchar_t));
+            GlobalUnlock(g);
+            ok = SetClipboardData(CF_UNICODETEXT, g) != nullptr;
+        }
+        if (!ok) {
+            GlobalFree(g);
+        }
+    }
+    CloseClipboard();
+    if (!ok) {
+        core_log("save window: the text could not be put on the clipboard (error %lu)", GetLastError());
+    }
+}
+
+// A number with its thousands separated (both games' own panels write them so).
+std::string Thousands(int v)
+{
+    const std::string digits = std::to_string(v < 0 ? -static_cast<long long>(v) : static_cast<long long>(v));
+    std::string out;
+    for (size_t i = 0; i < digits.size(); ++i) {
+        if (i > 0 && (digits.size() - i) % 3 == 0) {
+            out += mt::kThousands;
+        }
+        out += digits[i];
+    }
+    return v < 0 ? "-" + out : out;
+}
+
+// The selected file's preview for the window (under the preview's own guard: the game layer's words are the game's).
+void UpdatePreviewNow(void *)
+{
+    const unsigned now = GetTickCount();
+    const sf::Entry *e = g_window.SelectedEntry();
+    if (e && e->openable) {
+        pl::Want(Folder() + e->file, e->written, e->size, now);
+    }
+    else {
+        pl::Want(std::string(), 0, 0, now);
+    }
+    std::shared_ptr<pl::Done> d;
+    SavePreview v;
+    switch (pl::Get(now, &d)) {
+    case pl::State::Reading: v.state = SavePreview::State::Reading; break;
+    case pl::State::Ready:
+        if (!d->ok) {
+            v.state = SavePreview::State::NoPreview;
+            break;
+        }
+        if (!d->wordsMade) {
+            d->wordsMade = true;
+            const save_preview::Preview &p = d->preview;
+            std::string campaign = p.campaign;
+            g_preview->words(p, &d->city, &d->date, &campaign);
+            d->level = campaign;
+            if (p.mission > 0 && !campaign.empty()) {
+                char line[256];
+                std::snprintf(line, sizeof line, mt::kSaveMission, campaign.c_str(), p.mission);
+                d->level = line;
+            }
+            d->population = Thousands(p.population);
+            d->funds = Thousands(p.funds);
+        }
+        v.state = SavePreview::State::Ready;
+        v.city = d->city;
+        v.level = d->level;
+        v.date = d->date;
+        v.population = d->population;
+        v.funds = d->funds;
+        v.map = PixelsRef{d->map.empty() ? nullptr : d->map.data(), d->mapW, d->mapH};
+        break;
+    default: break;
+    }
+    g_shown = std::move(d);
+    g_window.SetPreview(std::move(v));
+}
+
+void DrawPreviewNow(void *)
+{
+    g_window.DrawPreview(g_game->pause.painter);
+}
+
+// Both under the preview's guard: a fault leaves the window without a preview, the window itself goes on.
+void Preview(bool draw)
+{
+    if (!g_preview || !pl::Available()) {
+        g_window.SetPreview(SavePreview{});
+        g_shown.reset();
+        return;
+    }
+    if (!core::diag::Guarded(pl::Feature(), draw ? &DrawPreviewNow : &UpdatePreviewNow, nullptr)) {
+        g_window.SetPreview(SavePreview{});
+        g_shown.reset();
+        core_log("save window: the preview is switched off after an error; the window goes on without it");
+    }
+}
+
 // Opened from the pause menu: Cancel, and a save done, show it again (the game stays paused); a load goes to the city.
 void BackToPause()
 {
@@ -199,8 +353,25 @@ void OpenNow(void *p)
     t.newFile = mt::kSaveNewFile;
     t.saved = mt::kSaved;
     t.notOpenable = mt::kSaveNotOpenable;
+    t.reading = mt::kSaveReading;
+    t.noPreview = mt::kSaveNoPreview;
+    t.population = mt::kSavePopulation;
+    t.funds = mt::kSaveFunds;
     g_game->texts(&t);
     g_window.SetTexts(t);
+    g_window.SetClipboard(Clipboard{&ClipboardGet, &ClipboardSet});
+    if (g_preview && !g_iconsTried) {
+        g_iconsTried = true;
+        const std::wstring pack = GameFolder() + g_preview->iconPack;
+        for (auto [icon, group] : {std::pair{&g_populationIcon, g_preview->populationIcon},
+                                   std::pair{&g_fundsIcon, g_preview->fundsIcon}}) {
+            if (!save_minimap::ReadGroupPicture(pack, group, &icon->px, &icon->w, &icon->h)) {
+                icon->px.clear();
+                core_log("save window: the preview's icon (group %d) could not be read; its number goes without", group);
+            }
+        }
+    }
+    g_window.SetIcons(g_populationIcon.Ref(), g_fundsIcon.Ref());
     g_window.SetTimeText(&sf::FormatFileTime);
     g_window.SetMessageFont(g_game->messageFont);
     const int max = MaxLength();
@@ -329,10 +500,13 @@ void HandleNow(void *p)
     case WM_LBUTTONUP: g_window.MouseUp(x, y); break;
     case WM_RBUTTONUP: g_window.RightClick(); break;
     case WM_MOUSEWHEEL: g_window.Wheel(GET_WHEEL_DELTA_WPARAM(msg.w) / WHEEL_DELTA); break;
-    case WM_KEYDOWN:
+    case WM_KEYDOWN: {
         g_lastVk = static_cast<unsigned>(msg.w);
-        g_window.Key(static_cast<int>(msg.w), (GetKeyState(VK_CONTROL) & 0x8000) != 0);
+        // Ctrl with Alt is AltGr on many keyboards (its letters are typed): not a shortcut.
+        const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0 && (GetKeyState(VK_MENU) & 0x8000) == 0;
+        g_window.Key(static_cast<int>(msg.w), ctrl, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
         break;
+    }
     case WM_CHAR: g_window.Char(static_cast<unsigned char>(msg.w)); break;
     default: break;
     }
@@ -344,8 +518,10 @@ void DrawNow(void *)
     if (g_takeUnder) {
         TakeUnder();
     }
+    Preview(false);
     g_game->pause.beginDraw();
     g_window.Draw(g_game->pause.painter, GetTickCount());
+    Preview(true);
     g_game->pause.redraw(); // the screen under the window is drawn again next frame
 }
 
@@ -359,11 +535,13 @@ void HandOverNow(void *p)
 {
     Handover &h = *static_cast<Handover *>(p);
     // A save: the window drawn into the game's picture first, so that the game's own "overwrite?" box (drawn over
-    // the picture as it is) shows over our window, as part of it. The game draws its screen again afterwards.
+    // the picture as it is) shows over our window, as part of it, the preview included. The game draws its screen
+    // again afterwards.
     options_host::GameFrame f;
     if (h.mode == SaveMode::Save && g_game->frame(&f) && Usable(f)) {
         g_game->pause.beginDraw();
         g_window.Draw(g_game->pause.painter, GetTickCount());
+        Preview(true);
     }
     h.done = g_game->confirm(h.mode, h.name.c_str());
 }
@@ -392,6 +570,38 @@ void Attach(const SaveGame &game)
 bool Available()
 {
     return g_attached && core::diag::Enabled(g_feature);
+}
+
+std::wstring GameFolder()
+{
+    wchar_t path[MAX_PATH];
+    DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        return std::wstring();
+    }
+    while (len > 0 && path[len - 1] != L'\\') {
+        --len;
+    }
+    return std::wstring(path, len);
+}
+
+std::string DateText(const std::string &month, int year, const std::string &before, const std::string &after)
+{
+    char line[256];
+    if (year < 0) {
+        std::snprintf(line, sizeof line, mt::kSaveDateBefore, month.c_str(), -year, before.c_str());
+    }
+    else {
+        std::snprintf(line, sizeof line, mt::kSaveDateAfter, month.c_str(), after.c_str(), year);
+    }
+    return line;
+}
+
+void AttachPreview(const PreviewGame &game)
+{
+    g_preview = std::make_unique<PreviewGame>(game);
+    pl::Attach(pl::Game(game.read, game.art));
+    core_log("save window: previews available (%ls)", game.art.pack.c_str());
 }
 
 bool Open(SaveMode mode)

@@ -108,7 +108,31 @@ bool CanDraw(unsigned long) { return true; }
 void Act(int) {}
 std::vector<co::Page> Pages() { return {}; }
 bool Reserved(unsigned, unsigned) { return false; }
-bool Frame(oh::GameFrame *) { return false; }
+// The game's picture: none, or (g_frameOn) a 16-bit one of our own.
+bool g_frameOn = false;
+std::vector<unsigned char> g_frame(800 * 600 * 2);
+bool Frame(oh::GameFrame *f)
+{
+    if (!g_frameOn) {
+        return false;
+    }
+    *f = oh::GameFrame{g_frame.data(), 800 * 2, 800, 600, 0};
+    return true;
+}
+
+// The preview: every file is a 2 x 2 map of a city of 1,234 people.
+bool PreviewRead(const unsigned char *, size_t, co::save_preview::Preview *out, std::string *)
+{
+    out->mapWidth = out->mapHeight = 2;
+    out->tiles.assign(4, co::save_preview::Tile{});
+    out->population = 1234;
+    return true;
+}
+void PreviewWords(const co::save_preview::Preview &, std::string *city, std::string *date, std::string *)
+{
+    *city = "Preview City";
+    *date = "Nov 584 BC";
+}
 
 const pm::PauseGame kPause("test", g_painter, co::MenuLook(), &Origin, &BeginDraw, &Redraw, &Click, &CanDraw, &Act,
                            &oh::PauseOptionsKey);
@@ -132,8 +156,10 @@ void Texts(co::SaveTexts *t)
     t->title[2] = "Delete a file";
     t->missing = "File does not exist";
 }
+bool g_previewAtConfirm = false; // the preview's words in the picture when the game's dialog code ran
 bool Confirm(co::SaveMode mode, const char *name)
 {
+    g_previewAtConfirm = g_painter.Has("Preview City") && g_painter.Has("Population:");
     ++g_confirms;
     g_confirmMode = mode;
     g_confirmName = name;
@@ -180,6 +206,11 @@ int main()
     sh::RegisterSettings();
     oh::Attach(kOptions);
     sh::Attach(kSave);
+
+    // The preview's date as the games' top panels write it.
+    Check(sh::DateText("Nov", -584, "BC", "AD") == "Nov 584 BC" && sh::DateText("Jan", 0, "BC", "AD") == "Jan AD 0" &&
+              sh::DateText("Mar", 12, "BCE", "CE") == "Mar CE 12",
+          "a date: the number and the word before the common era, the word and the number after");
 
     // Load: the newest file selected; Enter closes the window and hands it to the game at the next loop pass.
     Check(sh::Open(co::SaveMode::Load) && sh::IsOpen() && oh::IsOpen() && g_modal->active(),
@@ -280,6 +311,31 @@ int main()
     Check(g_requested == "name", "the sort button's order is remembered (the setting)");
     Draw();
     Check(g_painter.Has("Delete a file"), "delete: the game's title");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+
+    // The preview: drawn with the window, and also into the game's picture before a save goes to the game (its own
+    // "overwrite?" box shows over that picture).
+    co::save_preview_loader::SetSynchronousForTest(true);
+    sh::AttachPreview(sh::PreviewGame(&PreviewRead,
+                                      co::save_minimap::Sg3Setup(L"test_save_host_tmp\\none.sg3", 0, 0x3a, 1, {}, {}, {}),
+                                      &PreviewWords, L"test_save_host_tmp\\none.sg3", 1, 2));
+    g_frameOn = true;
+    g_city = "Athens"; // a file that is there: Save starts on it
+    Check(sh::Open(co::SaveMode::Save), "preview: the save window opens");
+    Draw();
+    Sleep(200); // the file is read 150 ms after it is selected
+    Draw();
+    Check(g_painter.Has("Preview City") && g_painter.Has("Population:") && g_painter.Has("1,234"),
+          "preview: the selected file's words with the window");
+    g_confirmDone = false;
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    Check(g_previewAtConfirm, "preview: also in the picture under the game's own \"overwrite?\" box");
+    g_confirmDone = true;
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    g_frameOn = false;
+    g_city = "New Atlantis.";
+    sh::Open(co::SaveMode::Delete); // open again for the error below
 
     // An error while drawing: closed, and the game's own dialog from then on.
     g_fault = true;

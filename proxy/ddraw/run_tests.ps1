@@ -24,6 +24,10 @@
 #   test_save_host core/options/save_host: the save window in a game on a fake game layer, through the options
 #               window's input slot (the hand-over to the game, a declined save, a file gone, Cancel, the sort setting,
 #               an error) (no DLL; makes and removes test_save_host_tmp\; the Recycle Bin is not used)
+#   test_save_minimap core/options/save_minimap and save_preview_loader: the save preview's minimap with fake
+#               pictures, the painters' blit, and the previews read with a fake reader (the wait, the cache, a file
+#               changed or held open, the reading thread, a fault on it switching the preview off) (no DLL; makes and
+#               removes test_save_minimap_tmp\)
 #   test_display_dialog core/options/display_dialog: the Display options dialog on a fake game layer (scale steps,
 #               what it draws, its buttons, Cancel / OK / closed without OK) (no DLL; writes and removes engine.ini)
 #   test_ini   core/settings/ini_text: changing values in the ini, keeping everything else (no DLL)
@@ -163,6 +167,7 @@ Run 'test_latest_page' 'emulated' @()
 Run 'test_save_files' 'emulated' @()
 Run 'test_save_window' 'emulated' @()
 Run 'test_save_host' 'emulated' @()
+Run 'test_save_minimap' 'emulated' @()
 Run 'test_display_dialog' 'emulated' @()
 Run 'test_ini' 'emulated' @()
 Run 'test_settings' 'emulated' @()

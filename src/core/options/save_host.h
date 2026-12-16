@@ -17,7 +17,11 @@
 //
 // Failure: opening, input, drawing and the hand-over run under the guard "save window (core/options/save_host)";
 // when it trips the window closes, the screen is drawn again and Open returns false from then on (the game layer then
-// calls the game's own dialog).
+// calls the game's own dialog). The preview has a guard of its own (core/options/save_preview_loader): when it trips,
+// only the preview is gone.
+//
+// The clipboard (the name and filter boxes' Ctrl+C, X, V): Windows' own, as Unicode text; a clipboard that cannot be
+// opened (another program holds it) or holds no text is as an empty one (logged).
 //
 // Threads: the game thread only.
 #pragma once
@@ -27,6 +31,8 @@
 #include "core/options/options_host.h"
 #include "core/options/pause_menu.h"
 #include "core/options/save_files.h"
+#include "core/options/save_minimap_sg3.h"
+#include "core/options/save_preview_loader.h"
 #include "core/options/save_window.h"
 
 namespace core::options::save_host {
@@ -55,12 +61,43 @@ struct SaveGame {
     options_host::OptionsGame::Frame_fn frame; // the game's picture (the one under the window is put back)
 };
 
+// The selected save's preview (core/options/save_preview_loader): the game layer's reader and minimap pictures; on
+// the game thread, the city's name and the date in the game's own words and the campaign's name as the game shows it
+// (it starts as stored); and the icons of the population and the funds, a header group's first picture of a pack in
+// the game's folder (read once when the window first opens, kept for the run; one not read: the numbers go without).
+struct PreviewGame {
+    using Words_fn = void (*)(const save_preview::Preview &p, std::string *city, std::string *date,
+                              std::string *campaign);
+
+    PreviewGame(save_preview_loader::Read_fn read, save_minimap::Sg3Setup art, Words_fn words, std::wstring iconPack,
+                int populationIcon, int fundsIcon)
+        : read(read), art(std::move(art)), words(words), iconPack(std::move(iconPack)), populationIcon(populationIcon),
+          fundsIcon(fundsIcon)
+    {
+    }
+
+    save_preview_loader::Read_fn read;
+    save_minimap::Sg3Setup art;
+    Words_fn words;
+    std::wstring iconPack; // the .sg3's path in the game's folder (e.g. DATA\x.sg3)
+    int populationIcon, fundsIcon; // header groups
+};
+
+// The game's folder (the exe's, ending in '\'; empty when it cannot be found): for the game layer's MinimapSetup.
+std::wstring GameFolder();
+
 // Start-up, before the settings are loaded: [ui] save_window_sort (the order the window starts in).
 void RegisterSettings();
 
 // Game layer, once, after its Painter's art is checked.
 void Attach(const SaveGame &game);
 bool Available(); // attached and not switched off after an error
+// Game layer, once after Attach (game thread): previews from then on. Without it the right side shows the file's name
+// and time only.
+void AttachPreview(const PreviewGame &game);
+// For PreviewGame::Words: a date as both games' top panels write it, from the game's words: before the common era (year
+// below 0) the month, the year's number and `before`; else the month, `after` and the year.
+std::string DateText(const std::string &month, int year, const std::string &before, const std::string &after);
 
 // Game thread (the game's File menu function): opens the window. false: not available (call the game's dialog).
 bool Open(SaveMode mode);

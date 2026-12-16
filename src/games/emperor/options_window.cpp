@@ -4,6 +4,7 @@
 #include "core/display/tile_layout.h"
 #include "core/log.h"
 #include "core/options/game_options.h"
+#include "core/options/save_minimap.h"
 #include "core/options/hotkeys_page.h"
 #include "core/options/menu.h"
 #include "core/options/options_host.h"
@@ -185,6 +186,23 @@ public:
     void Caret(int x, int y, co::Font) override
     {
         Function<Rect_fn>(kFillRect)(ox + x, oy + y + 11, 6, 2, *kColourMode == 2 ? 0xffff : 0x7fff);
+    }
+    // The save window's minimap and icons, and the highlight of selected text: straight into the game's picture.
+    void Pixels(int x, int y, int w, int h, const uint16_t *px, int stride) override
+    {
+        oh::GameFrame f;
+        if (GameFrame(&f)) {
+            core::options::save_minimap::Blit(f.pixels, f.pitch, f.width, f.height, *kColourMode == 2, ox + x, oy + y,
+                                              px, w, h, stride);
+        }
+    }
+    void Selection(int x, int y, int w, int h) override
+    {
+        oh::GameFrame f;
+        if (GameFrame(&f)) {
+            core::options::save_minimap::Fill(f.pixels, f.pitch, f.width, f.height, *kColourMode == 2, ox + x, oy + y,
+                                              w, h, core::options::save_minimap::kSelectionColour);
+        }
     }
 };
 

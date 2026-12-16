@@ -149,6 +149,9 @@ set(CORE_SOURCES
     src/core/options/save_files.cpp
     src/core/options/save_window.cpp
     src/core/options/save_host.cpp
+    src/core/options/save_minimap.cpp
+    src/core/options/save_minimap_sg3.cpp
+    src/core/options/save_preview_loader.cpp
     src/core/ui/scroll_repeat.cpp
     src/core/ui/dropdown_hit.cpp
     src/core/ui/message_rows.cpp
@@ -160,10 +163,22 @@ set(CORE_SOURCES
     src/core/settings/ini_text.cpp
     src/core/settings/intro_movie.cpp
 )
+# core/options/save_host and what it needs, for the offline tests that build it (with a game layer or a fake one).
+set(SAVE_HOST_SOURCES src/core/options/save_host.cpp src/core/options/save_window.cpp src/core/options/save_files.cpp
+    src/core/options/save_preview_loader.cpp src/core/options/save_minimap.cpp src/core/options/save_minimap_sg3.cpp
+    src/core/assets/sg3.cpp src/core/platform/affinity.cpp)
 add_library(ddraw SHARED proxy/ddraw/ddraw.c proxy/ddraw/ddraw.def ${CORE_SOURCES} ${GAME_SOURCES})
 # Augustus code (AGPL-3.0): third_party/augustus/README.md. Compiled as part of the DLL.
 add_library(augustus_core STATIC third_party/augustus/src/core/speed.c)
 target_include_directories(augustus_core PUBLIC third_party/augustus/src)
+# Julius code (AGPL-3.0): third_party/julius/README.md. PKWARE DCL decompression (Zeus's saves, the save preview).
+add_library(julius_zip STATIC third_party/julius/src/core/zip.c)
+target_include_directories(julius_zip PRIVATE third_party/julius/shim PUBLIC third_party/julius/src)
+# zlib decompression: stb_image's decoder from SDL 3.4.18's source (third_party/stb, public domain / MIT; Emperor's
+# saves, the save preview). Only SDL's headers are used (its integer types).
+add_library(zlib_inflate STATIC src/core/options/zlib_inflate.c)
+target_include_directories(zlib_inflate PRIVATE src third_party/stb)
+target_link_libraries(zlib_inflate PRIVATE SDL3::SDL3-static)
 # PNG encoding with a chosen level: miniz from SDL 3.4.18 (third_party/miniz, public domain).
 add_library(png_encode STATIC src/core/capture/png_encode.c)
 target_include_directories(png_encode PRIVATE src third_party/miniz)
@@ -180,7 +195,8 @@ target_compile_options(ddraw PRIVATE
 )
 # Static C++ runtime: the DLL depends only on system DLLs (and the UCRT API set).
 target_link_options(ddraw PRIVATE -static -Wl,--subsystem,windows)
-target_link_libraries(ddraw PRIVATE minhook augustus_core png_encode imgui SDL3::SDL3-static dxguid user32 gdi32 winmm)
+target_link_libraries(ddraw PRIVATE minhook augustus_core julius_zip zlib_inflate png_encode imgui SDL3::SDL3-static
+                      dxguid user32 gdi32 winmm)
 # Debug information: ddraw.dbg.dll keeps the DWARF (for llvm-symbolizer), ddraw.syms is the table the
 # exception log reads (function and source line for addresses in our DLL; tools/build/make_syms.py), and ddraw.dll
 # itself is stripped of the debug sections (the code is the same).
@@ -487,7 +503,7 @@ target_link_options(test_pause_menu PRIVATE -static)
 # an error while drawing).
 add_executable(test_options_host proxy/ddraw/test_options_host.cpp src/core/options/options_host.cpp
     src/core/options/window.cpp src/core/options/menu.cpp src/core/options/pause_menu.cpp src/core/options/menu_text.cpp
-    src/core/options/save_host.cpp src/core/options/save_window.cpp src/core/options/save_files.cpp
+    ${SAVE_HOST_SOURCES}
     src/core/ui/hotkey.cpp src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(test_options_host PRIVATE src)
 target_link_options(test_options_host PRIVATE -static)
@@ -496,7 +512,7 @@ target_link_options(test_options_host PRIVATE -static)
 # input slot (opening, the hand-over to the game, a declined save, a file gone, Cancel, the sort setting, an error).
 add_executable(test_save_host proxy/ddraw/test_save_host.cpp src/core/options/options_host.cpp
     src/core/options/window.cpp src/core/options/menu.cpp src/core/options/pause_menu.cpp src/core/options/menu_text.cpp
-    src/core/options/save_host.cpp src/core/options/save_window.cpp src/core/options/save_files.cpp
+    ${SAVE_HOST_SOURCES}
     src/core/ui/hotkey.cpp src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(test_save_host PRIVATE src)
 target_link_options(test_save_host PRIVATE -static)
@@ -623,6 +639,14 @@ add_executable(test_save_window proxy/ddraw/test_save_window.cpp src/core/option
     src/core/options/save_files.cpp)
 target_include_directories(test_save_window PRIVATE src)
 target_link_options(test_save_window PRIVATE -static)
+
+# Offline test of core/options/save_minimap and save_preview_loader: the minimap with fake pictures, the painters'
+# blit, and the previews read with a fake reader (the wait, the cache, the reading thread, a fault on it).
+add_executable(test_save_minimap proxy/ddraw/test_save_minimap.cpp src/core/options/save_minimap.cpp
+    src/core/options/save_minimap_sg3.cpp src/core/options/save_preview_loader.cpp src/core/assets/sg3.cpp
+    src/core/platform/affinity.cpp src/core/diag/guard.cpp src/core/log.cpp)
+target_include_directories(test_save_minimap PRIVATE src)
+target_link_options(test_save_minimap PRIVATE -static)
 
 # Offline test of core/options/display_dialog: the Display options dialog's scale steps and status lines, and on
 # a fake game layer what it draws, what its buttons set and what Cancel or closing it puts back.

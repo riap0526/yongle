@@ -262,6 +262,153 @@ void Drawing()
     Check(n.Find("Loading") != nullptr, "draw: the title again after the next key");
 }
 
+// The clipboard: a fake holding UTF-16 text.
+std::wstring g_clip;
+std::wstring ClipGet() { return g_clip; }
+void ClipSet(const std::wstring &t) { g_clip = t; }
+
+class SelectionPainter : public FakePainter {
+public:
+    int selections = 0, selX = 0, selW = 0;
+    struct Px {
+        int x, y, w, h;
+    };
+    std::vector<Px> pixels;
+    void Selection(int x, int, int w, int) override
+    {
+        ++selections;
+        selX = x;
+        selW = w;
+    }
+    void Pixels(int x, int y, int w, int h, const uint16_t *, int) override { pixels.push_back({x, y, w, h}); }
+};
+
+void Clipboard()
+{
+    constexpr int kCtrlA = 'A', kCtrlC = 'C', kCtrlV = 'V', kCtrlX = 'X', kInsert = 0x2d, kDel = 0x2e, kLeft = 0x25,
+                  kRight = 0x27, kBack = 0x08;
+    co::SaveWindow w = Make(co::SaveMode::Save, "Athens");
+    static const unsigned char kLetters[] = {0xe9, 0}; // the western code page's e acute: typable
+    w.SetNameRules(sf::ExtraLetters{kLetters, 1252}, 1252, 20);
+    w.SetClipboard(co::Clipboard{&ClipGet, &ClipSet});
+    g_clip.clear();
+    w.Key(kCtrlC, true);
+    Check(g_clip.empty(), "clipboard: Ctrl+C without a selection copies nothing");
+    w.Key(kCtrlA, true);
+    Check(w.HasSelection() && w.Caret() == 6, "clipboard: Ctrl+A selects the whole name");
+    w.Char(0x01);
+    w.Char(0x03);
+    w.Char(0x16);
+    w.Char(0x18);
+    Check(w.BoxText() == "Athens" && w.HasSelection(), "clipboard: the control characters of Ctrl+A/C/V/X type nothing");
+    SelectionPainter p;
+    w.Draw(p);
+    Check(p.selections == 1 && p.selW == 7 * 6 + 2, "clipboard: the selection highlighted under the name");
+    w.Key(kCtrlC, true);
+    Check(g_clip == L"Athens", "clipboard: Ctrl+C copies the selection");
+    w.Char('Z');
+    Check(w.BoxText() == "Z" && !w.HasSelection(), "clipboard: a letter typed replaces the selection");
+    w.Key(kCtrlV, true);
+    Check(w.BoxText() == "ZAthens" && w.Caret() == 7, "clipboard: Ctrl+V pastes at the caret");
+    w.Key(kCtrlA, true);
+    w.Key(kCtrlX, true);
+    Check(w.BoxText().empty() && g_clip == L"ZAthens", "clipboard: Ctrl+X cuts");
+    g_clip = L" a\tb\nc \x4e2d\x00e9!?d";
+    w.Key(kInsert, false, true);
+    Check(w.BoxText() == "abc \xe9!d", "clipboard: Shift+Insert pastes as typed: no leading space, tab, new line, "
+                                        "letter the code page lacks or untypable '?'");
+    w.Key(kCtrlA, true);
+    w.Key(kInsert, true);
+    Check(g_clip == L"abc \x00e9!d", "clipboard: Ctrl+Insert copies (the code page's letter back as it was)");
+    w.Key(kDel, false, true);
+    Check(w.BoxText().empty() && g_clip == L"abc \x00e9!d", "clipboard: Shift+Delete cuts");
+    g_clip = std::wstring(40, L'x');
+    w.Key(kCtrlV, true);
+    Check(w.BoxText().size() == 20, "clipboard: a paste stops at the longest name");
+    w.Key(kCtrlA, true);
+    w.Key(kLeft, false);
+    Check(!w.HasSelection() && w.Caret() == 0, "clipboard: Left leaves the selection at its start");
+    w.Key(kCtrlA, true);
+    w.Key(kRight, false);
+    Check(!w.HasSelection() && w.Caret() == 20, "clipboard: Right at its end");
+    w.Key(kCtrlA, true);
+    w.Key(kBack, false);
+    Check(w.BoxText().empty(), "clipboard: Backspace deletes the selection");
+    g_clip.clear();
+    w.Key(kCtrlV, true);
+    Check(w.BoxText().empty(), "clipboard: an empty clipboard pastes nothing");
+    Check(sf::Narrow(L"a\x4e2d" L"b", 950) == "ab" && sf::Narrow(L"\x00e9", 1252) == "\xe9",
+          "clipboard: a double-byte letter of code page 950 is left out whole, not split in two bytes");
+    co::SaveWindow filter = Make(co::SaveMode::Load);
+    filter.SetClipboard(co::Clipboard{&ClipGet, &ClipSet});
+    g_clip = L"spar";
+    filter.Key(kCtrlV, true);
+    Check(filter.BoxText() == "spar" && filter.RowCount() == 1, "clipboard: a paste into the filter filters");
+    filter.Key(kCtrlA, true);
+    filter.Key(kCtrlX, true);
+    Check(filter.RowCount() == 35, "clipboard: a cut from the filter filters again");
+}
+
+void Preview()
+{
+    co::SaveWindow w = Make(co::SaveMode::Load);
+    co::SaveTexts t;
+    t.saved = "Saved %s";
+    t.reading = "Reading...";
+    t.noPreview = "No preview for this file.";
+    t.population = "Population:";
+    t.funds = "Funds:";
+    w.SetTexts(t);
+    const uint16_t icon[4] = {1, 2, 3, 4}, map[12] = {};
+    w.SetIcons(co::PixelsRef{icon, 2, 2}, co::PixelsRef{icon, 2, 1});
+    SelectionPainter none;
+    w.DrawPreview(none);
+    Check(none.texts.empty() && none.pixels.empty(), "preview: nothing before it is asked for");
+    co::SavePreview v;
+    v.state = co::SavePreview::State::Reading;
+    w.SetPreview(v);
+    SelectionPainter reading;
+    w.DrawPreview(reading);
+    const co::SaveWindow::PreviewPlaces pl = w.Places();
+    Check(reading.Find("Reading...") && reading.Find("Reading...")->y == pl.room, "preview: Reading... at the map's place");
+    v.state = co::SavePreview::State::NoPreview;
+    w.SetPreview(v);
+    SelectionPainter no;
+    w.DrawPreview(no);
+    Check(no.Find("No preview for this file.") != nullptr, "preview: a file without one says so");
+    v.state = co::SavePreview::State::Ready;
+    v.city = "Thebes";
+    v.level = "Zeus and Europa, mission 7";
+    v.date = "Jan 1250 BC";
+    v.population = "7,339";
+    v.funds = "-25";
+    v.map = co::PixelsRef{map, 4, 3};
+    w.SetPreview(v);
+    SelectionPainter ready;
+    w.DrawPreview(ready);
+    const Drawn *city = ready.Find("Thebes"), *level = ready.Find("Zeus and Europa, mission 7"),
+                *date = ready.Find("Jan 1250 BC"), *pop = ready.Find("Population:"), *funds = ready.Find("Funds:"),
+                *pv = ready.Find("7,339"), *fv = ready.Find("-25");
+    Check(city && level && date && city->y == pl.city && level->y == pl.city + 28 && date->y == pl.city + 52 &&
+              city->font == co::Font::Gold,
+          "preview: the city (gold), the level and the date, in that order");
+    Check(pop && funds && pv && fv && pop->y == pl.table && funds->y == pl.table + 24 && pop->x == funds->x &&
+              pv->x == fv->x && pv->x > pop->x,
+          "preview: population and funds: labels flush left, numbers flush left after them");
+    Check(ready.pixels.size() == 3 && ready.pixels[0].x == pl.roomX + 113 && ready.pixels[0].y == pl.room + 113 &&
+              ready.pixels[1].x == ready.pixels[2].x && pop->x == ready.pixels[1].x + 2 + 6,
+          "preview: the map centred in its room, the icons before the labels");
+    const int bottom = co::SaveWindow::kY + co::SaveWindow::kH - 41;
+    co::SaveWindow s = Make(co::SaveMode::Save, "Athens");
+    s.SetTexts(t);
+    Check(s.Places().table + 2 * 24 <= bottom - 8 && w.Places().table + 2 * 24 <= bottom - 8,
+          "preview: the funds' line clear of the buttons in both layouts");
+    w.MouseDown(RowX(), RowY(0), 1000); // a file the game cannot open: no preview
+    SelectionPainter bad;
+    w.DrawPreview(bad);
+    Check(bad.texts.empty() && bad.pixels.empty(), "preview: none for a file the game cannot open");
+}
+
 } // namespace
 
 int main()
@@ -270,6 +417,8 @@ int main()
     Save();
     Delete();
     Drawing();
+    Clipboard();
+    Preview();
     std::printf("%s (%d failure(s))\n", g_failures ? "FAILED" : "PASSED", g_failures);
     return g_failures ? 1 : 0;
 }
