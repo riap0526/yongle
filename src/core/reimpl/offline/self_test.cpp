@@ -1678,9 +1678,36 @@ int SelfTest()
                       0xffffffffu, 2),
                   GenFrom1}},
                 &t, o);
-        Row("an end value on which both sides fault: INCOMPLETE, the combination named",
-            v.kind == Verdict::kIncomplete && Has(v.line, "ends_fault end values") &&
-                Has(t, "ends_fault: END VALUES NOT COMPARED: 1 of 6, e.g. (0)") && !Has(v.line, "argument buckets"),
+        Row("an end value one below the game's range on which both sides fault at the same place: counted apart and "
+            "named, SAME",
+            v.kind == Verdict::kSame &&
+                Has(t, "ends_fault: the game's end values: 6 combination(s) from 1 report(s), 5 compared") &&
+                Has(t, "ends_fault: the game's end values outside its range on which both sides fault at the same "
+                       "place (the original cannot run them; not compared, counted apart): 1, e.g. (0)") &&
+                !Has(t, "ends_fault: END VALUES NOT COMPARED"),
+            t);
+        // The same value inside the game's range (0 .. 50): it must be compared, faulting is not enough.
+        g_count = 2000;
+        o.gameRanges = report("ends_fault_inside", "0", "50");
+        v = Run({{Reg("ends_fault_inside", &FOrig, reinterpret_cast<const void *>(&FOursSame), Cdecl(1), Kind::kPure,
+                      {}, 0xffffffffu, 2),
+                  GenFrom1}},
+                &t, o);
+        Row("an end value inside the game's range on which both sides fault: INCOMPLETE, the combination named",
+            v.kind == Verdict::kIncomplete && Has(v.line, "ends_fault_inside end values") &&
+                Has(t, "ends_fault_inside: END VALUES NOT COMPARED: 1 of 6, e.g. (0)") &&
+                !Has(t, "ends_fault_inside: the game's end values outside its range"),
+            t);
+        // Outside the range, but the two fault at different places: DIFFERENT, not counted apart.
+        g_count = 2000;
+        o.gameRanges = report("ends_fault_elsewhere", "1", "50");
+        v = Run({{Reg("ends_fault_elsewhere", &FOrig, reinterpret_cast<const void *>(&FOursElsewhere), Cdecl(1),
+                      Kind::kPure, {}, 0xffffffffu, 2),
+                  GenFrom1}},
+                &t, o);
+        Row("an end value outside the game's range on which the two fault at different places: DIFFERENT",
+            v.kind == Verdict::kDifferent && Has(t, "both fault, at different places") &&
+                !Has(t, "ends_fault_elsewhere: the game's end values outside its range"),
             t);
         g_count = 2000;
         // Every combination of nine arguments' six values is 6^9 = 10,077,696, past the 2,097,152 fed: the pairwise
@@ -1705,9 +1732,9 @@ int SelfTest()
                     rows.size() > 36 && rows.size() < 200,
                 t);
         }
-        // The same with one argument's end values faulting in both sides (the first argument 0): the pairwise ones
-        // with it are not compared, and that is not passed over.
-        o.gameRanges = report("ends_pairwise_fault", "1,0,0,0,0,0,0,0,0", "50,10,10,10,10,10,10,10,10");
+        // The same with one argument's end values faulting in both sides (the first argument 0, inside the game's
+        // range 0 .. 50): the pairwise ones with it are not compared, and that is not passed over.
+        o.gameRanges = report("ends_pairwise_fault", "0,0,0,0,0,0,0,0,0", "50,10,10,10,10,10,10,10,10");
         g_count = 200;
         v = Run({{Reg("ends_pairwise_fault", &FOrig, reinterpret_cast<const void *>(&FOursSame), Cdecl(9),
                       Kind::kPure, {}, 0xffffffffu, 2),
@@ -2776,10 +2803,13 @@ int SelfTest()
                       {}, 0xffffffffu, 0),
                   nullptr}},
                 &t, o);
-        Row("no objects: this faults when read 4 MB past it (both sides fault on the even arguments, end values too)",
+        Row("no objects: this faults when read 4 MB past it (both sides fault on the even arguments, end values too: "
+            "the two outside the game's range counted apart, the two inside it not compared)",
             Column(t, "this_none", 7) > 0 && Column(t, "this_none", 3) > 0 &&
                 Has(t, "this_none: the game's end values: 6 combination(s) from 1 report(s), 2 compared") &&
-                Has(t, "this_none: END VALUES NOT COMPARED: 4 of 6"),
+                Has(t, "this_none: the game's end values outside its range on which both sides fault at the same "
+                       "place (the original cannot run them; not compared, counted apart): 2, e.g. (-6), (6)") &&
+                Has(t, "this_none: END VALUES NOT COMPARED: 2 of 6, e.g. (-4), (4)"),
             t);
         TestOptions mapped;
         mapped.commitInNoThis = kNoThis + 0x01000000;

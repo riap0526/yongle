@@ -32,7 +32,10 @@
 // kBucketCalls x the scale compared calls from the function's own inputs. By end values: each report's smallest and
 // largest value of each argument, and each of them plus and minus one, every combination over the arguments, are fed
 // as inputs after the function's own (in every phase), and each combination must have been compared at least once.
-// They are counted apart from the function's own inputs: they cannot stand in for a mark, a call in the domain or a
+// The one exception: a combination with an argument outside the game's range (one of the values plus or minus one) on
+// which both sides fault at the same place, the memory the same, and which is never compared: the original itself
+// cannot run that value, so it cannot be compared. It is counted apart and named, not taken as not compared. A
+// combination inside the game's range must be compared, however it faults. They are counted apart from the function's own inputs: they cannot stand in for a mark, a call in the domain or a
 // bucket. An end value inside the game's range is in the domain; one outside it is not. They run on the memory the
 // function's own inputs left (or a snapshot), which need not be a state the game calls the function in: a function
 // whose writes go where numbers held in memory say may then write outside its declared memory on arguments the game

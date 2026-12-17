@@ -720,6 +720,120 @@ void PaddedEnvTests()
     }
 }
 
+// --- a copy hashed in place of the memory (View): a game that runs on changed memory and gives the trace the change
+// undone writes the same block and page hashes and pages as the game on the memory unchanged.
+
+std::vector<unsigned char> g_viewCopy;
+int g_viewPrepared = 0;
+bool g_viewFails = false;
+
+// The change: records 1 and 2 of block 0 swapped, and two bytes of page 3 (in no block) swapped. Doing it twice undoes
+// it.
+void Swap(unsigned char *d)
+{
+    for (int i = 0; i < 4; ++i) {
+        std::swap(d[16 + 4 + i], d[16 + 8 + i]);
+    }
+    std::swap(d[3 * 4096 + 50], d[3 * 4096 + 60]);
+}
+
+bool ViewPrepare()
+{
+    ++g_viewPrepared;
+    if (g_viewFails) {
+        return false;
+    }
+    g_viewCopy.assign(g_data, g_data + kDataSize);
+    Swap(g_viewCopy.data());
+    return true;
+}
+
+const void *ViewLocate(unsigned long address, unsigned long size)
+{
+    const unsigned long base = reinterpret_cast<unsigned long>(g_data);
+    if (address >= base && address + size <= base + kDataSize) {
+        return g_viewCopy.data() + (address - base);
+    }
+    return nullptr;
+}
+
+void ViewCopyData(unsigned char *out)
+{
+    std::memcpy(out, g_viewCopy.data(), kDataSize);
+}
+
+const tr::View kView{"test: two records swapped", &ViewPrepare, &ViewLocate, &ViewCopyData};
+
+// One run of 6 ticks, pages every 2, on the memory as it is now (with the view or without); the file parsed.
+Parsed ViewRun(const wchar_t *path, bool view)
+{
+    tr::ResetForTest();
+    g_masks.clear();
+    tr::Config c;
+    c.on = true;
+    c.ticks = 6;
+    c.pagesEvery = 2;
+    tr::Game g = FakeGame();
+    if (view) {
+        g.view = &kView;
+    }
+    tr::AttachForTest(c, g, path);
+    g_gameTicks = 0;
+    g_frame = 0;
+    for (int i = 0; i < 6; ++i) {
+        Tick();
+    }
+    return Parse(ReadAll(path), kPages);
+}
+
+void ViewTests()
+{
+    const wchar_t *path = L"test_trace_view.trace";
+    const std::vector<unsigned char> start(g_data, g_data + kDataSize);
+    // The two records differ, so a swap that is not undone shows.
+    for (int i = 0; i < 4; ++i) {
+        g_data[16 + 4 + i] = static_cast<unsigned char>(0x10 + i);
+        g_data[16 + 8 + i] = static_cast<unsigned char>(0x80 + i);
+    }
+    g_data[3 * 4096 + 50] = 1;
+    g_data[3 * 4096 + 60] = 2;
+    const std::vector<unsigned char> plain(g_data, g_data + kDataSize);
+
+    const Parsed a = ViewRun(path, false);
+    std::memcpy(g_data, plain.data(), kDataSize);
+    Swap(g_data); // the game runs on the changed memory
+    g_viewPrepared = 0;
+    const Parsed b = ViewRun(path, true);
+    Check(g_viewPrepared == 12, "the copy is made at every tick's start and end (12 for 6 ticks)");
+    bool same = a.end && b.end && a.recs.size() == b.recs.size() && !a.recs.empty();
+    for (std::size_t i = 0; same && i < a.recs.size(); ++i) {
+        same = a.recs[i].hashes == b.recs[i].hashes && a.recs[i].pageHashes == b.recs[i].pageHashes &&
+               a.recs[i].kept == b.recs[i].kept;
+    }
+    Check(same, "changed memory, the change undone in the copy: the same block and page hashes and pages kept");
+    Check(b.header.find("\"view\":\"test: two records swapped\"") != std::string::npos &&
+              a.header.find("\"view\"") == std::string::npos,
+          "  the header names the copy, and a run without one has no such field");
+
+    std::memcpy(g_data, plain.data(), kDataSize);
+    Swap(g_data);
+    const Parsed c = ViewRun(path, false);
+    bool differs = c.end && c.recs.size() == a.recs.size() && c.recs[0].hashes[0] != a.recs[0].hashes[0] &&
+                   c.recs[0].pageHashes != a.recs[0].pageHashes;
+    Check(differs, "the changed memory hashed itself (no copy): another block hash and other page hashes");
+
+    std::memcpy(g_data, plain.data(), kDataSize);
+    g_viewFails = true;
+    const Parsed d = ViewRun(path, true);
+    g_viewFails = false;
+    Check(!d.end && !tr::Active() && std::string(tr::State()) == "failed",
+          "a copy that cannot be made: trace mode off, the file without an end record");
+
+    DeleteFileW(path);
+    tr::ResetForTest();
+    std::memcpy(g_data, start.data(), kDataSize);
+}
+
 } // namespace
 
 int main()
@@ -732,6 +846,7 @@ int main()
     SetUpData();
     RunTests();
     PageTests();
+    ViewTests();
     std::printf("  RESULT: %s (%d failure(s))\n", g_failures ? "FAIL" : "PASS", g_failures);
     return g_failures ? 1 : 0;
 }

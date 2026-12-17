@@ -418,6 +418,9 @@ void WriteHeader()
         }
         h += "]";
     }
+    if (g_game->view) { // only with a copy hashed in place of the memory: other runs' headers are as before
+        h += ",\"view\":" + Json(g_game->view->name);
+    }
     h += ",\"blocks\":[";
     for (int i = 0; i < g_blockCount; ++i) {
         h += (i ? ",[" : "[") + std::to_string(core::site::UnmapPointer(g_blocks[i].address)) + "," +
@@ -484,11 +487,16 @@ std::uint64_t BlockHash(int i)
     for (const Mask &m : g_game->masks) {
         masked = masked || m.block == i;
     }
+    const void *from = reinterpret_cast<const void *>(b.address);
+    if (g_game->view) {
+        const void *copy = g_game->view->locate(b.address, static_cast<unsigned long>(bytes));
+        from = copy ? copy : from;
+    }
     if (!masked) {
-        return Hash(reinterpret_cast<const void *>(b.address), static_cast<std::size_t>(bytes));
+        return Hash(from, static_cast<std::size_t>(bytes));
     }
     g_masked.resize(static_cast<std::size_t>(bytes));
-    std::memcpy(g_masked.data(), reinterpret_cast<const void *>(b.address), g_masked.size());
+    std::memcpy(g_masked.data(), from, g_masked.size());
     for (const Mask &m : g_game->masks) {
         if (m.block == i) {
             for (unsigned long r = 0; r < b.count; ++r) {
@@ -626,6 +634,15 @@ struct Sample {
     std::uint32_t random, other;
 };
 
+// The game layer's copy (View) for this record; one that cannot be made is a fault like any other.
+void PrepareView()
+{
+    if (g_game->view && !g_game->view->prepare()) {
+        core_log("trace: the copy (%s) could not be made at tick %ld", g_game->view->name, g_tick);
+        *static_cast<volatile int *>(nullptr) = 0;
+    }
+}
+
 void EntryBody(void *p)
 {
     const Sample &s = *static_cast<Sample *>(p);
@@ -645,6 +662,7 @@ void EntryBody(void *p)
             core_log("trace: poke at tick %ld: 0x%lx ^= 0x%x", g_tick, k.address, k.value);
         }
     }
+    PrepareView();
     const bool pages = g_tick % g_config.pagesEvery == 0 || g_tick == g_config.ticks - 1;
     const bool snapshot = SnapshotWanted(g_tick);
     if (pages || snapshot) {
@@ -652,7 +670,12 @@ void EntryBody(void *p)
         // our own (core/hook/relocate.h): their part as the game names it, read from the new place. The game's own
         // pointers into them stay as they are (the new addresses): the header gives each table's shift, and the
         // comparison accepts a dword that differs by exactly that (a value equal in both runs is never touched).
-        core::site::CopyFromGame(g_copy, g_game->dataLow - core::site::g_imageShift, g_game->dataSize);
+        if (g_game->view) {
+            g_game->view->copyData(g_copy);
+        }
+        else {
+            core::site::CopyFromGame(g_copy, g_game->dataLow - core::site::g_imageShift, g_game->dataSize);
+        }
     }
     if (snapshot) {
         Snapshot(g_tick);
@@ -663,6 +686,7 @@ void EntryBody(void *p)
 void ExitBody(void *p)
 {
     const Sample &s = *static_cast<Sample *>(p);
+    PrepareView();
     Record(1, s.random, false);
     if (g_tick % kLogEvery == 0) {
         core_log("trace: tick %ld (game tick %ld, frame %u, screen %d): blocks %016llx, random 0x%08lx, other random "

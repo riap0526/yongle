@@ -1008,6 +1008,9 @@ struct Fn {
     Stats ends, endsAll;
     std::vector<s32> endValues;   // the combinations, the registration's arguments each
     std::vector<char> endCompared; // each combination compared in the first pass
+    // Each combination with an argument outside the game's range on which both sides faulted the same way in the
+    // first pass (offline.h: not taken as not compared when it is never compared).
+    std::vector<char> endFaultOutside;
     // The game layer's judgement of the state for the end values (EndsDomain; null: none). With one: each combination
     // whose arguments are inside the game's range, and whether it was compared in the domain in the first pass; the end
     // values inside the game's range it took out of the domain, by phase (0: synthetic, k: snapshot k).
@@ -3081,19 +3084,29 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
         }
         if (!f.endCompared.empty()) {
             const int n = f.slots; // (the last one this's object number, when there are objects)
-            size_t compared = 0;
-            std::string missing;
-            int shown = 0;
+            size_t compared = 0, faultedOutside = 0;
+            std::string missing, faulted;
+            int shown = 0, shownFaulted = 0;
+            auto values = [&](size_t k) {
+                std::string s = "(";
+                for (int a = 0; a < n; ++a) {
+                    s += (a ? ", " : "") + std::to_string(f.endValues[k * static_cast<size_t>(n) + a]);
+                }
+                return s + ")";
+            };
             for (size_t k = 0; k < f.endCompared.size(); ++k) {
                 if (f.endCompared[k]) {
                     ++compared;
                 }
-                else if (shown++ < 5) {
-                    missing += std::string(missing.empty() ? "" : ", ") + "(";
-                    for (int a = 0; a < n; ++a) {
-                        missing += (a ? ", " : "") + std::to_string(f.endValues[k * static_cast<size_t>(n) + a]);
+                else if (f.endFaultOutside[k]) {
+                    // Outside the game's range and faulting the same way in both: the original cannot run it.
+                    ++faultedOutside;
+                    if (shownFaulted++ < 5) {
+                        faulted += std::string(faulted.empty() ? "" : ", ") + values(k);
                     }
-                    missing += ")";
+                }
+                else if (shown++ < 5) {
+                    missing += std::string(missing.empty() ? "" : ", ") + values(k);
                 }
             }
             std::snprintf(line, sizeof(line),
@@ -3102,9 +3115,15 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                           f.reg->name, f.endCompared.size(), f.endReports, compared,
                           f.ends.differences + f.endsAll.differences);
             details.push_back(line);
-            if (compared < f.endCompared.size()) {
+            if (faultedOutside) {
+                details.push_back(std::string("  ") + f.reg->name +
+                                  ": the game's end values outside its range on which both sides fault at the same "
+                                  "place (the original cannot run them; not compared, counted apart): " +
+                                  std::to_string(faultedOutside) + ", e.g. " + faulted);
+            }
+            if (compared + faultedOutside < f.endCompared.size()) {
                 details.push_back(std::string("  ") + f.reg->name + ": END VALUES NOT COMPARED: " +
-                                  std::to_string(f.endCompared.size() - compared) + " of " +
+                                  std::to_string(f.endCompared.size() - compared - faultedOutside) + " of " +
                                   std::to_string(f.endCompared.size()) + ", e.g. " + missing);
                 incomplete.push_back(std::string(f.reg->name) + " end values");
             }
@@ -3431,12 +3450,14 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                 }
                 j += "]";
             }
-            size_t endsCompared = 0;
-            for (char c : f.endCompared) {
-                endsCompared += c != 0;
+            size_t endsCompared = 0, endsFaultedOutside = 0;
+            for (size_t k = 0; k < f.endCompared.size(); ++k) {
+                endsCompared += f.endCompared[k] != 0;
+                endsFaultedOutside += !f.endCompared[k] && f.endFaultOutside[k];
             }
             j += "],\"end_values\":{\"combinations\":" + std::to_string(f.endCompared.size()) + ",\"compared\":" +
-                 std::to_string(endsCompared) + ",\"reports\":" + std::to_string(f.endReports) + ",\"too_many\":" +
+                 std::to_string(endsCompared) + ",\"faulted_outside\":" + std::to_string(endsFaultedOutside) +
+                 ",\"reports\":" + std::to_string(f.endReports) + ",\"too_many\":" +
                  std::to_string(f.endsTooMany) + ",\"pairwise_of\":" + std::to_string(f.endsPairwiseOf) +
                  ",\"differences\":" +
                  std::to_string(f.ends.differences + f.endsAll.differences) + "}";
@@ -3908,6 +3929,7 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
         f.endValues.insert(f.endValues.end(), c.begin(), c.end());
     }
     f.endCompared.assign(combos.size(), 0);
+    f.endFaultOutside.assign(combos.size(), 0);
     f.endInside.assign(combos.size(), 0);
     f.endInDomain.assign(combos.size(), 0);
     f.endsOutByState.assign(cfg.snapshots.size() + 1, 0);
@@ -3956,13 +3978,16 @@ void RunEnds(Session &s, Fn &f)
         if (f.endsDomain && inside) {
             f.endInside[k] = 1;
         }
-        const long before = st.compared;
+        const long before = st.compared, faultsBefore = st.bothFault;
         const bool go = s.Compare(in);
         if (!s.allOurs && st.compared > before) {
             f.endCompared[k] = 1;
             if (f.endsDomain && in.inDomain) {
                 f.endInDomain[k] = 1;
             }
+        }
+        if (!s.allOurs && !inside && st.bothFault > faultsBefore) {
+            f.endFaultOutside[k] = 1;
         }
         if (!go) {
             break;

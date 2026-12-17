@@ -87,7 +87,23 @@ struct Mask {
 // stops the ticks), the autorun's right click on it, the city screen again.
 enum class Event { LeftCity = 1, RightClick = 2, BackInCity = 3, LeftClick = 4 };
 
-// What the trace needs from the game. Every field must be given (the constructor takes them all).
+// A copy of the game's memory to hash in place of the memory itself: a test mode of the game layer that changes the
+// game's state in a way it can undo (for example the records renumbered), and has the trace see the state undone. The
+// game runs on the changed state; only what is hashed and kept comes from the copy. Without a view (the default) the
+// trace reads the memory itself, as always. Every function must be given.
+struct View {
+    const char *name; // what the copy is, one line for the file's header
+    // At the start of every Entry and Exit that records (after the pokes), before anything is read: makes the copy.
+    // False: it could not (the trace stops as after any fault).
+    bool (*prepare)();
+    // Where the copy keeps size bytes from address (a pointer in this process, as Block::address), or nullptr: those
+    // bytes are read from the memory itself.
+    const void *(*locate)(unsigned long address, unsigned long size);
+    // The exe's .data as core::site::CopyFromGame gives it (Game::dataSize bytes into out), from the copy.
+    void (*copyData)(unsigned char *out);
+};
+
+// What the trace needs from the game. Every field must be given (the constructor takes them all); view is optional.
 struct Game {
     const char *name;      // e.g. "zeus"
     const char *options;   // how the game layer runs trace mode, one line for the file's header
@@ -99,6 +115,7 @@ struct Game {
     int (*speed)();        // the game speed, percent
     std::wstring settings; // our settings file (full path): its SHA-256 in the header (the pace's settings matter)
     std::vector<Mask> masks; // fields not hashed (empty: none)
+    const View *view = nullptr; // nullptr: the memory itself is hashed (View)
     Game(const char *name_, const char *options_, int (*blocks_)(Block *, int), unsigned long dataLow_,
          unsigned long dataSize_, long (*gameTicks_)(), int (*screen_)(), unsigned (*frame_)(), int (*speed_)(),
          std::wstring settings_, std::vector<Mask> masks_)
