@@ -35,6 +35,9 @@ set(GAME_SOURCES
     src/games/emperor/options_original.cpp
     src/games/emperor/message_list.cpp
     src/games/emperor/autosave.cpp
+    src/games/emperor/save_at.cpp
+    src/games/emperor/deterministic.cpp
+    src/games/emperor/deterministic_trace.cpp
     src/games/emperor/preview_colors.cpp
     src/games/emperor/options_entry.cpp
     src/games/emperor/sound.cpp
@@ -88,7 +91,9 @@ macro(game_add_tests)
         src/core/sound/ambient_rate.cpp src/core/sound/layer1.cpp
         src/games/emperor/intro.cpp src/core/settings/intro_movie.cpp src/games/emperor/smoke.cpp
         src/games/emperor/message_list.cpp src/core/sim/message_list.cpp
-        src/games/emperor/autosave.cpp src/core/save/autosave.cpp
+        src/games/emperor/autosave.cpp src/games/emperor/save_at.cpp src/games/emperor/deterministic.cpp
+        src/games/emperor/deterministic_trace.cpp
+        src/core/save/autosave.cpp
         src/games/emperor/preview_colors.cpp src/core/display/preview_colors.cpp
         src/games/emperor/zoom.cpp src/games/emperor/player_city.cpp src/games/emperor/game_load.cpp src/core/display/city_zoom.cpp
         src/games/emperor/city_picture.cpp src/games/emperor/notice.cpp src/games/emperor/keys.cpp src/core/input/keys.cpp

@@ -920,6 +920,122 @@ void __cdecl WSlotWrongOutside(int a)
     const u32 i = D()[40] & 0xff;
     D()[i] = static_cast<u32>(a) + (i >= 16 ? 1u : 0u);
 }
+// Two arguments the callers only give together: the dword where a table starts and its count. The tables of the rows
+// below, (2, 8) and (12, 4), lie in the declared 64 bytes (dwords 0 .. 15); a table with another's count can write past
+// them (12 with 8 to dword 19). A table at 3 faults (a read of nothing) in both, whatever the count.
+void __cdecl WTable(int table, int count)
+{
+    if (table == 3) {
+        D()[0] = static_cast<u32>(ReadAt(0x20));
+    }
+    for (int i = 0; i < count; ++i) {
+        D()[table + i] = static_cast<u32>(i + 1);
+    }
+}
+void __cdecl WTableOurs(int table, int count)
+{
+    Branch(0);
+    if (table == 3) {
+        D()[0] = static_cast<u32>(ReadAt(0x20));
+    }
+    for (int i = 0; i < count; ++i) {
+        D()[table + i] = static_cast<u32>(i + 1);
+    }
+}
+// Ours wrong on a pairing no call gives and the own inputs below never do (table 11 with 7): one more in its first
+// dword.
+void __cdecl WTableWrongUnpaired(int table, int count)
+{
+    Branch(0);
+    if (table == 3) {
+        D()[0] = static_cast<u32>(ReadAt(0x20));
+    }
+    for (int i = 0; i < count; ++i) {
+        D()[table + i] = static_cast<u32>(i + 1) + (table == 11 && count == 7 && i == 0 ? 1u : 0u);
+    }
+}
+// Ours wrong only on a row that is none of the game's end values and that the own inputs below never give (7, 5).
+void __cdecl WTableWrongMidRow(int table, int count)
+{
+    Branch(0);
+    if (table == 3) {
+        D()[0] = static_cast<u32>(ReadAt(0x20));
+    }
+    for (int i = 0; i < count; ++i) {
+        D()[table + i] = static_cast<u32>(i + 1) + (table == 7 && count == 5 && i == 0 ? 1u : 0u);
+    }
+}
+// The same with two more arguments that only change the values written (0 .. 5 in the game).
+void __cdecl WTable4(int table, int count, int x, int y)
+{
+    if (table == 3) {
+        D()[0] = static_cast<u32>(ReadAt(0x20));
+    }
+    for (int i = 0; i < count; ++i) {
+        D()[table + i] = static_cast<u32>(i + 1 + x * 16 + y * 256);
+    }
+}
+void __cdecl WTable4Ours(int table, int count, int x, int y)
+{
+    Branch(0);
+    if (table == 3) {
+        D()[0] = static_cast<u32>(ReadAt(0x20));
+    }
+    for (int i = 0; i < count; ++i) {
+        D()[table + i] = static_cast<u32>(i + 1 + x * 16 + y * 256);
+    }
+}
+// A table, its count and a shift: count dwords from table + x. The call sites' rows: (2, 8) with x of 0 .. 4, (12, 4)
+// with x 0; (12, 4) with x 1 writes past the declared 64 bytes.
+void __cdecl WTableX(int table, int count, int x)
+{
+    for (int i = 0; i < count; ++i) {
+        D()[table + x + i] = static_cast<u32>(i + 1);
+    }
+}
+void __cdecl WTableXOurs(int table, int count, int x)
+{
+    Branch(0);
+    for (int i = 0; i < count; ++i) {
+        D()[table + x + i] = static_cast<u32>(i + 1);
+    }
+}
+// An argument that is 0 or one of the 6 entries of 8 bytes at kData + 256: adds 1 to the entry's second dword.
+constexpr DWORD kEntries = kData + 256;
+void __cdecl WEntry(int p)
+{
+    if (p) {
+        volatile u32 *at = reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(static_cast<u32>(p) + 4));
+        *at = *at + 1;
+    }
+}
+void __cdecl WEntryOurs(int p)
+{
+    Branch(p ? 0 : 1);
+    if (p) {
+        volatile u32 *at = reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(static_cast<u32>(p) + 4));
+        *at = *at + 1;
+    }
+}
+// The same argument read only: the entry's first dword (0 for 0).
+int __cdecl PEntry(int p)
+{
+    return p ? static_cast<int>(*reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(static_cast<u32>(p))))
+             : 0;
+}
+int __cdecl PEntryOurs(int p)
+{
+    Branch(p ? 0 : 1);
+    return p ? static_cast<int>(*reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(static_cast<u32>(p))))
+             : 0;
+}
+// An address as the tool prints it.
+std::string HexOf(DWORD v)
+{
+    char b[16];
+    std::snprintf(b, sizeof(b), "0x%08lx", static_cast<unsigned long>(v));
+    return b;
+}
 // A block allocated with HEAP_ZERO_MEMORY (8) or without, read back before anything is written into it: zero with the
 // flag, the allocation model's fill without. Ours allocates the same way and gives back a constant.
 int __cdecl AllocZeroRead(int)
@@ -1205,6 +1321,68 @@ void GenSlot(Feed &f)
     }
     *f.At<u32>(kData + 160) = g_slotLeft;
     f.Commit(kData + 160, 4);
+}
+// WTable's own inputs: every table 2 .. 12 (but 3) with a count of 4 .. 8 that stays in the declared memory, but
+// (7, 5).
+void GenTable(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        do {
+            in.args[0] = f.Rnd(2, 12);
+            in.args[1] = f.Rnd(4, std::min(8, 16 - in.args[0]));
+        } while (in.args[0] == 3 || (in.args[0] == 7 && in.args[1] == 5));
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// WTable4's: the same tables and counts, the other two 0 .. 5.
+void GenTable4(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        do {
+            in.args[0] = f.Rnd(2, 12);
+            in.args[1] = f.Rnd(4, std::min(8, 16 - in.args[0]));
+        } while (in.args[0] == 3);
+        in.args[2] = f.Rnd(0, 5);
+        in.args[3] = f.Rnd(0, 5);
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// WTableX's: tables 2 .. 12, shifts 0 .. 4, counts 4 .. 8, all inside the declared memory.
+void GenTableX(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        do {
+            in.args[0] = f.Rnd(2, 12);
+            in.args[2] = f.Rnd(0, 4);
+        } while (in.args[0] + in.args[2] > 12);
+        in.args[1] = f.Rnd(4, std::min(8, 16 - in.args[0] - in.args[2]));
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// WEntry's: 0 or each entry; with g_entryOff, one input in the domain 4 bytes into an entry.
+bool g_entryOff = false;
+void GenEntry(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        const int k = f.Rnd(-1, 5);
+        in.args[0] = k < 0 ? 0 : static_cast<std::int32_t>(kEntries + 8 * static_cast<DWORD>(k));
+        if (g_entryOff && i == 7) {
+            in.args[0] = static_cast<std::int32_t>(kEntries + 4);
+        }
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
 }
 // Judgements of the state: the slot in range; never; one that writes the memory (refused).
 bool SlotInRange(Feed &f, const Input &)
@@ -2956,6 +3134,333 @@ int SelfTest()
         Row("a judgement of the state for a name no registration has: INVALID",
             v.kind == Verdict::kInvalid && Has(v.line, "which is no registration of the build"), t);
         g_slotLeft = 100;
+    }
+    // ---- arguments the callers only give together (a table and its count): the game's end values combined each on
+    // its own pair a table with another's count, and the original writes outside its declared memory on them
+    {
+        const auto report = [](const char *name) {
+            return std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"") + name +
+                   "\",\"calls\":[9,0],\"arg_min\":[2,4],\"arg_max\":[12,8]}]}\n";
+        };
+        const auto table = [](const char *name, void(__cdecl *ours)(int, int)) {
+            return TestFunction{Reg(name, &WTable, reinterpret_cast<const void *>(ours), Cdecl(2), Kind::kStateful,
+                                    Declared(), 0u, 1),
+                                GenTable};
+        };
+        // (Cells of one value each: lo = hi.)
+        static const PairedValue kRows[] = {{2, 2}, {8, 8}, {12, 12}, {4, 4}};
+        static const PairedValue kRowsShort[] = {{2, 2}, {8, 8}};
+        static const PairedValue kRowsWrong[] = {{2, 2}, {8, 8}, {12, 12}, {4, 4}, {12, 12}, {8, 8}};
+        static const PairedValue kRowsOutside[] = {{2, 2}, {9, 9}, {12, 12}, {3, 3}, {13, 13}, {4, 4}, {1, 1}, {8, 8}};
+        g_count = 600; // (every bucket of the game's range with enough compared calls: table 2 is one in ten)
+        TestOptions o;
+        o.gameRanges = report("paired_none");
+        v = Run({table("paired_none", &WTableOurs)}, &t, o);
+        Row("a table and its count, no paired arguments declared: INVALID (range), a table with another's count",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range: paired_none wrote outside its declared memory"),
+            t);
+        o.gameRanges = report("paired_rows");
+        o.pairedArgs = {{"paired_rows", {0, 1}, 2, kRows, 2}};
+        v = Run({table("paired_rows", &WTableOurs)}, &t, o);
+        Row("... the call sites' rows declared: SAME, the other pairings compared out of the domain, the ones that "
+            "fault in both inside the game's range counted apart",
+            v.kind == Verdict::kSame &&
+                Has(t, "paired_rows: the game's end values: 36 combination(s) from 1 report(s), 30 compared, 0 "
+                       "differences") &&
+                Has(t, "paired_rows: the game's end values: arguments 1, 2 paired, 2 row(s) declared; 2 combination(s) "
+                       "with a row, the other 34 out of the domain") &&
+                Has(t, "paired_rows: the game's end values inside its range whose paired arguments are in no row, on "
+                       "which both sides fault at the same place (no call of the game's; not compared, counted apart): "
+                       "4, e.g. (3, 4)") &&
+                !Has(t, "NEVER COMPARED IN THE DOMAIN") && !Has(t, "PAIRED ARGUMENTS"),
+            t);
+        o.gameRanges = report("paired_wrong_unpaired");
+        o.pairedArgs = {{"paired_wrong_unpaired", {0, 1}, 2, kRows, 2}};
+        v = Run({table("paired_wrong_unpaired", &WTableWrongUnpaired)}, &t, o);
+        Row("... ours wrong only on a pairing no call gives: DIFFERENT (out of the domain is compared all the same)",
+            v.kind == Verdict::kDifferent && Has(t, "the memory written differs") && Has(t, "(outside the domain)"), t);
+        static const PairedValue kRowsMid[] = {{2, 2}, {8, 8}, {7, 7}, {5, 5}, {12, 12}, {4, 4}};
+        o.gameRanges = report("paired_mid_row");
+        o.pairedArgs = {{"paired_mid_row", {0, 1}, 2, kRowsMid, 3}};
+        v = Run({table("paired_mid_row", &WTableWrongMidRow)}, &t, o);
+        Row("... ours wrong only on a declared row that is none of the game's end values: DIFFERENT (the rows are fed "
+            "besides the end values, in the domain)",
+            v.kind == Verdict::kDifferent && Has(t, "the memory written differs") &&
+                Has(t, "paired_mid_row: the game's end values: arguments 1, 2 paired, 3 row(s) declared; 3 "
+                       "combination(s) with a row, the other 34 out of the domain"),
+            t);
+        o.gameRanges = report("paired_short");
+        o.pairedArgs = {{"paired_short", {0, 1}, 2, kRowsShort, 1}};
+        v = Run({table("paired_short", &WTableOurs)}, &t, o);
+        Row("... a row missing, the game's end values not all in a row: INCOMPLETE, the values named",
+            v.kind == Verdict::kIncomplete && v.line == "OFFLINE: INCOMPLETE (paired_short end values paired)" &&
+                Has(t, "paired_short: PAIRED ARGUMENTS: 2 end value(s) of the game's in no declared row, e.g. test "
+                       "report: argument 1's largest value 12; test report: argument 2's smallest value 4"),
+            t);
+        o.gameRanges = report("paired_wrong_row");
+        o.pairedArgs = {{"paired_wrong_row", {0, 1}, 2, kRowsWrong, 3}};
+        v = Run({table("paired_wrong_row", &WTableOurs)}, &t, o);
+        Row("... a row too many (a pairing that writes outside the declared memory): INVALID (range)",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "INVALID (range: paired_wrong_row wrote outside its declared memory"),
+            t);
+        o.gameRanges = report("paired_outside");
+        o.pairedArgs = {{"paired_outside", {0, 1}, 2, kRowsOutside, 4}};
+        v = Run({table("paired_outside", &WTableOurs)}, &t, o);
+        Row("... every row with an argument outside the game's range: INCOMPLETE (no combination in the domain)",
+            v.kind == Verdict::kIncomplete && v.line == "OFFLINE: INCOMPLETE (paired_outside end values paired)" &&
+                Has(t, "paired_outside: PAIRED ARGUMENTS: no combination with a declared row inside the game's range") &&
+                !Has(t, "in no declared row, e.g."),
+            t);
+        o.gameRanges = report("paired_limit");
+        o.pairedArgs = {{"paired_limit", {0, 1}, 2, kRows, 2}};
+        o.maxEndCombos = 37;
+        v = Run({table("paired_limit", &WTableOurs)}, &t, o);
+        o.maxEndCombos = 0;
+        Row("... the rows' combinations past what the program feeds: INCOMPLETE, not left out without a word",
+            v.kind == Verdict::kIncomplete && Has(v.line, "paired_limit end values paired") &&
+                Has(t, "paired_limit: the game's end values with the declared rows: 2 combinations in a report that "
+                       "took them past the 37 this program feeds"),
+            t);
+        // Three arguments paired (the fourth left free); two paired with two free, the rows' combinations pairwise.
+        const auto report4 = [](const char *name) {
+            return std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"") + name +
+                   "\",\"calls\":[9,0],\"arg_min\":[2,4,0,0],\"arg_max\":[12,8,5,5]}]}\n";
+        };
+        const auto table4 = [](const char *name) {
+            return TestFunction{Reg(name, &WTable4, reinterpret_cast<const void *>(&WTable4Ours), Cdecl(4),
+                                    Kind::kStateful, Declared(), 0u, 1),
+                                GenTable4};
+        };
+        static const PairedValue kRowsThree[] = {{2, 2}, {8, 8}, {0, 0}, {12, 12}, {4, 4}, {5, 5}};
+        o.gameRanges = report4("paired_three");
+        o.pairedArgs = {{"paired_three", {0, 1, 3}, 3, kRowsThree, 2}};
+        v = Run({table4("paired_three")}, &t, o);
+        Row("three arguments paired, one free: SAME, each row with the free one's end values",
+            v.kind == Verdict::kSame &&
+                Has(t, "paired_three: the game's end values: arguments 1, 2, 4 paired, 2 row(s) declared; 12 "
+                       "combination(s) with a row, the other 1284 out of the domain") &&
+                !Has(t, "NEVER COMPARED IN THE DOMAIN") && !Has(t, "PAIRED ARGUMENTS"),
+            t);
+        o.gameRanges = report4("paired_pairwise");
+        o.pairedArgs = {{"paired_pairwise", {0, 1}, 2, kRows, 2}};
+        o.maxEndCombos = 100;
+        v = Run({table4("paired_pairwise")}, &t, o);
+        o.maxEndCombos = 0;
+        Row("two paired, two free, past what the program feeds: the rows' combinations pairwise, each row kept whole: "
+            "SAME",
+            v.kind == Verdict::kSame && Has(t, "with a row (pairwise)") && !Has(t, "NEVER COMPARED IN THE DOMAIN") &&
+                !Has(t, "PAIRED ARGUMENTS") && !Has(t, "END VALUES NOT COMPARED"),
+            t);
+        // Paired and a judgement of the state: both must hold.
+        o.gameRanges = report("paired_judged");
+        o.pairedArgs = {{"paired_judged", {0, 1}, 2, kRows, 2}};
+        o.endsDomain = {{"paired_judged", &NeverInDomain}};
+        v = Run({table("paired_judged", &WTableOurs)}, &t, o);
+        o.endsDomain.clear();
+        Row("paired and a judgement of the state that is never true: INCOMPLETE (the rows never in the domain)",
+            v.kind == Verdict::kIncomplete && v.line == "OFFLINE: INCOMPLETE (paired_judged end values domain)" &&
+                Has(t, "paired_judged: END VALUES NEVER COMPARED IN THE DOMAIN: 2 of 2 inside the game's range") &&
+                Has(t, "paired_judged: the game's end values with arguments inside its range taken out of the domain by "
+                       "the state: synthetic 2"),
+            t);
+        // Declared, but no report gives the function's arguments (the report is another function's).
+        o.gameRanges = report("paired_other_function");
+        o.pairedArgs = {{"paired_no_report", {0, 1}, 2, kRows, 2}};
+        v = Run({table("paired_no_report", &WTableOurs)}, &t, o);
+        Row("paired arguments declared, no report of the game's for the function: INCOMPLETE (no row fed)",
+            v.kind == Verdict::kIncomplete && Has(v.line, "paired_no_report end values paired") &&
+                Has(t, "paired_no_report: PAIRED ARGUMENTS: no report of the game's gives its arguments"),
+            t);
+        o.gameRanges = report("paired_buffer");
+        o.pairedArgs = {{"paired_buffer", {0, 1}, 2, kRows, 2}};
+        o.bufferArgs = {{"paired_buffer", 0, 64, nullptr}};
+        v = Run({table("paired_buffer", &WTableOurs)}, &t, o);
+        o.bufferArgs.clear();
+        Row("a caller buffer paired: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the paired arguments of paired_buffer: argument 1 is a caller buffer"),
+            t);
+        // A cell that is a range (a call site that passes a value of a kind): its ends and the end values inside it.
+        const auto reportX = [](const char *name) {
+            return std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"") + name +
+                   "\",\"calls\":[9,0],\"arg_min\":[2,4,0],\"arg_max\":[12,8,4]}]}\n";
+        };
+        const auto tableX = [](const char *name) {
+            return TestFunction{Reg(name, &WTableX, reinterpret_cast<const void *>(&WTableXOurs), Cdecl(3),
+                                    Kind::kStateful, Declared(), 0u, 1),
+                                GenTableX};
+        };
+        static const PairedValue kRowsRange[] = {{2, 2}, {8, 8}, {0, 4}, {12, 12}, {4, 4}, {0, 0}};
+        static const PairedValue kRowsRangeWide[] = {{2, 2}, {8, 8}, {0, 4}, {12, 12}, {4, 4}, {0, 2}};
+        static const PairedValue kRowsRangeEmpty[] = {{2, 2}, {8, 8}, {4, 0}, {12, 12}, {4, 4}, {0, 0}};
+        o.gameRanges = reportX("paired_range");
+        o.pairedArgs = {{"paired_range", {0, 1, 2}, 3, kRowsRange, 2}};
+        v = Run({tableX("paired_range")}, &t, o);
+        Row("a row's cell a range (0 .. 4): SAME, each end value inside it with a row",
+            v.kind == Verdict::kSame &&
+                Has(t, "paired_range: the game's end values: arguments 1, 2, 3 paired, 2 row(s) declared; 5 "
+                       "combination(s) with a row, the other 211 out of the domain") &&
+                !Has(t, "NEVER COMPARED IN THE DOMAIN") && !Has(t, "PAIRED ARGUMENTS"),
+            t);
+        o.gameRanges = reportX("paired_range_wide");
+        o.pairedArgs = {{"paired_range_wide", {0, 1, 2}, 3, kRowsRangeWide, 2}};
+        v = Run({tableX("paired_range_wide")}, &t, o);
+        Row("... a range too wide (one of its values writes outside the declared memory): INVALID (range)",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "INVALID (range: paired_range_wide wrote outside its declared memory"),
+            t);
+        o.gameRanges = reportX("paired_range_empty");
+        o.pairedArgs = {{"paired_range_empty", {0, 1, 2}, 3, kRowsRangeEmpty, 2}};
+        v = Run({tableX("paired_range_empty")}, &t, o);
+        Row("... a range that holds no value: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the paired arguments of paired_range_empty: row 1, argument 3: 4 .. 0 holds no value"),
+            t);
+        o.gameRanges = report("paired_no_rows");
+        o.pairedArgs = {{"paired_no_rows", {0, 1}, 2, kRows, 0}};
+        v = Run({table("paired_no_rows", &WTableOurs)}, &t, o);
+        Row("paired arguments declared without rows: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the paired arguments of paired_no_rows: no rows"), t);
+        o.gameRanges = report("paired_bad_args");
+        o.pairedArgs = {{"paired_bad_args", {1, 0}, 2, kRows, 2}};
+        v = Run({table("paired_bad_args", &WTableOurs)}, &t, o);
+        Row("paired arguments not in ascending order: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the paired arguments of paired_bad_args: argument number 0 (from 0, ascending, each once)"),
+            t);
+        o.gameRanges = report("paired_one");
+        o.pairedArgs = {{"paired_one", {0}, 1, kRows, 4}};
+        v = Run({table("paired_one", &WTableOurs)}, &t, o);
+        Row("one argument paired: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the paired arguments of paired_one: 1 argument(s) paired, of 2"),
+            t);
+        o.gameRanges = report("paired_typo");
+        o.pairedArgs = {{"paired_typ0", {0, 1}, 2, kRows, 2}};
+        v = Run({table("paired_typo", &WTableOurs)}, &t, o);
+        Row("paired arguments for a name no registration has: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "paired arguments are given for paired_typ0, which is no registration of the build"),
+            t);
+        o.gameRanges = report("paired_twice");
+        o.pairedArgs = {{"paired_twice", {0, 1}, 2, kRows, 2}, {"paired_twice", {0, 1}, 2, kRows, 2}};
+        v = Run({table("paired_twice", &WTableOurs)}, &t, o);
+        Row("two lists of paired arguments for one function: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "two lists of paired arguments for paired_twice"), t);
+    }
+    // ---- an argument that is 0 or one entry of a table: by the entry's number, not the plain number
+    {
+        const auto report = [](const char *name, DWORD largest) {
+            return std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"") + name +
+                   "\",\"calls\":[9,0],\"arg_min\":[0],\"arg_max\":[" + std::to_string(largest) + "]}]}\n";
+        };
+        const auto entry = [](const char *name) {
+            return TestFunction{Reg(name, &WEntry, reinterpret_cast<const void *>(&WEntryOurs), Cdecl(1),
+                                    Kind::kStateful, std::vector<Region>{Region{kEntries, 48}}, 0u, 2),
+                                GenEntry};
+        };
+        g_count = 400;
+        TestOptions o;
+        o.gameRanges = report("entries_none", kEntries + 40);
+        v = Run({entry("entries_none")}, &t, o);
+        Row("0 or an entry, not declared: INCOMPLETE (the plain number's buckets and end values the game never gives)",
+            v.kind == Verdict::kIncomplete && Has(v.line, "entries_none argument buckets") &&
+                Has(v.line, "entries_none end values"),
+            t);
+        o.gameRanges = report("entries_declared", kEntries + 40);
+        o.argEntries = {{"entries_declared", 0, kEntries, 8, 6, true}};
+        v = Run({entry("entries_declared")}, &t, o);
+        Row("... declared (6 entries of 8 bytes, or 0): SAME, by the entry's number (-1 .. 5)",
+            v.kind == Verdict::kSame &&
+                Has(t, ("entries_declared: argument 1 is 0 (number -1) or one of 6 entries from " + HexOf(kEntries) +
+                           " (stride 8 bytes): its ranges, buckets and end values are of the entry's number").c_str()) &&
+                Has(t, "entries_declared: the game's arguments (1 report(s)) against the compared ones: [-1 .. 5 in -1 .. "
+                       "5]") &&
+                Has(t, "entries_declared: the game's end values: 4 combination(s) from 1 report(s), 4 compared"),
+            t);
+        o.gameRanges = report("entries_off", kEntries + 44);
+        o.argEntries = {{"entries_off", 0, kEntries, 8, 6, true}};
+        v = Run({entry("entries_off")}, &t, o);
+        Row("... a report's end on no entry: INCOMPLETE, the value named",
+            v.kind == Verdict::kIncomplete && Has(v.line, "entries_off entries") &&
+                Has(t, ("entries_off: ARGUMENT 1 IS NOT ON A DECLARED ENTRY: " + HexOf(kEntries + 44)).c_str()),
+            t);
+        o.gameRanges = report("entries_short", kEntries + 40);
+        o.argEntries = {{"entries_short", 0, kEntries, 8, 5, true}};
+        v = Run({entry("entries_short")}, &t, o);
+        Row("... a table declared one entry short: INVALID (an input in the domain on no entry)",
+            v.kind == Verdict::kInvalid && Has(v.line, "which is neither 0 nor one of its declared entries"), t);
+        g_entryOff = true;
+        o.gameRanges = report("entries_bad_input", kEntries + 40);
+        o.argEntries = {{"entries_bad_input", 0, kEntries, 8, 6, true}};
+        v = Run({entry("entries_bad_input")}, &t, o);
+        g_entryOff = false;
+        Row("... an input in the domain 4 bytes into an entry: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, ("entries_bad_input: an input in the domain gives argument 1 " +
+                                                           HexOf(kEntries + 4)).c_str()),
+            t);
+        o.gameRanges = report("entries_no_zero", kEntries + 40);
+        o.argEntries = {{"entries_no_zero", 0, kEntries, 8, 6, false}};
+        v = Run({entry("entries_no_zero")}, &t, o);
+        Row("... 0 given but not declared allowed: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "gives argument 1 0x00000000, which is neither 0"), t);
+        o.gameRanges = report("entries_stride", kEntries + 40);
+        o.argEntries = {{"entries_stride", 0, kEntries, 0, 6, true}};
+        v = Run({entry("entries_stride")}, &t, o);
+        Row("entries with a stride of 0: INVALID", v.kind == Verdict::kInvalid && Has(v.line, "the entries of entries_stride"),
+            t);
+        // The generic generator's inputs are in no domain: any value of the argument is counted (as number -2), never
+        // refused.
+        o.gameRanges = "";
+        o.generic = true;
+        o.argEntries = {{"entries_generic", 0, kEntries, 8, 6, true}};
+        v = Run({entry("entries_generic")}, &t, o);
+        Row("the generic generator on an argument given as entries (stateful): not INVALID (its inputs are in no "
+            "domain)",
+            v.kind != Verdict::kInvalid && !Has(v.line, "neither 0 nor"), t);
+        o.argEntries = {{"entries_generic_pure", 0, kEntries, 8, 6, true}};
+        v = Run({{Reg("entries_generic_pure", &PEntry, reinterpret_cast<const void *>(&PEntryOurs), Cdecl(1), Kind::kPure,
+                      {}, 0xffffffffu, 2),
+                  nullptr}},
+                &t, o);
+        Row("... (pure): not INVALID", v.kind != Verdict::kInvalid && !Has(v.line, "neither 0 nor"), t);
+        o.generic = false;
+        o.gameRanges = report("entries_arg", kEntries + 40);
+        o.argEntries = {{"entries_arg", 1, kEntries, 8, 6, true}};
+        v = Run({entry("entries_arg")}, &t, o);
+        Row("entries for an argument the function does not have: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the entries of entries_arg: argument number 1 (from 0), of 1"), t);
+        o.gameRanges = report("entries_twice", kEntries + 40);
+        o.argEntries = {{"entries_twice", 0, kEntries, 8, 6, true}, {"entries_twice", 0, kEntries, 8, 6, true}};
+        v = Run({entry("entries_twice")}, &t, o);
+        Row("entries declared twice for one argument: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the entries of entries_twice: argument 1 declared twice"), t);
+        o.gameRanges = report("entries_buffer", kEntries + 40);
+        o.argEntries = {{"entries_buffer", 0, kEntries, 8, 6, true}};
+        o.bufferArgs = {{"entries_buffer", 0, 64, nullptr}};
+        v = Run({entry("entries_buffer")}, &t, o);
+        o.bufferArgs.clear();
+        Row("entries for a caller buffer: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the entries of entries_buffer: argument 1 is a caller buffer"), t);
+        o.gameRanges = "{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"entries_paired\",\"calls\":[9,0],"
+                       "\"arg_min\":[2,4],\"arg_max\":[12,8]}]}\n";
+        static const PairedValue kRowsEntry[] = {{2, 2}, {8, 8}};
+        o.argEntries = {{"entries_paired", 0, kEntries, 8, 6, true}};
+        o.pairedArgs = {{"entries_paired", {0, 1}, 2, kRowsEntry, 1}};
+        v = Run({{Reg("entries_paired", &WTable, reinterpret_cast<const void *>(&WTableOurs), Cdecl(2), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  GenTable}},
+                &t, o);
+        o.pairedArgs.clear();
+        Row("a paired argument also given as entries: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the paired arguments of entries_paired: argument 1 is given as entries"),
+            t);
+        o.gameRanges = report("entries_typo", kEntries + 40);
+        o.argEntries = {{"entries_typ0", 0, kEntries, 8, 6, true}};
+        v = Run({entry("entries_typo")}, &t, o);
+        Row("entries for a name no registration has: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "entries_typ0, which is no registration of the build"), t);
     }
     std::printf("SELF-TEST: %s (%d of %d rows gave their result)\n", g_failed ? "FAILED" : "PASSED", g_rows - g_failed,
                 g_rows);

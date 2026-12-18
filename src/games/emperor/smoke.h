@@ -21,5 +21,7 @@ bool Action(const char *name, char *why, int size);
 
 // dialog_offset_x / _y: where the game's 640 x 480 dialog area starts on the display mode.
 void DialogOffset(int *x, int *y);
+// The point to left-click on a city message with buttons (autorun "wait game"); false when there is none.
+bool MessageClick(long *x, long *y);
 
 } // namespace emperor::smoke

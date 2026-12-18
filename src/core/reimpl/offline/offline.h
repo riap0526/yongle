@@ -46,6 +46,19 @@
 // game's range must have been compared in the domain at least once (in the first pass, in any phase), else INCOMPLETE;
 // the end values a judgement took out of the domain are counted and printed, by phase.
 //
+// Arguments the game only ever gives together (a pointer to one of several tables and that table's count, say) have
+// end values that, combined each on its own, pair one with another's: values no call gives, on which the original
+// itself may write outside the declared memory. The game layer may list the rows of values such arguments come in
+// (PairedArgs), from the call sites; a row's cell may be a range of values (a call site that passes a value of a kind). The combinations above are then fed all the same, and besides them every row
+// with the other arguments' end values (each report's, as above). An end value is in the domain only when its paired
+// arguments are one of the rows (and the rest as above); the others are compared out of the domain (any difference is
+// DIFFERENT; a write outside the declared memory is counted). Each combination with a row inside the game's range must
+// be compared in the domain at least once, as with a judgement of the state; none at all is INCOMPLETE, and so is a
+// report whose smallest or largest value of a paired argument is in no row (the list then misses what the game gave).
+//
+// An argument the game only ever gives as 0 or a pointer to one entry of a table (ArgEntries) is checked by the
+// entry's number instead of the plain number, as this is with ThisObjects: its range, its buckets and its end values.
+//
 // __thiscall: a registration whose this points to objects of the game's data names them (ThisObjects); this is then
 // one more argument for every check above, by the object's number, and the game's reports must give its range
 // ("this_range": the smallest and largest this seen), on the objects. A registration without objects is given a this
@@ -236,6 +249,41 @@ struct EndsDomain {
     StateInDomain inDomain;
 };
 
+// A stack argument the game only ever gives as a pointer to one entry of a table of its data (count entries of stride
+// bytes from base), or as 0 too when zero is set. Counted by the entry's number, as this is with ThisObjects (0 is
+// number -1): the game's range of it in the reports, its buckets and its end values (one entry below and above each
+// end, on the entries, fed as the entries' addresses) are all of numbers; a report's end that is no entry is a problem
+// of that report, as a this on no object is. An input in the domain must give 0 (when allowed) or an entry; one out of
+// the domain may give anything (counted as number -2). Only for a function whose every call site has been read and
+// shown to pass nothing else: the buckets and end values of the plain number are then not asked for.
+struct ArgEntries {
+    const char *name; // the registration's switch name
+    int arg;          // from 0
+    DWORD base;
+    DWORD stride;
+    int count;
+    bool zero;
+};
+
+// One cell of a row of paired arguments: the values lo .. hi (both included; one value: lo = hi), for a call site that
+// passes a value of a kind rather than one value (a byte read from the map, say).
+struct PairedValue {
+    std::int32_t lo, hi;
+};
+// Arguments of a registration that the game only ever gives together, and the rows of values they come in (offline.h,
+// at the top): args holds argCount stack arguments (from 0, ascending, at least two, none a caller buffer and none
+// declared with ArgEntries), rows holds rowCount rows of argCount cells each, in the order of args. A row's cell that
+// is a range is fed its two ends and each report's end values of that argument inside it. Only for a function whose
+// every call site has been read and shown to give no other rows: a row too many, or a range too wide, widens the
+// domain its declared memory is checked on.
+struct PairedArgs {
+    const char *name; // the registration's switch name
+    int args[kMaxArgs];
+    int argCount;
+    const PairedValue *rows;
+    int rowCount;
+};
+
 // A branch mark the comparison does not require: one that neither the game nor any input a generator can build
 // reaches, each approved on its own and listed by the game layer with the reason. Such a mark not reached does not
 // make the run INCOMPLETE: it is printed on a line of its own, and the SAME line counts the approved ones instead of
@@ -266,6 +314,10 @@ struct Game {
     int endsDomainCount = 0;
     const UnreachedMark *unreachedMarks = nullptr;
     int unreachedMarkCount = 0;
+    const PairedArgs *pairedArgs = nullptr;
+    int pairedArgCount = 0;
+    const ArgEntries *argEntries = nullptr;
+    int argEntryCount = 0;
 };
 
 // The program's main: parses the command line (see the usage it prints), starts itself again with the image's range
@@ -319,6 +371,8 @@ struct TestOptions {
     std::vector<BufferArg> bufferArgs;
     DWORD commitInNoThis = 0;     // a page committed there while the run is on (0: none; must be seen)
     std::vector<EndsDomain> endsDomain;
+    std::vector<PairedArgs> pairedArgs;
+    std::vector<ArgEntries> argEntries;
     std::size_t maxEvents = 0;    // entries one call's record holds (0: the program's default)
     unsigned long long maxEndCombos = 0; // combinations of the game's end values fed at most (0: the program's own)
     // Judge the registrations' kinds as a real run does (core/reimpl's RegistrationRules). Off for the rows whose

@@ -8,6 +8,7 @@
 #include "games/emperor/site.h"
 
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
 
 // Evidence (Emperor.exe SHA256 6373328b...3c0e; Ghidra and the exe's
@@ -178,6 +179,71 @@ void DialogOffset(int *x, int *y)
 {
     *x = *kDialogX;
     *y = *kDialogY;
+}
+
+namespace {
+// The message window (screen 0x05) with buttons: its input 0x50da50 hands the button row at (x 0x10bf54c,
+// y 0x10bf538) to button_table_click when the button flags 0x10bf574 are set and either 0x10bf56c is set (any flags)
+// or the message template's category (word at 0x10c7618 + topic * 0x50, topic 0x10bf504) is 2 and the flags have one
+// of 0xe07, 0xf000, 0x38, 0x1c0, 0x30000. The table follows the flags (0xe07 and 0x30000: 0x853a10, 0xf000: 0x853a68,
+// 0x38: 0x853aa0, the rest 0x853af8; Emperor.exe 6373328b...3c0e); records of 28 bytes, the rectangle four shorts at
+// +0, relative to the row. The tables are in .data and the game moves their buttons while it runs, so the rectangle
+// is read when the click is made. A right click does not close the window while 0x10bf574 is set.
+const Var<int> kMessageRowX{0x10bf54c}, kMessageRowY{0x10bf538};
+const Var<int> kMessageHasRow{0x10bf56c}, kMessageButtons{0x10bf574}, kMessageTopic{0x10bf504};
+constexpr std::uintptr_t kMessageTemplates = 0x10c7618; // 0x50 bytes each, the category a word at +0
+bool g_noPointLogged = false;
+
+std::uintptr_t MessageTable(int flags)
+{
+    if (flags & 0xe07) {
+        return 0x853a10;
+    }
+    if (flags & 0xf000) {
+        return 0x853a68;
+    }
+    if (flags & 0x38) {
+        return 0x853aa0;
+    }
+    if (*kMessageHasRow == 0 && (flags & 0x1c0) == 0) { // only 0x30000 is left on this path
+        return 0x853a10;
+    }
+    return 0x853af8;
+}
+} // namespace
+
+bool MessageClick(long *x, long *y)
+{
+    if (*kGameScreen != 0x05) {
+        return false;
+    }
+    const int flags = *kMessageButtons;
+    const int topic = *kMessageTopic;
+    const short category =
+        topic >= 0 ? *core::site::At<short>(kMessageTemplates + static_cast<std::uintptr_t>(topic) * 0x50) : -1;
+    const bool row = flags != 0 &&
+                     (*kMessageHasRow != 0 || (category == 2 && (flags & (0xe07 | 0xf000 | 0x38 | 0x1c0 | 0x30000)) != 0));
+    if (!row) {
+        if (!g_noPointLogged) {
+            g_noPointLogged = true;
+            core_log("emperor: smoke: a message with no button row known (flags 0x%x, row flag %d, topic %d, "
+                     "category %d)", flags, *kMessageHasRow, topic, category);
+        }
+        return false;
+    }
+    const std::uintptr_t table = MessageTable(flags);
+    const short *r = core::site::At<short>(table); // the first button: x1, y1, x2, y2
+    *x = *kMessageRowX + (r[0] + r[2]) / 2;        // its middle
+    *y = *kMessageRowY + (r[1] + r[3]) / 2;
+    static int logged = 0;
+    if (logged < 3) {
+        ++logged;
+        core_log("emperor: smoke: a message with a button row at (%d, %d), table 0x%x, first button (%d, %d)-(%d, %d): "
+                 "its middle (%ld, %ld) (flags 0x%x, row flag %d, topic %d, category %d)", *kMessageRowX,
+                 *kMessageRowY, static_cast<unsigned>(table), r[0], r[1], r[2], r[3], *x, *y, flags, *kMessageHasRow,
+                 topic, category);
+    }
+    return true;
 }
 
 } // namespace emperor::smoke

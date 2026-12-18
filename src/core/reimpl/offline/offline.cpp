@@ -1017,6 +1017,17 @@ struct Fn {
     StateInDomain endsDomain = nullptr;
     std::vector<char> endInside, endInDomain;
     std::vector<long> endsOutByState;
+    // Arguments the game only gives together (PairedArgs; null: none): each combination whose paired arguments are
+    // one of the rows; each whose are in none on which both sides faulted the same way in the first pass (as one
+    // outside the game's range: not taken as not compared); the combinations fed for the rows, and those past the
+    // limit; the game's smallest and largest values of a paired argument in no row.
+    const PairedArgs *paired = nullptr;
+    // Each stack argument given as an entry of a table (ArgEntries; null: a plain number).
+    const ArgEntries *entries[kMaxArgs] = {};
+    std::vector<char> endPaired, endFaultUnpaired;
+    unsigned long long pairedTooMany = 0;
+    bool pairedPairwise = false;
+    std::vector<std::string> pairedMissing;
     unsigned long long endsTooMany = 0; // a report's combinations when there were more than this program feeds
     unsigned long long endsPairwiseOf = 0; // every combination (all reports), when that was too many: pairwise instead
     int endReports = 0;
@@ -1077,11 +1088,31 @@ bool HasThisSlot(const Fn &f)
 {
     return !f.objects.empty();
 }
-// The value of slot k of an input: an argument, or this's object number.
+// An argument given as an entry of a table (ArgEntries): its number (-1 for 0 when 0 is allowed), kNoEntry for any
+// other value; and the value of a number.
+constexpr s32 kNoEntry = -2;
+s32 EntryNumber(const ArgEntries &e, s32 v)
+{
+    const DWORD a = static_cast<DWORD>(v);
+    if (a == 0 && e.zero) {
+        return -1;
+    }
+    if (a >= e.base && (a - e.base) % e.stride == 0 && (a - e.base) / e.stride < static_cast<DWORD>(e.count)) {
+        return static_cast<s32>((a - e.base) / e.stride);
+    }
+    return kNoEntry;
+}
+s32 EntryValue(const ArgEntries &e, s32 k)
+{
+    return k < 0 ? 0 : static_cast<s32>(e.base + e.stride * static_cast<DWORD>(k));
+}
+
+// The value of slot k of an input: an argument (an entry's number for one given as an entry), or this's object
+// number.
 s32 SlotValue(const Fn &f, const Input &in, int k)
 {
     if (k < f.reg->convention.args) {
-        return in.args[k];
+        return k < kMaxArgs && f.entries[k] ? EntryNumber(*f.entries[k], in.args[k]) : in.args[k];
     }
     return static_cast<s32>(ObjectNumber(f, in.self));
 }
@@ -1112,6 +1143,20 @@ int ReportSlots(const Fn &f, const GameRange &g, s32 *lo, s32 *hi, std::string *
     for (int a = 0; a < args && a < kMaxArgs; ++a) {
         lo[a] = g.argMin[a];
         hi[a] = g.argMax[a];
+        if (f.entries[a]) {
+            // (0 lies below every entry, so the smallest and largest value are the smallest and largest number.)
+            lo[a] = EntryNumber(*f.entries[a], g.argMin[a]);
+            hi[a] = EntryNumber(*f.entries[a], g.argMax[a]);
+            if (lo[a] == kNoEntry || hi[a] == kNoEntry) {
+                char line[200];
+                std::snprintf(line, sizeof(line), "ARGUMENT %d IS NOT ON A DECLARED ENTRY: 0x%08lx (%s)", a + 1,
+                              static_cast<unsigned long>(static_cast<DWORD>(lo[a] == kNoEntry ? g.argMin[a]
+                                                                                               : g.argMax[a])),
+                              g.file.c_str());
+                *why = line;
+                return -1;
+            }
+        }
     }
     if (HasThisSlot(f)) {
         const long a = ObjectNumber(f, g.thisMin), b = ObjectNumber(f, g.thisMax);
@@ -1957,6 +2002,14 @@ public:
             Fail(std::string(cur->reg->name) + ": an input's this " + Hex(in.self) + " is on none of its declared objects");
             return false;
         }
+        // An argument given as an entry: in the domain, 0 (when allowed) or an entry.
+        for (int a = 0; in.inDomain && a < cur->reg->convention.args && a < kMaxArgs; ++a) {
+            if (cur->entries[a] && EntryNumber(*cur->entries[a], in.args[a]) == kNoEntry) {
+                Fail(std::string(cur->reg->name) + ": an input in the domain gives argument " + std::to_string(a + 1) +
+                     " " + Hex(static_cast<DWORD>(in.args[a])) + ", which is neither 0 nor one of its declared entries");
+                return false;
+            }
+        }
         for (size_t i = 0; i < cur->buffers.size(); ++i) {
             const BufferArg &b = cur->buffers[i];
             const DWORD at = cur->bufferAt[i];
@@ -2768,6 +2821,8 @@ struct RunConfig {
     std::vector<ThisObjects> objects;
     std::vector<BufferArg> bufferArgs;
     std::vector<EndsDomain> endsDomain;
+    std::vector<PairedArgs> pairedArgs;
+    std::vector<ArgEntries> argEntries;
     std::vector<UnreachedMark> unreachedMarks;
     std::vector<const Replaced *> registrations; // every registration of the build (also those not compared now)
     bool kindRules = true; // the registrations' kinds judged as the game's install judges them
@@ -2983,7 +3038,7 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             const int got = ReportSlots(f, g.second, rlo, rhi, &why);
             if (got < 0) {
                 details.push_back(std::string("  ") + f.reg->name + ": " + why);
-                incomplete.push_back(std::string(f.reg->name) + " this");
+                incomplete.push_back(std::string(f.reg->name) + (why.rfind("ARGUMENT", 0) == 0 ? " entries" : " this"));
             }
             else if (got > 0) {
                 ++rangeFiles;
@@ -3065,6 +3120,15 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                               " is a buffer of " + std::to_string(b.size) +
                               " bytes: its contents are the generator's only; its range in the game is not checked");
         }
+        // Arguments given as entries: counted by the entry's number.
+        for (int a = 0; a < f.reg->convention.args && a < kMaxArgs; ++a) {
+            if (const ArgEntries *e = f.entries[a]) {
+                details.push_back(std::string("  ") + f.reg->name + ": argument " + std::to_string(a + 1) +
+                                  " is " + (e->zero ? "0 (number -1) or " : "") + "one of " +
+                                  std::to_string(e->count) + " entries from " + Hex(e->base) + " (stride " +
+                                  std::to_string(e->stride) + " bytes): its ranges, buckets and end values are of the entry's number");
+            }
+        }
         // The game's end values: every combination compared at least once (in the first pass).
         if (f.endsPairwiseOf) {
             std::snprintf(line, sizeof(line),
@@ -3082,11 +3146,18 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             details.push_back(line);
             incomplete.push_back(std::string(f.reg->name) + " end values");
         }
+        if (f.paired && f.endReports == 0 && !cfg.gameRanges.empty()) {
+            // Rows declared but no report of the game's gives the arguments: no row was fed.
+            details.push_back(std::string("  ") + f.reg->name +
+                              ": PAIRED ARGUMENTS: no report of the game's gives its arguments, so no declared row was "
+                              "fed");
+            incomplete.push_back(std::string(f.reg->name) + " end values paired");
+        }
         if (!f.endCompared.empty()) {
             const int n = f.slots; // (the last one this's object number, when there are objects)
-            size_t compared = 0, faultedOutside = 0;
-            std::string missing, faulted;
-            int shown = 0, shownFaulted = 0;
+            size_t compared = 0, faultedOutside = 0, faultedUnpaired = 0;
+            std::string missing, faulted, faultedNoRow;
+            int shown = 0, shownFaulted = 0, shownNoRow = 0;
             auto values = [&](size_t k) {
                 std::string s = "(";
                 for (int a = 0; a < n; ++a) {
@@ -3105,6 +3176,13 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                         faulted += std::string(faulted.empty() ? "" : ", ") + values(k);
                     }
                 }
+                else if (f.paired && f.endFaultUnpaired[k]) {
+                    // Paired arguments in no row, faulting the same way in both: the game never calls it so.
+                    ++faultedUnpaired;
+                    if (shownNoRow++ < 5) {
+                        faultedNoRow += std::string(faultedNoRow.empty() ? "" : ", ") + values(k);
+                    }
+                }
                 else if (shown++ < 5) {
                     missing += std::string(missing.empty() ? "" : ", ") + values(k);
                 }
@@ -3121,23 +3199,69 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                                   "place (the original cannot run them; not compared, counted apart): " +
                                   std::to_string(faultedOutside) + ", e.g. " + faulted);
             }
-            if (compared + faultedOutside < f.endCompared.size()) {
+            if (faultedUnpaired) {
+                details.push_back(std::string("  ") + f.reg->name +
+                                  ": the game's end values inside its range whose paired arguments are in no row, on "
+                                  "which both sides fault at the same place (no call of the game's; not compared, "
+                                  "counted apart): " +
+                                  std::to_string(faultedUnpaired) + ", e.g. " + faultedNoRow);
+            }
+            if (compared + faultedOutside + faultedUnpaired < f.endCompared.size()) {
                 details.push_back(std::string("  ") + f.reg->name + ": END VALUES NOT COMPARED: " +
-                                  std::to_string(f.endCompared.size() - compared - faultedOutside) + " of " +
-                                  std::to_string(f.endCompared.size()) + ", e.g. " + missing);
+                                  std::to_string(f.endCompared.size() - compared - faultedOutside - faultedUnpaired) +
+                                  " of " + std::to_string(f.endCompared.size()) + ", e.g. " + missing);
                 incomplete.push_back(std::string(f.reg->name) + " end values");
             }
-            if (f.endsDomain) {
+            if (f.paired) {
+                // The rows: how many combinations have one (only those can be in the domain), and every end value of
+                // the game's on a paired argument in some row.
+                size_t withRow = 0;
+                for (char c : f.endPaired) {
+                    withRow += c != 0;
+                }
+                std::string args;
+                for (int i = 0; i < f.paired->argCount; ++i) {
+                    args += (i ? ", " : "") + std::to_string(f.paired->args[i] + 1);
+                }
+                details.push_back(std::string("  ") + f.reg->name + ": the game's end values: arguments " + args +
+                                  " paired, " + std::to_string(f.paired->rowCount) + " row(s) declared; " +
+                                  std::to_string(withRow) + " combination(s) with a row" +
+                                  (f.pairedPairwise ? " (pairwise)" : "") + ", the other " +
+                                  std::to_string(f.endCompared.size() - withRow) +
+                                  " out of the domain");
+                if (!f.pairedMissing.empty()) {
+                    std::string m;
+                    for (size_t i = 0; i < f.pairedMissing.size() && i < 5; ++i) {
+                        m += (i ? "; " : "") + f.pairedMissing[i];
+                    }
+                    details.push_back(std::string("  ") + f.reg->name + ": PAIRED ARGUMENTS: " +
+                                      std::to_string(f.pairedMissing.size()) +
+                                      " end value(s) of the game's in no declared row, e.g. " + m);
+                    incomplete.push_back(std::string(f.reg->name) + " end values paired");
+                }
+                if (f.pairedTooMany) {
+                    std::snprintf(line, sizeof(line),
+                                  "  %s: the game's end values with the declared rows: %llu combinations in a report "
+                                  "that took them past the %llu this program feeds",
+                                  f.reg->name, f.pairedTooMany, g_maxEndCombos);
+                    details.push_back(line);
+                    incomplete.push_back(std::string(f.reg->name) + " end values paired");
+                }
+            }
+            if (f.endsDomain || f.paired) {
                 // The state judged: how many end values inside the game's range it took out of the domain, by phase;
-                // every combination inside the game's range compared in the domain at least once.
+                // every combination inside the game's range (with a row, when arguments are paired) compared in the
+                // domain at least once, and at least one such combination.
                 std::string by;
                 for (size_t p = 0; p < f.endsOutByState.size(); ++p) {
                     by += std::string(p ? ", " : "") + (p ? "snapshot " + std::to_string(p) : std::string("synthetic")) +
                           " " + std::to_string(f.endsOutByState[p]);
                 }
-                details.push_back(std::string("  ") + f.reg->name +
-                                  ": the game's end values with arguments inside its range taken out of the domain by "
-                                  "the state: " + by);
+                if (f.endsDomain) {
+                    details.push_back(std::string("  ") + f.reg->name +
+                                      ": the game's end values with arguments inside its range taken out of the "
+                                      "domain by the state: " + by);
+                }
                 size_t inside = 0, never = 0;
                 std::string neverText;
                 for (size_t k = 0; k < f.endCompared.size(); ++k) {
@@ -3158,6 +3282,11 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                                       std::to_string(never) + " of " + std::to_string(inside) +
                                       " inside the game's range, e.g. " + neverText);
                     incomplete.push_back(std::string(f.reg->name) + " end values domain");
+                }
+                if (f.paired && !inside) {
+                    details.push_back(std::string("  ") + f.reg->name +
+                                      ": PAIRED ARGUMENTS: no combination with a declared row inside the game's range");
+                    incomplete.push_back(std::string(f.reg->name) + " end values paired");
                 }
             }
         }
@@ -3826,6 +3955,7 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
     const int n = std::min(f.slots, kSlots);
     std::vector<std::vector<s32>> combos;
     struct Report {
+        std::string file;
         std::vector<std::vector<s32>> values;
         std::vector<s32> lo, hi;
         unsigned long long count = 1; // every combination (at most the limit plus one)
@@ -3840,6 +3970,7 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
         }
         ++f.endReports;
         Report r;
+        r.file = g.second.file;
         std::vector<std::vector<s32>> &values = r.values;
         values.resize(static_cast<size_t>(n));
         unsigned long long &count = r.count;
@@ -3851,11 +3982,16 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
             }
             else {
                 // (this's object number: one object below and above each end, on the objects.)
+                // (An argument given as an entry: one entry below and above each end, on the entries and 0 when
+                // allowed.)
                 const bool self = a >= f.reg->convention.args;
+                const ArgEntries *e = !self && a < kMaxArgs ? f.entries[a] : nullptr;
                 for (long long base : {static_cast<long long>(glo[a]), static_cast<long long>(ghi[a])}) {
                     for (long long d = -1; d <= 1; ++d) {
                         const long long v = base + d;
-                        if (self ? (v >= 0 && v < f.objectTotal) : (v >= -2147483648ll && v <= 2147483647ll)) {
+                        if (self ? (v >= 0 && v < f.objectTotal)
+                            : e  ? (v >= (e->zero ? -1 : 0) && v < e->count)
+                                 : (v >= -2147483648ll && v <= 2147483647ll)) {
                             values[static_cast<size_t>(a)].push_back(static_cast<s32>(v));
                         }
                     }
@@ -3922,8 +4058,137 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
             }
         }
     }
+    // Paired arguments: besides the combinations above, each report's end values with the paired arguments one of the
+    // rows. A row's range of values (a cell lo .. hi) gives its two ends and the report's end values of that argument
+    // inside it, in every combination over the row's cells (its sub-rows). The first paired argument stands for the
+    // sub-row (its number), the others for nothing, so that the pairwise combinations keep the sub-rows whole; each put
+    // in after.
+    const PairedArgs *p = f.paired;
+    const auto cell = [p](int row, int i) {
+        return p->rows[static_cast<size_t>(row) * static_cast<size_t>(p->argCount) + static_cast<size_t>(i)];
+    };
+    std::vector<std::vector<s32>> sub; // (of the report being prepared)
+    const auto subValue = [&sub](int row, int i) { return sub[static_cast<size_t>(row)][static_cast<size_t>(i)]; };
+    if (p) {
+        for (const Report &r : reports) {
+            for (int i = 0; i < p->argCount; ++i) {
+                const int a = p->args[i];
+                for (int end = 0; end < 2; ++end) {
+                    const s32 v = end ? r.hi[static_cast<size_t>(a)] : r.lo[static_cast<size_t>(a)];
+                    bool found = false;
+                    for (int k = 0; k < p->rowCount && !found; ++k) {
+                        found = cell(k, i).lo <= v && v <= cell(k, i).hi;
+                    }
+                    if (!found) {
+                        f.pairedMissing.push_back(r.file + ": argument " + std::to_string(a + 1) + "'s " +
+                                                  (end ? "largest" : "smallest") + " value " + std::to_string(v));
+                    }
+                }
+            }
+            sub.clear();
+            for (int k = 0; k < p->rowCount; ++k) {
+                std::vector<std::vector<s32>> cells(static_cast<size_t>(p->argCount));
+                for (int i = 0; i < p->argCount; ++i) {
+                    auto &c = cells[static_cast<size_t>(i)];
+                    c = {cell(k, i).lo, cell(k, i).hi};
+                    for (s32 v : r.values[static_cast<size_t>(p->args[i])]) {
+                        if (cell(k, i).lo <= v && v <= cell(k, i).hi) {
+                            c.push_back(v);
+                        }
+                    }
+                    std::sort(c.begin(), c.end());
+                    c.erase(std::unique(c.begin(), c.end()), c.end());
+                }
+                std::vector<size_t> at(static_cast<size_t>(p->argCount), 0);
+                for (;;) {
+                    std::vector<s32> one(static_cast<size_t>(p->argCount));
+                    for (int i = 0; i < p->argCount; ++i) {
+                        one[static_cast<size_t>(i)] = cells[static_cast<size_t>(i)][at[static_cast<size_t>(i)]];
+                    }
+                    sub.push_back(std::move(one));
+                    int i = p->argCount - 1;
+                    for (; i >= 0; --i) {
+                        if (++at[static_cast<size_t>(i)] < cells[static_cast<size_t>(i)].size()) {
+                            break;
+                        }
+                        at[static_cast<size_t>(i)] = 0;
+                    }
+                    if (i < 0) {
+                        break;
+                    }
+                }
+            }
+            std::sort(sub.begin(), sub.end());
+            sub.erase(std::unique(sub.begin(), sub.end()), sub.end());
+            if (sub.empty()) {
+                continue; // no row to feed (a list without rows is refused before this; kept safe all the same)
+            }
+            std::vector<std::vector<s32>> values = r.values;
+            std::vector<s32> lo = r.lo, hi = r.hi;
+            for (int i = 0; i < p->argCount; ++i) {
+                auto &v = values[static_cast<size_t>(p->args[i])];
+                v.assign(1, 0);
+                lo[static_cast<size_t>(p->args[i])] = hi[static_cast<size_t>(p->args[i])] = 0;
+            }
+            auto &rowsOf = values[static_cast<size_t>(p->args[0])];
+            for (size_t k = 1; k < sub.size(); ++k) {
+                rowsOf.push_back(static_cast<s32>(k));
+            }
+            hi[static_cast<size_t>(p->args[0])] = static_cast<s32>(sub.size()) - 1;
+            unsigned long long count = 1;
+            for (const auto &v : values) {
+                count = std::min<unsigned long long>(count * v.size(), g_maxEndCombos + 1);
+            }
+            std::vector<std::vector<s32>> rows;
+            if (combos.size() + count <= g_maxEndCombos) {
+                std::vector<size_t> at(static_cast<size_t>(n), 0);
+                for (unsigned long long k = 0; k < count; ++k) {
+                    std::vector<s32> c(static_cast<size_t>(n));
+                    for (int a = 0; a < n; ++a) {
+                        c[static_cast<size_t>(a)] = values[static_cast<size_t>(a)][at[static_cast<size_t>(a)]];
+                    }
+                    rows.push_back(std::move(c));
+                    for (int a = n - 1; a >= 0; --a) {
+                        if (++at[static_cast<size_t>(a)] < values[static_cast<size_t>(a)].size()) {
+                            break;
+                        }
+                        at[static_cast<size_t>(a)] = 0;
+                    }
+                }
+            }
+            else {
+                f.pairedPairwise = true;
+                rows = PairwiseEnds(values, lo, hi);
+                if (combos.size() + rows.size() > g_maxEndCombos) {
+                    f.pairedTooMany = std::max<unsigned long long>(f.pairedTooMany, rows.size());
+                    continue;
+                }
+            }
+            for (std::vector<s32> &c : rows) {
+                const int row = c[static_cast<size_t>(p->args[0])];
+                for (int i = 0; i < p->argCount; ++i) {
+                    c[static_cast<size_t>(p->args[i])] = subValue(row, i);
+                }
+                combos.push_back(std::move(c));
+            }
+        }
+    }
     std::sort(combos.begin(), combos.end());
     combos.erase(std::unique(combos.begin(), combos.end()), combos.end());
+    if (p) {
+        f.endPaired.assign(combos.size(), 0);
+        f.endFaultUnpaired.assign(combos.size(), 0);
+        for (size_t k = 0; k < combos.size(); ++k) {
+            for (int row = 0; row < p->rowCount && !f.endPaired[k]; ++row) {
+                bool same = true;
+                for (int i = 0; i < p->argCount && same; ++i) {
+                    const s32 v = combos[k][static_cast<size_t>(p->args[i])];
+                    same = cell(row, i).lo <= v && v <= cell(row, i).hi;
+                }
+                f.endPaired[k] = same;
+            }
+        }
+    }
     f.endValues.clear();
     for (const auto &c : combos) {
         f.endValues.insert(f.endValues.end(), c.begin(), c.end());
@@ -3956,7 +4221,7 @@ void RunEnds(Session &s, Fn &f)
         for (int a = 0; a < n; ++a) {
             const s32 v = f.endValues[k * static_cast<size_t>(n) + static_cast<size_t>(a)];
             if (a < f.reg->convention.args) {
-                in.args[a] = v;
+                in.args[a] = a < kMaxArgs && f.entries[a] ? EntryValue(*f.entries[a], v) : v;
             }
             else {
                 in.self = ObjectAddress(f, v);
@@ -3964,30 +4229,35 @@ void RunEnds(Session &s, Fn &f)
             inside = inside && (f.bufferSlot[a] || (v >= f.gameMin[a] && v <= f.gameMax[a]));
         }
         feed.Buffers(in);
+        // Paired arguments in no row: not a call the game makes, out of the domain (and not judged).
+        const bool unpaired = f.paired && !f.endPaired[k];
         // The state judged too, before the call (Session::Compare refuses a change it made to the memory), with this
         // and the caller buffers already in place.
         bool state = true;
-        if (inside && f.endsDomain) {
+        if (inside && !unpaired && f.endsDomain) {
             Feed feed(&s);
             state = f.endsDomain(feed, in);
             if (!state && !s.allOurs) {
                 ++f.endsOutByState[static_cast<size_t>(s.phaseIndex)];
             }
         }
-        in.inDomain = inside && state;
-        if (f.endsDomain && inside) {
+        in.inDomain = inside && state && !unpaired;
+        if ((f.endsDomain || f.paired) && inside && !unpaired) {
             f.endInside[k] = 1;
         }
         const long before = st.compared, faultsBefore = st.bothFault;
         const bool go = s.Compare(in);
         if (!s.allOurs && st.compared > before) {
             f.endCompared[k] = 1;
-            if (f.endsDomain && in.inDomain) {
+            if ((f.endsDomain || f.paired) && in.inDomain) {
                 f.endInDomain[k] = 1;
             }
         }
         if (!s.allOurs && !inside && st.bothFault > faultsBefore) {
             f.endFaultOutside[k] = 1;
+        }
+        if (!s.allOurs && inside && unpaired && st.bothFault > faultsBefore) {
+            f.endFaultUnpaired[k] = 1;
         }
         if (!go) {
             break;
@@ -4158,6 +4428,103 @@ void RunFunctions(Session &s, const RunConfig &cfg)
         if (!known || !d.inDomain) {
             s.Fail(std::string("a judgement of the state for the end values is given for ") + d.name +
                    (known ? ", without a function" : ", which is no registration of the build"));
+        }
+    }
+    // The arguments given as entries of a table, onto the functions: a name no registration has is a mistake, as are
+    // an argument the function does not take as a stack value, two for one argument, and a table without entries.
+    for (const ArgEntries &e : cfg.argEntries) {
+        bool known = false;
+        for (const Replaced *r : cfg.registrations) {
+            known = known || std::strcmp(r->name, e.name) == 0;
+        }
+        if (!known) {
+            s.Fail(std::string("an argument given as entries is declared for ") + e.name +
+                   ", which is no registration of the build");
+        }
+        for (Fn &f : s.fns) {
+            if (std::strcmp(f.reg->name, e.name) != 0) {
+                continue;
+            }
+            std::string why;
+            if (e.arg < 0 || e.arg >= f.reg->convention.args || e.arg >= kMaxArgs) {
+                why = "argument number " + std::to_string(e.arg) + " (from 0), of " +
+                      std::to_string(f.reg->convention.args);
+            }
+            else if (f.entries[e.arg]) {
+                why = "argument " + std::to_string(e.arg + 1) + " declared twice";
+            }
+            else if (f.bufferSlot[e.arg]) {
+                why = "argument " + std::to_string(e.arg + 1) + " is a caller buffer";
+            }
+            else if (e.stride == 0 || e.count <= 0 ||
+                     static_cast<unsigned long long>(e.base) +
+                             static_cast<unsigned long long>(e.stride) * static_cast<unsigned long long>(e.count) >
+                         0x80000000ull ||
+                     e.base == 0) {
+                why = "the table (" + Hex(e.base) + ", stride " + std::to_string(e.stride) + ", " +
+                      std::to_string(e.count) + " entries) is empty or not below 0x80000000";
+            }
+            if (!why.empty()) {
+                s.Fail(std::string("the entries of ") + e.name + ": " + why);
+            }
+            else {
+                f.entries[e.arg] = &e;
+            }
+        }
+    }
+    // The paired arguments, onto the functions: as for the judgements, a name no registration has is a mistake; so is
+    // a list without rows (nothing would be in the domain) or arguments the function does not take as stack values.
+    for (const PairedArgs &p : cfg.pairedArgs) {
+        bool known = false;
+        for (const Replaced *r : cfg.registrations) {
+            known = known || std::strcmp(r->name, p.name) == 0;
+        }
+        if (!known) {
+            s.Fail(std::string("paired arguments are given for ") + p.name + ", which is no registration of the build");
+        }
+        for (Fn &f : s.fns) {
+            if (std::strcmp(f.reg->name, p.name) != 0) {
+                continue;
+            }
+            if (f.paired) {
+                s.Fail(std::string("two lists of paired arguments for ") + p.name);
+            }
+            std::string why;
+            if (p.argCount < 2 || p.argCount > f.reg->convention.args || p.argCount > kMaxArgs) {
+                why = std::to_string(p.argCount) + " argument(s) paired, of " +
+                      std::to_string(f.reg->convention.args);
+            }
+            for (int i = 0; why.empty() && i < p.argCount; ++i) {
+                const int a = p.args[i];
+                if (a < 0 || a >= f.reg->convention.args || (i > 0 && a <= p.args[i - 1])) {
+                    why = "argument number " + std::to_string(a) + " (from 0, ascending, each once)";
+                }
+                else if (f.bufferSlot[a]) {
+                    why = "argument " + std::to_string(a + 1) + " is a caller buffer";
+                }
+                else if (f.entries[a]) {
+                    why = "argument " + std::to_string(a + 1) + " is given as entries";
+                }
+            }
+            if (why.empty() && (!p.rows || p.rowCount <= 0)) {
+                why = "no rows";
+            }
+            for (int k = 0; why.empty() && k < p.rowCount; ++k) {
+                for (int i = 0; why.empty() && i < p.argCount; ++i) {
+                    const PairedValue &c = p.rows[static_cast<size_t>(k) * static_cast<size_t>(p.argCount) +
+                                                  static_cast<size_t>(i)];
+                    if (c.lo > c.hi) {
+                        why = "row " + std::to_string(k + 1) + ", argument " + std::to_string(p.args[i] + 1) + ": " +
+                              std::to_string(c.lo) + " .. " + std::to_string(c.hi) + " holds no value";
+                    }
+                }
+            }
+            if (!why.empty()) {
+                s.Fail(std::string("the paired arguments of ") + p.name + ": " + why);
+            }
+            else {
+                f.paired = &p;
+            }
         }
     }
     for (Fn &f : s.fns) {
@@ -4418,6 +4785,8 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     cfg.objects = o.objects;
     cfg.bufferArgs = o.bufferArgs;
     cfg.endsDomain = o.endsDomain;
+    cfg.pairedArgs = o.pairedArgs;
+    cfg.argEntries = o.argEntries;
     cfg.unreachedMarks = o.unreachedMarks;
     cfg.kindRules = o.kindRules;
     for (const TestFunction &t : o.functions) {
@@ -4884,6 +5253,12 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     }
     for (int i = 0; i < game.endsDomainCount; ++i) {
         cfg.endsDomain.push_back(game.endsDomain[i]);
+    }
+    for (int i = 0; i < game.pairedArgCount; ++i) {
+        cfg.pairedArgs.push_back(game.pairedArgs[i]);
+    }
+    for (int i = 0; i < game.argEntryCount; ++i) {
+        cfg.argEntries.push_back(game.argEntries[i]);
     }
     for (int i = 0; i < game.unreachedMarkCount; ++i) {
         cfg.unreachedMarks.push_back(game.unreachedMarks[i]);

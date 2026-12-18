@@ -46,6 +46,9 @@
 #include "core/ui/side_extras.h"
 #include "games/emperor/site.h"
 #include "games/emperor/save_window.h"
+#include "games/emperor/deterministic.h"
+#include "games/emperor/deterministic_trace.h"
+#include "games/emperor/save_at.h"
 #include "games/emperor/smoke.h"
 #include "games/emperor/ui_fixes.h"
 #include "core/scroll/zoom.h"
@@ -148,7 +151,7 @@ void SetListedElsewhere(const int *, int) {}
 namespace core::diag::autorun { // the smoke test is not started here (its own test: test_autorun)
 bool Start(const Game &) { return false; }
 void Frame() {}
-bool Requested() { return false; } // core/sim/message_list: a player's start
+bool Requested() { return GetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", nullptr, 0) != 0; } // save_at_day sets it
 } // namespace core::diag::autorun
 
 namespace core::capture {
@@ -2332,6 +2335,299 @@ void SmokeActions()
     Check(x == 192 && y == 144, "smoke dialog offset (dialog_offset_x / _y)");
 }
 
+// --- A deterministic run (games/emperor/deterministic): off without the variable; D1 one tick a frame with the
+// real-time test passed; D2 the game's random state in a tick is the simulation's, whatever happened between ticks;
+// D3 the same for the C runtime's rand (a fake thread state here); D4 the frame timers on game time.
+unsigned g_fakeCrt = 0;
+unsigned *FakeCrt() { return &g_fakeCrt; }
+int g_fakeDue = 0;
+int FakeDue() { return g_fakeDue; }
+void FakeTimers() // as frame_timers_update: flag i when now >= last + 20 i
+{
+    for (int i = 0; i < 51; ++i) {
+        At<BYTE>(0x8901cc + i) = 0;
+        if (At<DWORD>(0x1156dec) >= At<DWORD>(0x890100 + 4 * i) + 20u * i) {
+            At<BYTE>(0x8901cc + i) = 1;
+            At<DWORD>(0x890100 + 4 * i) = At<DWORD>(0x1156dec);
+        }
+    }
+}
+
+void DeterministicRun()
+{
+    namespace dt = emperor::deterministic;
+    const DWORD rnd = 0x10c6f8c, iv1 = 0x10c714c, iv2 = 0x10c7148, lastTick = 0x115f540, frameTime = 0x1156dec;
+    dt::SetCrtState(&FakeCrt);
+    SetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", L"x");
+    SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC", nullptr);
+    dt::Reset();
+    Check(!dt::On(), "deterministic: off without the variable");
+    g_fakeDue = 3;
+    Check(dt::Due(&FakeDue) == 3, "deterministic off: sim_tick_due's own answer");
+    At<int>(iv1) = 11;
+    dt::TickEnter();
+    Check(At<int>(iv1) == 11, "deterministic off: a tick changes nothing");
+    dt::TickLeave();
+    SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC", L"2");
+    dt::Reset();
+    Check(!dt::On(), "deterministic: a value other than 1: off");
+
+    SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC", (L"0" + std::wstring(399, L' ')).c_str());
+    dt::Reset();
+    Check(!dt::On(), "deterministic: 0 padded to 400 as a test runner gives it: off");
+    SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC", (L"1" + std::wstring(399, L' ')).c_str());
+    dt::Reset();
+    Check(dt::On(), "deterministic: 1 padded to 400 as a test runner gives it: on");
+
+    // D1
+    At<DWORD>(lastTick) = 0;
+    g_fakeDue = 4;
+    Check(dt::Due(&FakeDue) == 1, "D1: four ticks owed: one");
+    g_fakeDue = 0;
+    Check(dt::Due(&FakeDue) == 0, "D1: none (paused, a message): none");
+    Check(At<DWORD>(lastTick) + 100000 - GetTickCount() < 1000,
+          "D1: the last tick time put 100 s in the past before the game's test");
+
+    // D2, D3: a load, then ticks with other code moving the states in between
+    for (DWORD a = rnd; a < 0x10c7150; a += 4) {
+        At<DWORD>(a) = a; // the loaded state
+    }
+    g_fakeCrt = 777; // srand(time) at the start: anything
+    dt::AfterLoad();
+    auto tickRun = [&](int outsideMoves) { // between ticks: the drawing turns both; in the tick: the simulation does
+        At<int>(iv1) = At<int>(iv1) + outsideMoves;
+        At<int>(iv2) = At<int>(iv2) - outsideMoves;
+        g_fakeCrt += 5 * outsideMoves;
+        dt::TickEnter();
+        const int seen1 = At<int>(iv1), seen2 = At<int>(iv2);
+        const unsigned seenCrt = g_fakeCrt;
+        At<int>(iv1) = At<int>(iv1) + 1; // the simulation's own use
+        At<int>(iv2) = At<int>(iv2) + 2;
+        g_fakeCrt = g_fakeCrt * 3 + 1;
+        dt::TickLeave();
+        return std::to_string(seen1) + "/" + std::to_string(seen2) + "/" + std::to_string(seenCrt);
+    };
+    const std::string a1 = tickRun(0), a2 = tickRun(7), a3 = tickRun(1);
+    const int afterA = At<int>(iv1);
+    Check(a1 == std::to_string(iv1) + "/" + std::to_string(iv2) + "/1",
+          "D2, D3: the first tick sees the loaded random state and rand's fixed seed 1");
+    for (DWORD a = rnd; a < 0x10c7150; a += 4) {
+        At<DWORD>(a) = a;
+    }
+    g_fakeCrt = 12345; // another start time
+    dt::AfterLoad();
+    const std::string b1 = tickRun(3), b2 = tickRun(0), b3 = tickRun(9);
+    Check(a1 == b1 && a2 == b2 && a3 == b3,
+          "D2, D3: the ticks see the same states however much other code turned them between ticks");
+    Check(At<int>(iv1) != afterA, "D2: between ticks the outside state is back (the outside moves differ)");
+    dt::TickLeave();
+    Check(At<int>(iv1) != afterA, "D2: a tick's end with no start swaps nothing");
+
+    // D4: the timers on game time, from one common start
+    for (int i = 0; i < 51; ++i) {
+        At<DWORD>(0x890100 + 4 * i) = 0x70000000 + 1000 * i; // real times from before the mode: anything
+    }
+    At<DWORD>(frameTime) = 0x80000000;
+    dt::Timers(&FakeTimers);
+    Check(At<BYTE>(0x8901cc + 0) == 1 && At<BYTE>(0x8901cc + 1) == 0,
+          "D4: the first call: every timer starts at the same time (only timer 0, period 0, set)");
+    Check(At<DWORD>(frameTime) == 0x80000000u, "D4: frame_time is the real one again after the call");
+    At<DWORD>(frameTime) = 0x80123456; // much later in real time, no tick run
+    dt::Timers(&FakeTimers);
+    Check(At<BYTE>(0x8901cc + 1) == 0, "D4: real time passing without a tick sets no timer");
+    tickRun(0); // one tick: 20 ms of game time
+    dt::Timers(&FakeTimers);
+    Check(At<BYTE>(0x8901cc + 1) == 1 && At<BYTE>(0x8901cc + 2) == 0, "D4: one tick later: the 20 ms timer set");
+
+    SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC", nullptr);
+    dt::Reset();
+    dt::SetCrtState(nullptr);
+}
+
+// --- A deterministic run's trace (games/emperor/deterministic_trace): the figures' update call wrapped (the wrapper
+// run for real on a made-up figure), the records of a tick's start and end, each update, and a change between ticks.
+int g_traceUpdates = 0;
+void __attribute__((thiscall)) TraceUpdate(BYTE *figure) // a figure's update, virtual +0x28
+{
+    ++g_traceUpdates;
+    figure[8] = static_cast<BYTE>(figure[8] + 7);
+}
+
+void DeterministicTrace()
+{
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // a fault in the wrapper must not lose the lines before it
+    namespace tr = emperor::deterministic_trace;
+    using R = tr::Record;
+    const DWORD call = 0x4e2902;
+    const BYTE code[10] = {0x8b, 0x06, 0x83, 0xc4, 0x04, 0x8b, 0xce, 0xff, 0x50, 0x28};
+    for (int i = 0; i < 10; ++i) {
+        At<BYTE>(call + i) = code[i];
+    }
+    static void *vtable[16] = {};
+    vtable[0x28 / 4] = reinterpret_cast<void *>(&TraceUpdate);
+    static BYTE figs[3][tr::kObjectSize] = {};
+    static BYTE *slots[3] = {figs[0], figs[1], figs[2]};
+    for (auto &f : figs) {
+        void *v = vtable;
+        std::memcpy(f, &v, 4);
+    }
+    figs[1][0x12] = 9;
+    At<BYTE *const *>(0x10315e0) = slots;
+    At<BYTE *const *>(0x10315e4) = slots + 3;
+    wchar_t path[MAX_PATH];
+    GetTempPathW(MAX_PATH, path);
+    std::wcscat(path, L"impressions_deterministic_trace_test.bin");
+
+    SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC_TRACE", nullptr);
+    Check(!tr::Attach() && !tr::On(), "trace: off without the variable");
+    SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC_TRACE", (std::wstring(path) + std::wstring(300, L' ')).c_str());
+    Check(tr::Attach() && tr::On(), "trace: on with a path padded as a test runner gives it");
+    Check(At<BYTE>(call) == 0x83 && At<BYTE>(call + 3) == 0x8b && At<BYTE>(call + 5) == 0xe8,
+          "trace: the site keeps add esp, 4 and mov ecx, esi, then calls the wrapper");
+    if (!tr::On() || At<BYTE>(call + 5) != 0xe8) {
+        SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC_TRACE", nullptr);
+        return; // no wrapper to run
+    }
+    DWORD rel = 0;
+    for (int i = 0; i < 4; ++i) {
+        rel |= static_cast<DWORD>(At<BYTE>(call + 6 + i)) << (8 * i);
+    }
+    using Wrapper = void(__attribute__((thiscall)) *)(BYTE *);
+    const auto wrapper = reinterpret_cast<Wrapper>(call + g_imageShift + 10 + rel);
+
+    BYTE random[16] = {1, 2, 3};
+    tr::Enter(1, random, sizeof(random), 5);
+    At<DWORD>(0x10aeee4) = 1;
+    wrapper(figs[1]); // as the loop does for slot 1: the figure's own update, between Before and After
+    Check(g_traceUpdates == 1 && figs[1][8] == 7, "trace: the wrapper runs the figure's own update once");
+    tr::Leave(1, random, sizeof(random), 6);
+    figs[2][0x30] = 0x55; // between ticks
+    figs[2][0x40] = 0x66;
+    tr::Enter(2, random, sizeof(random), 6);
+    tr::Leave(2, random, sizeof(random), 6);
+    tr::Close();
+
+    std::vector<R> rec;
+    if (FILE *f = _wfopen(path, L"rb")) {
+        R r{};
+        while (std::fread(&r, sizeof(r), 1, f) == 1) {
+            rec.push_back(r);
+        }
+        std::fclose(f);
+    }
+    DeleteFileW(path);
+    Check(rec.size() == 6, "trace: six records (start, update, end, start, a change between ticks, end)");
+    if (rec.size() == 6) {
+        Check(rec[0].type == tr::kEnter && rec[0].tick == 1 && rec[0].b == 5, "trace: a tick's start with rand's state");
+        Check(rec[1].type == tr::kUpdate && rec[1].slot == 1 && rec[1].state == 9 && rec[1].b != rec[1].c &&
+                  rec[1].d == 7 && rec[1].a == reinterpret_cast<DWORD>(vtable),
+              "trace: the update: slot, state, class, the object changed, +8 after");
+        Check(rec[2].type == tr::kLeave && rec[3].type == tr::kEnter && rec[3].tick == 2, "trace: end, then start");
+        Check(rec[4].type == tr::kOutside && rec[4].slot == 2 && rec[4].a == 0x30 && rec[4].b == 0x40 &&
+                  rec[4].c == 2,
+              "trace: the change between ticks: the slot, first and last offset, two bytes");
+        Check(rec[0].d != rec[3].d, "trace: the figures' hash moves with them");
+    }
+    SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC_TRACE", nullptr);
+}
+
+// --- An automatic run's save at a day (games/emperor/save_at): the variable, the day count from the first tick, the
+// request and the file name at the right tick, the broken loop bound. The game's sim_after_tick is not called here:
+// BeforeTick, the text select and AfterTick are driven as the detour drives them.
+void SaveAtDay()
+{
+    namespace sa = emperor::save_at;
+    sa::Asked a;
+    Check(sa::Parse(L"off", &a) && !a.on, "save at: off parses, nothing asked");
+    Check(sa::Parse(L"90", &a) && a.on && a.days == 90 && !a.brk, "save at: 90");
+    Check(sa::Parse(L"90,break", &a) && a.on && a.days == 90 && a.brk, "save at: 90,break");
+    Check(!sa::Parse(L"0", &a) && !sa::Parse(L"-3", &a) && !sa::Parse(L"90,brake", &a) && !sa::Parse(L"", &a) &&
+              !sa::Parse(L"9x", &a) && !sa::Parse(L"100001", &a),
+          "save at: 0, negative, a wrong word, empty, junk and too many days are refused");
+
+    const DWORD days = 0xc82ef4, request = 0x13125ec, ticks = 0x115f550, selected = 0x10c73c8, bound = 0x4e2947;
+    const BYTE cmp2000[5] = {0xe8, 0xb4, 0x22, 0x07, 0x00}; // call 0x554c00 (the list's size)
+    char why[200] = "";
+    auto run = [&](const wchar_t *value) {
+        SetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", L"x");
+        SetEnvironmentVariableW(L"IMPRESSIONS_SAVE_AT", value);
+        for (int i = 0; i < 5; ++i) {
+            At<BYTE>(bound + i) = cmp2000[i];
+        }
+        At<int>(days) = 100;
+        At<int>(request) = 1;
+        At<int>(ticks) = 5000;
+        sa::Attach();
+    };
+    auto tick = [&](bool ran, bool newDay) { // one call of sim_after_tick: a tick that ran or a load's call
+        if (ran) {
+            At<int>(ticks) = At<int>(ticks) + 1;
+        }
+        if (newDay) {
+            At<int>(days) = At<int>(days) + 1;
+        }
+        sa::BeforeTick();
+        const char *name = sa::Text(53, 3, "autosave_1.sav"); // the game asks for its file name (it saves or not)
+        const bool asked = At<int>(request) == 0;
+        if (asked) {
+            Check(std::strcmp(name, "compare.sav") == 0 &&
+                      std::strcmp(At<const char *>(selected), "compare.sav") == 0,
+                  "save at: the file name compare.sav, also where the game reads it");
+            At<int>(request) = 1; // the game saved
+        }
+        sa::AfterTick();
+        return asked;
+    };
+
+    run(L"3");
+    Check(sa::Wait("saved", why, sizeof(why)) == 0, "save at 3: waiting");
+    Check(!tick(false, false) && !tick(false, false), "save at: a load's calls (no tick) start nothing");
+    Check(!tick(true, false), "save at: the first tick that ran sets the start (day 100)");
+    Check(!tick(true, true) && !tick(true, true), "save at: day 1 and 2 passed: no save");
+    Check(std::strcmp(sa::Text(53, 3, "autosave_1.sav"), "autosave_1.sav") == 0,
+          "save at: the game's own name while no save is under way");
+    Check(tick(true, true), "save at: day 3 passed: the request set to 0 at that tick");
+    Check(sa::Wait("saved", why, sizeof(why)) == 1, "save at: saved");
+    Check(!tick(true, true), "save at: only once");
+    Check(At<BYTE>(bound) == 0xe8 && At<BYTE>(bound + 1) == 0xb4, "save at without break: the loop bound untouched");
+    Check(sa::Wait("other", why, sizeof(why)) == -1, "save at: an unknown condition never holds");
+
+    run(L"4,break");
+    tick(true, false);
+    tick(true, true);
+    Check(At<BYTE>(bound) == 0xe8, "save at 4,break: day 1: the bound still the list's size");
+    tick(true, true);
+    Check(At<BYTE>(bound) == 0xb8 && At<BYTE>(bound + 1) == 0xe8 && At<BYTE>(bound + 2) == 0x03,
+          "save at 4,break: day 2: the bound 1000 (mov eax, 1000)");
+    tick(true, true);
+    Check(tick(true, true) && sa::Wait("saved", why, sizeof(why)) == 1, "save at 4,break: saved on day 4");
+
+    run(L"4,break");
+    At<BYTE>(bound + 1) = 0xb5;
+    sa::Attach();
+    Check(sa::Wait("saved", why, sizeof(why)) == -1 && std::strstr(why, "loop bound"),
+          "save at break: another loop bound refuses at once");
+
+    run(L"soon");
+    Check(sa::Wait("saved", why, sizeof(why)) == -1 && std::strstr(why, "is not off"), "save at: a wrong value refused");
+    run(L"off    ");
+    Check(sa::Wait("saved", why, sizeof(why)) == -1 && !tick(true, true), "save at: off (padded): nothing, never saved");
+
+    run(L"2");
+    tick(true, false);
+    tick(true, true);
+    At<int>(days) = At<int>(days) + 1;
+    sa::BeforeTick();
+    sa::AfterTick(); // the game did not ask for the file name
+    Check(sa::Wait("saved", why, sizeof(why)) == -1 && std::strstr(why, "did not ask"),
+          "save at: a save the game did not write by our name fails the wait");
+
+    SetEnvironmentVariableW(L"IMPRESSIONS_SAVE_AT", nullptr);
+    SetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", nullptr);
+    sa::Attach();
+    Check(sa::Wait("saved", why, sizeof(why)) == -1, "save at: no variable, nothing asked");
+}
+
 // --- The notice boxes with core/ui/notice. city_warning_show_text(text, flag) is
 // __cdecl (2 arguments, ret), text_get_width __cdecl (2); image_get_id __thiscall (ecx = the image table, 1 argument,
 // ret 4): the fakes are the same (__fastcall with an unused edx for __thiscall).
@@ -3437,7 +3733,8 @@ void SaveWindowConfirm()
 
 const Scenario kScenarios[] = {
     {"save_window_confirm", &SaveWindowConfirm},
-    {"smoke_actions", &SmokeActions},
+    {"smoke_actions", &SmokeActions}, {"save_at_day", &SaveAtDay}, {"deterministic_run", &DeterministicRun},
+    {"deterministic_trace", &DeterministicTrace},
     {"render_ok", &RenderOk},       {"render_fault", &RenderFault},
     {"convert_fault", &ConvertFault}, {"direction_fault", &DirectionFault},
     {"drag_fault", &DragFault},     {"switch_fault", &SwitchFault},

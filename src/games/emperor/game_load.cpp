@@ -2,6 +2,7 @@
 #include "games/emperor/game_load.h"
 
 #include "core/log.h"
+#include "games/emperor/deterministic.h"
 #include "games/emperor/player_city.h"
 #include "games/emperor/site.h"
 #include "games/emperor/zoom.h"
@@ -22,6 +23,7 @@ int __cdecl SaveGameLoad_detour(int path, int flag)
     const int r = Original(o_SaveGameLoad, kSaveGameLoad)(path, flag);
     emperor::player_city::AfterLoad();
     emperor::zoom::OnGameLoaded();
+    emperor::deterministic::AfterLoad(); // a deterministic run: the simulation's random states start here
     return r;
 }
 

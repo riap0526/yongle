@@ -10,6 +10,8 @@
 // month-end job sets the request to 2 in months 1 and 7 (0x4ac918). The month moves at 0x4ac7a3 (past 11 back to 0);
 // the year [0xd623fc] goes up when the month has just become the value 0x4f8d50 returns, always 1 (0x4ac7d5).
 #include "games/emperor/autosave.h"
+#include "games/emperor/deterministic.h"
+#include "games/emperor/save_at.h"
 
 #include "core/diag/guard.h"
 #include "core/log.h"
@@ -66,12 +68,16 @@ as::TextSelectOriginal o_TextSelect = nullptr;
 
 void __cdecl AfterTick_detour()
 {
+    emperor::save_at::BeforeTick(); // an automatic run's save at a day (only when one asked for it)
     as::AfterTick(kLayout, Original(o_AfterTick, kAfterTick));
+    emperor::save_at::AfterTick();
+    emperor::deterministic::TickLeave(); // after everything of the tick (the save at a day included)
 }
 
 const char *__cdecl TextSelect_detour(int group, int index)
 {
-    return as::TextSelect(kLayout, group, index, Original(o_TextSelect, kTextSelect));
+    return emperor::save_at::Text(group, index,
+                                  as::TextSelect(kLayout, group, index, Original(o_TextSelect, kTextSelect)));
 }
 
 } // namespace
@@ -101,6 +107,7 @@ void Attach()
         return;
     }
     as::Attach(kLayout, true, nullptr);
+    emperor::save_at::Attach();
 }
 
 const Detour *Detours(int *count)

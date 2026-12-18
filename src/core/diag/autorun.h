@@ -40,6 +40,9 @@
 //                        0..227; a __thiscall function's this first); it runs in parts on the following frames. An
 //                        error when it cannot be started.
 //   wait scan            until that scan is done (an error when it was invalid or none was started)
+//   wait game <name>     until the game layer's condition of that name holds (Game::waits lists them; an error when
+//                        the game layer says it never will). While it waits, a screen other than the city that stays
+//                        30 frames gets a right click, as while a trace records (a city message stops the ticks)
 //   trace click <x> <y>  while the trace records: a message that two right clicks did not close (one with buttons)
 //                        gets a left click at that point of the display mode (its button), the mouse moved back after
 //                        it; also an event in the trace
@@ -71,10 +74,19 @@ struct Game {
     bool (*action)(const char *name, char *why, int size) = nullptr;
     // Optional: where the game's 640 x 480 dialog area starts on the display mode (step "click dialog").
     void (*dialogOffset)(int *x, int *y) = nullptr;
+    // Optional: the game layer's conditions (step "wait game <name>"), their names separated by spaces, and the
+    // function that checks one on the game thread after the game's frame: 1 it holds, 0 not yet, -1 it never will
+    // (why for the log).
+    const char *waits = nullptr;
+    int (*wait)(const char *name, char *why, int size) = nullptr;
+    // Optional: while a "wait game" step waits, the point on the display mode to left-click when two right clicks
+    // did not close a screen other than the city (e.g. a message with buttons): false when the game layer knows
+    // none. Called on the game thread after the game's frame.
+    bool (*messageClick)(long *x, long *y) = nullptr;
 };
 
 enum class Op { WaitScreen, WaitFrames, WaitMs, WaitTicks, Shot, Report, Quit, Action, Click, RClick, WaitTrace, ReimplScan,
-                WaitScan };
+                WaitScan, WaitGame };
 
 struct Step {
     Op op;
@@ -94,10 +106,10 @@ struct Script {
 };
 
 // Reads the script text; the main menu and city names become the game's screen numbers; "game <action>" must name
-// one of actions (space-separated; nullptr: none). false with a message (line number and why) when a line is not
-// understood.
+// one of actions and "wait game <name>" one of waits (space-separated; nullptr: none). false with a message (line
+// number and why) when a line is not understood.
 bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, std::string *error,
-           const char *actions = nullptr);
+           const char *actions = nullptr, const char *waits = nullptr);
 
 // From the game layer's attach: reads IMPRESSIONS_AUTORUN (trailing spaces dropped: a trace run pads it to one
 // length, core/diag/trace.h) and the script. Returns whether the autorun is on.

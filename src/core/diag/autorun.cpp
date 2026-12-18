@@ -375,20 +375,38 @@ bool RunStep(const Step &s)
         }
         return false;
     }
+    case Op::WaitGame: {
+        char why[200] = "the game layer has no conditions";
+        const int r = g_game.wait ? g_game.wait(s.name.c_str(), why, sizeof(why)) : -1;
+        if (r > 0) {
+            return true;
+        }
+        if (r < 0) {
+            char buf[260];
+            std::snprintf(buf, sizeof(buf), "wait game %s: never: %s", s.name.c_str(), why);
+            Finish("error", buf);
+            Quit("error");
+        }
+        return false;
+    }
     }
     return true;
 }
 
-// While a tick trace records: a screen other than the city (a city message stops the ticks) gets a right click once it
-// has stayed kTraceOffCityFrames frames, held kClickFrames frames. Counted in frames only (never in ms), so that two
-// runs click at the same frame; each step is an event in the trace.
+// While a tick trace records, or a "wait game" step waits: a screen other than the city (a city message stops the
+// ticks) gets a right click once it has stayed kTraceOffCityFrames frames, held kClickFrames frames. Counted in frames
+// only (never in ms), so that two runs click at the same frame; with a trace each step is an event in the trace.
 constexpr long kTraceOffCityFrames = 30;
 long g_offCity = 0;
 int g_traceClick = 0; // 0 none, 1 right button pressed, 2 left button pressed (trace click), 3 left released
-int g_rightThisTime = 0; // right clicks since the screen left the city
+int g_rightThisTime = 0; // right clicks since the screen left the city (or since the last left click)
+int g_clicksThisTime = 0; // all clicks since the screen left the city
 long g_traceClickFrames = 0;
+unsigned long g_traceClickMs = 0; // when the step of the click under way began (a wait only: see below)
 long g_traceClicks = 0;
 bool g_wasInCity = false;
+long g_leftX = 0, g_leftY = 0; // where the left click under way was pressed
+constexpr int kWaitClicks = 20; // a "wait game" step gives up when a screen stays after this many clicks
 
 void TraceMessages()
 {
@@ -397,18 +415,23 @@ void TraceMessages()
         return;
     }
     const bool city = g_game.screen() == g_game.cityScreen;
-    if (!tr::Recording() || std::strcmp(tr::State(), "recording") != 0) {
-        g_wasInCity = city; // from the first tick recorded on (not while the game loads)
+    const bool tracing = tr::Recording() && std::strcmp(tr::State(), "recording") == 0;
+    const bool waiting = g_step < g_script.steps.size() && g_script.steps[g_step].op == Op::WaitGame;
+    if (!tracing && !waiting && g_traceClick == 0) { // a click under way is finished first (its button released)
+        g_wasInCity = city; // from the first tick recorded on, or the wait's start (not while the game loads)
         g_offCity = 0;
         return;
     }
-    if (city != g_wasInCity) {
+    if (city != g_wasInCity && tracing) {
         tr::Note(city ? tr::Event::BackInCity : tr::Event::LeftCity);
     }
     g_wasInCity = city;
     if (g_traceClick != 0) { // a click under way: released kClickFrames frames after it was pressed
-        if (++g_traceClickFrames >= kClickFrames) {
+        // A trace counts frames only; a wait also lets kClickMs pass, as a click step does: while a message is open
+        // the frames can come so fast that the game would not see the button held.
+        if (++g_traceClickFrames >= kClickFrames && (tracing || g_hooks.nowMs() - g_traceClickMs >= kClickMs)) {
             g_traceClickFrames = 0;
+            g_traceClickMs = g_hooks.nowMs();
             if (g_traceClick == 3) { // the left button released kClickFrames frames ago, where it was pressed (the
                                      // game sees a click by comparing frames): the mouse back where it is held
                 if (g_hooks.sendMouse) {
@@ -418,7 +441,7 @@ void TraceMessages()
             }
             else if (g_traceClick == 2) {
                 if (g_hooks.sendMouse) {
-                    g_hooks.sendMouse(WM_LBUTTONUP, 0, g_script.traceClickX, g_script.traceClickY);
+                    g_hooks.sendMouse(WM_LBUTTONUP, 0, g_leftX, g_leftY);
                 }
                 g_traceClick = 3;
             }
@@ -432,35 +455,65 @@ void TraceMessages()
         }
         return;
     }
+    if (!tracing && !waiting) { // the click that was under way is done
+        g_offCity = 0;
+        return;
+    }
     if (city) {
         g_offCity = 0;
         g_rightThisTime = 0;
+        g_clicksThisTime = 0;
         return;
     }
     if (++g_offCity < kTraceOffCityFrames) {
         return;
     }
     ++g_traceClicks;
-    const bool left = g_script.traceClick && g_rightThisTime >= 2; // two right clicks did not close it
+    bool left = false; // two right clicks did not close it: a left click at the script's or the game layer's point
+    if (g_rightThisTime >= 2) {
+        if (tracing && g_script.traceClick) {
+            left = true;
+            g_leftX = g_script.traceClickX;
+            g_leftY = g_script.traceClickY;
+        }
+        else if (!tracing && g_game.messageClick) {
+            left = g_game.messageClick(&g_leftX, &g_leftY);
+        }
+    }
+    if (!tracing && g_clicksThisTime >= kWaitClicks) { // nothing closes it: no use waiting for the timeout
+        char why[160];
+        std::snprintf(why, sizeof(why), "wait game: screen 0x%02x stayed after %d clicks (%s)", g_game.screen(),
+                      g_clicksThisTime, g_game.messageClick ? "right, and left where the game layer had a point" :
+                                                              "right; the game layer gives no point to left-click");
+        LogGameState(why);
+        Finish("error", why);
+        Quit("error");
+        return;
+    }
     if (g_traceClicks <= 20 || g_traceClicks % 100 == 0) {
-        char what[120];
-        std::snprintf(what, sizeof(what), "trace: %s click%s (screen 0x%02x for %ld frames)", left ? "left" : "right",
-                      left ? " at the script's point" : "", g_game.screen(), g_offCity);
+        char what[160];
+        std::snprintf(what, sizeof(what), "%s: %s click%s (screen 0x%02x for %ld frames)", tracing ? "trace" : "wait game",
+                      left ? "left" : "right", left ? (tracing ? " at the script's point" : " at the game's point") : "",
+                      g_game.screen(), g_offCity);
         LogGameState(what);
     }
-    tr::Note(left ? tr::Event::LeftClick : tr::Event::RightClick);
+    if (tracing) {
+        tr::Note(left ? tr::Event::LeftClick : tr::Event::RightClick);
+    }
     if (g_hooks.sendMouse) {
         if (left) {
-            g_hooks.sendMouse(WM_MOUSEMOVE, 0, g_script.traceClickX, g_script.traceClickY);
-            g_hooks.sendMouse(WM_LBUTTONDOWN, MK_LBUTTON, g_script.traceClickX, g_script.traceClickY);
+            g_hooks.sendMouse(WM_MOUSEMOVE, 0, g_leftX, g_leftY);
+            g_hooks.sendMouse(WM_LBUTTONDOWN, MK_LBUTTON, g_leftX, g_leftY);
         }
         else {
             g_hooks.sendMouse(WM_RBUTTONDOWN, MK_RBUTTON, g_mouseX, g_mouseY);
         }
     }
     g_rightThisTime = left ? 0 : g_rightThisTime + 1;
+    ++g_clicksThisTime;
     g_traceClick = left ? 2 : 1;
     g_traceClickFrames = 0;
+    g_traceClickMs = g_hooks.nowMs();
 }
 
 void FrameGuarded(void *)
@@ -525,12 +578,14 @@ void FrameGuarded(void *)
 
 } // namespace
 
-bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, std::string *error, const char *actions)
+bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, std::string *error, const char *actions,
+           const char *waits)
 {
-    auto known = [actions](const std::string &name) {
-        const std::string list = std::string(" ") + (actions ? actions : "") + " ";
+    auto listed = [](const char *names, const std::string &name) {
+        const std::string list = std::string(" ") + (names ? names : "") + " ";
         return list.find(" " + name + " ") != std::string::npos;
     };
+    auto known = [&](const std::string &name) { return listed(actions, name); };
     out->steps.clear();
     out->timeoutSeconds = 120;
     out->trace = core::diag::trace::Config{};
@@ -617,6 +672,9 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
         else if (w[0] == "wait" && w.size() == 2 && w[1] == "scan") {
             s.op = Op::WaitScan;
         }
+        else if (w[0] == "wait" && w.size() == 3 && w[1] == "game" && listed(waits, w[2])) {
+            s.op = Op::WaitGame, s.name = w[2];
+        }
         else if (w[0] == "reimpl" && w.size() >= 3 && w[1] == "scan") {
             s.op = Op::ReimplScan;
             for (std::size_t k = 2; k < w.size(); ++k) {
@@ -696,8 +754,9 @@ bool StartWith(const Game &game, const char *scriptText, const Hooks &hooks)
     g_traceClick = 0;
     g_traceClicks = 0;
     g_rightThisTime = 0;
+    g_clicksThisTime = 0;
     g_wasInCity = false;
-    if (!Parse(scriptText, game.mainMenuScreen, game.cityScreen, &g_script, &error, game.actions)) {
+    if (!Parse(scriptText, game.mainMenuScreen, game.cityScreen, &g_script, &error, game.actions, game.waits)) {
         g_on = false;
         g_state = "error";
         core_log("AUTORUN: error: the script: %s; the game runs as without it", error.c_str());

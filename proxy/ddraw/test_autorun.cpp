@@ -152,6 +152,32 @@ void DialogOffset(int *x, int *y)
     *x = 192, *y = 144;
 }
 const ar::Game kGameWithActions{&Screen, 0x00, 0x01, &Ticks, &Quit, nullptr, "win lose", &Action, &DialogOffset};
+// The game layer's conditions ("wait game saved"): g_waitResult is what it answers.
+int g_waitResult = 0;
+int g_waitAsked = 0;
+int Wait(const char *name, char *why, int size)
+{
+    ++g_waitAsked;
+    if (std::strcmp(name, "saved") != 0 || g_waitResult < 0) {
+        std::snprintf(why, size, "test: never");
+        return -1;
+    }
+    return g_waitResult;
+}
+const ar::Game kGameWithWaits{&Screen, 0x00, 0x01, &Ticks, &Quit, nullptr, "win lose", &Action, &DialogOffset, "saved",
+                              &Wait};
+// The game layer's point on a message with buttons: g_messagePoint says whether it has one.
+bool g_messagePoint = false;
+bool MessageClick(long *x, long *y)
+{
+    if (!g_messagePoint) {
+        return false;
+    }
+    *x = 700, *y = 900;
+    return true;
+}
+const ar::Game kGameWithMessage{&Screen, 0x00, 0x01, &Ticks, &Quit, nullptr, "win lose", &Action, &DialogOffset,
+                                "saved", &Wait, &MessageClick};
 const ar::Hooks kMouseHooks{&Now, &Shot, &Report, &Saved, &CanShoot, &Hold, &Send, &ModeSize};
 
 void Reset()
@@ -163,6 +189,8 @@ void Reset()
     g_held = false, g_heldX = g_heldY = -1, g_modeKnown = true;
     g_actionsDone.clear();
     g_actionOk = true;
+    g_waitResult = 0, g_waitAsked = 0;
+    g_messagePoint = false;
 }
 
 void Frames(int n)
@@ -444,6 +472,82 @@ int main()
         Frames(2);
         Check(g_quits == 1 && std::string(ar::State()) == "error" && g_mouse.empty(),
               "a click with no display mode: error, nothing sent");
+    }
+
+    // --- wait game <name>: the game layer's condition; while it waits, a message for 30 frames gets a right click
+    {
+        ar::Script s;
+        std::string e;
+        Check(ar::Parse("wait game saved\n", 0, 1, &s, &e, "win", "saved") && s.steps.size() == 1 &&
+                  s.steps[0].op == ar::Op::WaitGame && s.steps[0].name == "saved",
+              "wait game saved: a condition the game layer has");
+        Check(!ar::Parse("wait game later\n", 0, 1, &s, &e, "win", "saved"), "wait game with an unknown name: refused");
+        Check(!ar::Parse("wait game saved\n", 0, 1, &s, &e, "win"), "wait game with no conditions: refused");
+        Check(!ar::Parse("game saved\n", 0, 1, &s, &e, "win", "saved"), "a condition is not an action");
+
+        Reset();
+        Check(ar::StartWith(kGameWithWaits, "wait city\nwait game saved\nquit\n", kMouseHooks), "a wait game script");
+        g_screen = 0x05;
+        Frames(40);
+        Check(g_mouse.empty() && g_waitAsked == 0, "before the city: no click, the condition not asked yet");
+        g_screen = 0x01;
+        Frames(12);
+        Check(g_waitAsked > 0 && std::string(ar::State()) == "running", "in the city: the condition asked, waiting");
+        g_screen = 0x05; // a city message
+        Frames(29);
+        Check(g_mouse.empty(), "wait game: a message for 29 frames: no click yet");
+        Frames(1);
+        Check(g_mouse.size() == 1 && g_mouse[0].message == WM_RBUTTONDOWN, "wait game: the 30th frame: right button down");
+        Frames(6);
+        Check(g_mouse.size() == 1, "wait game: not released before 100 ms (6 frames of 16 ms)");
+        Frames(1);
+        Check(g_mouse.size() == 2 && g_mouse[1].message == WM_RBUTTONUP, "wait game: released at 112 ms (7 frames)");
+        g_waitResult = 1;
+        Frames(40);
+        Check(g_mouse.size() == 2 && std::string(ar::State()) == "done" && g_quits == 1,
+              "after the wait: no more clicks (screen still not the city), quit");
+
+        Reset();
+        ar::StartWith(kGameWithWaits, "wait game saved\nquit\n", kMouseHooks);
+        g_waitResult = -1;
+        Frames(3);
+        Check(g_quits == 1 && std::string(ar::State()) == "error", "a condition that never holds: error, game ended");
+
+        // a message two right clicks do not close: a left click at the game layer's point, then right clicks again
+        Reset();
+        ar::StartWith(kGameWithMessage, "wait city\nwait game saved\nquit\n", kMouseHooks);
+        g_screen = 0x01;
+        Frames(12);
+        g_screen = 0x05;
+        g_messagePoint = true;
+        Frames(2 * 37); // two right clicks, each 30 frames off the city and 7 (100 ms) to release
+        Check(g_mouse.size() == 4 && g_mouse[0].message == WM_RBUTTONDOWN && g_mouse[2].message == WM_RBUTTONDOWN,
+              "wait game: a message stays: two right clicks first");
+        Frames(30);
+        Check(g_mouse.size() == 6 && g_mouse[4].message == WM_MOUSEMOVE && g_mouse[5].message == WM_LBUTTONDOWN &&
+                  g_mouse[5].x == 700 && g_mouse[5].y == 900,
+              "wait game: then a left button down at the game layer's point");
+        Frames(7);
+        Check(g_mouse.size() == 7 && g_mouse[6].message == WM_LBUTTONUP && g_mouse[6].x == 700 && g_mouse[6].y == 900,
+              "wait game: released there 100 ms later");
+        Frames(7);
+        Check(g_mouse.size() == 8 && g_mouse[7].message == WM_MOUSEMOVE, "wait game: the mouse back where it is held");
+        g_screen = 0x01;
+        g_waitResult = 1;
+        Frames(5);
+        Check(std::string(ar::State()) == "done", "wait game: the message closed, the wait done");
+
+        // no point to left-click: the wait gives up after 20 clicks instead of waiting for the timeout
+        Reset();
+        ar::StartWith(kGameWithMessage, "wait city\nwait game saved\nquit\n", kMouseHooks);
+        g_screen = 0x01;
+        Frames(12);
+        g_screen = 0x05;
+        Frames(20 * 37);
+        Check(std::string(ar::State()) == "running" && g_quits == 0, "wait game: 20 clicks and no point: waiting");
+        Frames(30); // the next one would be the 21st
+        Check(std::string(ar::State()) == "error" && g_quits == 1,
+              "wait game: instead of a 21st click: error, game ended");
     }
 
     // --- wait trace when the game layer never started the trace (no file, refused): an error, the game ended

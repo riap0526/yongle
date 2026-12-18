@@ -80,6 +80,8 @@
 #include "core/scroll/zoom.h"
 #include "games/emperor/zoom.h"
 #include "games/emperor/site.h"
+#include "games/emperor/deterministic.h"
+#include "games/emperor/save_at.h"
 #include "games/emperor/smoke.h"
 #include "games/emperor/scroll_arrows.h"
 #include "games/emperor/message_box.h"
@@ -401,6 +403,9 @@ int __cdecl SimDue_detour()
     if (GameAddress(__builtin_return_address(0)) != kDueFromFrame) {
         return OriginalDue(); // another frame loop (0x5034e0)
     }
+    if (emperor::deterministic::On()) {
+        return emperor::deterministic::Due(&OriginalDue); // one tick a frame, no pace
+    }
     return core::sim::Due(kPace, &OriginalDue);
 }
 
@@ -423,8 +428,12 @@ void __cdecl SimTick_detour()
 {
     ++g_ticks;
     perf::Scope timed(kSimPhase);
+    const bool fromFrame = GameAddress(__builtin_return_address(0)) == kTickFromFrame;
+    if (fromFrame) {
+        emperor::deterministic::TickEnter(); // sim_after_tick's detour takes the states out
+    }
     o_SimTick();
-    if (GameAddress(__builtin_return_address(0)) == kTickFromFrame) {
+    if (fromFrame && !emperor::deterministic::On()) {
         g_tickScreen = *kGameScreen;
         core::sim::RunOwedTicks(kPace, &ExtraTickAllowed, &ExtraTick);
     }
@@ -590,6 +599,7 @@ extern "C" void emperor_attach(void)
     }
     // After the check above: our hook changes sim_after_tick's first bytes.
     emperor::autosave::Attach(); // [gameplay] autosave_interval, autosave_count
+    emperor::deterministic::Attach(); // only in an automatic test that asks for it
     if (threaded) {
         Install(kScreenPresent, &ScreenPresent_detour, o_ScreenPresent);
     }
@@ -599,7 +609,8 @@ extern "C" void emperor_attach(void)
     // need anyway (main menu 0x00, city 0x01).
     if (threaded) {
         core::diag::autorun::Start({&AutorunScreen, 0x00, 0x01, &AutorunTicks, &AutorunQuit, &AutorunDescribe,
-                                    emperor::smoke::kActions, &emperor::smoke::Action, &emperor::smoke::DialogOffset});
+                                    emperor::smoke::kActions, &emperor::smoke::Action, &emperor::smoke::DialogOffset,
+                                    emperor::save_at::kWaits, &emperor::save_at::Wait, &emperor::smoke::MessageClick});
     }
     bool scroll = emperor::scroll::Attach(cfg->smooth_scroll != 0);
     bool resolution = emperor::resolution::Attach(cfg);
