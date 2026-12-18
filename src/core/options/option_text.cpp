@@ -77,6 +77,13 @@ CHOICES(kMessageListFull,
         {"remove_oldest", "The oldest message is removed to make room, so new messages keep appearing."},
         {"original", "New messages are dropped, as in the original game: requests and other news never appear."});
 
+CHOICES(kAutosaveInterval,
+        {"1", "Every month."},
+        {"2", "Every 2 months."},
+        {"3", "Every 3 months."},
+        {"6", "Twice a year, in the same months as the original game."},
+        {"12", "Once a year."});
+
 CHOICES(kMessageModes,
         {"full", "The whole message, written out in full."},
         {"condensed", "A shorter message, in fewer and plainer words."},
@@ -113,6 +120,13 @@ const Text kShared[] = {
     {"gameplay", "edge_scroll_width", "How close to the edge of the screen the cursor scrolls the city, in pixels. 1 "
                                       "is the original; 0 turns edge scrolling off (the arrow keys and dragging "
                                       "still scroll).",
+     nullptr, 0},
+    {"gameplay", "autosave_interval", "How often the game saves your city by itself, while the game's own Autosave "
+                                      "option is on. The save at the start of a mission is not changed.",
+     kAutosaveInterval, N(kAutosaveInterval)},
+    {"gameplay", "autosave_count", "How many autosaves are kept, numbered: _1 is always the newest, _2 the one before "
+                                   "it, and so on; the oldest one past this number is deleted. The save at the start "
+                                   "of a mission keeps its own name, with -old1, -old2 and so on.",
      nullptr, 0},
     {"gameplay", "message_list_full", "The game keeps at most 1,000 messages. What happens once the list is full. Saved "
                                       "games keep the same format and still load without {product}.",

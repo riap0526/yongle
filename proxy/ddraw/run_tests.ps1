@@ -104,6 +104,9 @@
 #   test_message_list core/sim/message_list: a full message list on both games' layouts with fake game functions (the
 #               oldest removed, what is kept, original, automatic runs, 2,000 messages, a fault) (no DLL; writes
 #               test_message_list.log)
+#   test_autosave core/save/autosave: how often, older copies, the predicted file, the faster compression and the
+#               block writer on both games' rules with a fake game (automatic runs, a fault) (no DLL; writes
+#               test_autosave.log and the folder test_autosave_files)
 #   test_preview_colors core/display/preview_colors: the colorblind mode's building preview with fake drawing functions
 #               hooked for real (off, on, clipped, mirrored, a fault; simulated color blindness) (no DLL; writes
 #               test_preview_colors.log)
@@ -210,6 +213,7 @@ Run 'test_message_rows' 'emulated' @()
 Run 'test_side_extras' 'emulated' @()
 Run 'test_ddraw_log' 'emulated' @()
 Run 'test_message_list' 'emulated' @()
+Run 'test_autosave' 'emulated' @()
 Run 'test_preview_colors' 'emulated' @()
 Run 'test_present_mode' 'emulated' @()
 Run 'test_affinity' 'emulated' @()

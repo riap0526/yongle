@@ -247,6 +247,8 @@ std::vector<co::Page> BuildPages()
     {
         co::Category c{"Autosave", {}};
         if (!sr::Dry()) go::AutosaveRows(c.rows);
+        Add(c.rows, "gameplay", "autosave_interval");
+        Add(c.rows, "gameplay", "autosave_count");
         if (!c.rows.empty()) {
             general.categories.push_back(std::move(c));
         }

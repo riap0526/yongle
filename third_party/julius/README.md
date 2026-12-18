@@ -12,8 +12,14 @@
 
 The original files have no copyright header of their own, so only the source comment was added.
 
+`src/core/zip_fast.c` and `zip_fast.h` are this project's own (AGPL-3.0, as the rest of the project): a faster
+compressor for the same PKWARE DCL stream (`zip_compress_fast`: a shallow search of at most a few earlier places,
+newest first, in place of `zip.c`'s search of every earlier place). It uses `zip.c`'s bit writer and tables, which are
+static, so `zip_fast.c` includes `zip.c` and is the file compiled (one copy of `zip_compress` and `zip_decompress`);
+`zip.c` itself is unchanged.
+
 `shim/core/log.h` is this project's own: `zip.c` includes Julius's `core/log.h` for its error messages, and this file
 stands in for it (the messages are dropped; the callers report a failure themselves).
 
 Used for: reading the save preview of Zeus's saves (the PKWARE DCL "implode" compression of the save's blocks;
-`zip_decompress` only).
+`zip_decompress`), and Zeus's autosaves (`zip_compress_fast`, each result checked with `zip_decompress`).

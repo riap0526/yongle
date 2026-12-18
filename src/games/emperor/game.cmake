@@ -34,6 +34,7 @@ set(GAME_SOURCES
     src/games/emperor/options_text.cpp
     src/games/emperor/options_original.cpp
     src/games/emperor/message_list.cpp
+    src/games/emperor/autosave.cpp
     src/games/emperor/preview_colors.cpp
     src/games/emperor/options_entry.cpp
     src/games/emperor/sound.cpp
@@ -87,6 +88,7 @@ macro(game_add_tests)
         src/core/sound/ambient_rate.cpp src/core/sound/layer1.cpp
         src/games/emperor/intro.cpp src/core/settings/intro_movie.cpp src/games/emperor/smoke.cpp
         src/games/emperor/message_list.cpp src/core/sim/message_list.cpp
+        src/games/emperor/autosave.cpp src/core/save/autosave.cpp
         src/games/emperor/preview_colors.cpp src/core/display/preview_colors.cpp
         src/games/emperor/zoom.cpp src/games/emperor/player_city.cpp src/games/emperor/game_load.cpp src/core/display/city_zoom.cpp
         src/games/emperor/city_picture.cpp src/games/emperor/notice.cpp src/games/emperor/keys.cpp src/core/input/keys.cpp
@@ -113,5 +115,5 @@ macro(game_add_tests)
     target_include_directories(test_restore PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
     target_compile_options(test_restore PRIVATE -fno-exceptions)
     target_link_options(test_restore PRIVATE -static)
-    target_link_libraries(test_restore PRIVATE minhook augustus_core imgui png_encode zlib_inflate SDL3::SDL3-static winmm)
+    target_link_libraries(test_restore PRIVATE minhook augustus_core imgui png_encode zlib_inflate julius_zip SDL3::SDL3-static winmm)
 endmacro()

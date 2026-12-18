@@ -49,6 +49,8 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
   - *Auto defend* is the game's own Auto Combat: when enemies come, your soldiers gather and march out by themselves, and some time after the enemies have left they go back to their forts. The army panel shows "Auto Combat On" while it is on. It can't be changed while enemies are attacking.
   - Both are saved in the game's own files and saved games, as the game keeps them. The game without Yongle has no switch for auto defend: **turn it off before you remove Yongle**, or it stays on.
 
+- **Autosave settings** (Options > General, after the game's own Autosave switch). *How often*: every 1, 2, 3, 6 or 12 months (6, twice a year, is the original). *How many*: 2 to 10 autosaves (default 5). They are numbered: `autosave_history_1.sav` (or `autosave_1.sav` outside a campaign) is always the newest, `_2` the one before it, and the oldest one past the number is deleted, so the half of the year no longer decides which file is written. *Resume Campaign* opens the newest. The save at the start of a mission keeps its name, `autosave_replay.sav`, and its older copies are `-old1`, `-old2` and so on. The original game reads all of them.
+
 - **New players start at 80 % game speed and 50 % scroll speed** (the original defaults are 90 % and 60 %), which work better with smooth scrolling. If you have played before, your settings stay the same.
 
 - **Intro movie**: play it (default) or skip it (Options > General Settings). The game's own files are not changed.

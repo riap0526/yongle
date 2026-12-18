@@ -79,6 +79,7 @@ set(CORE_SOURCES
     src/core/diag/rate_log.cpp
     src/core/sim/pace.cpp
     src/core/sim/message_list.cpp
+    src/core/save/autosave.cpp
     src/core/display/virtual_display.cpp
     src/core/display/logical_size.cpp
     src/core/display/resolution_switch.cpp
@@ -171,8 +172,10 @@ add_library(ddraw SHARED proxy/ddraw/ddraw.c proxy/ddraw/ddraw.def ${CORE_SOURCE
 # Augustus code (AGPL-3.0): third_party/augustus/README.md. Compiled as part of the DLL.
 add_library(augustus_core STATIC third_party/augustus/src/core/speed.c)
 target_include_directories(augustus_core PUBLIC third_party/augustus/src)
-# Julius code (AGPL-3.0): third_party/julius/README.md. PKWARE DCL decompression (Zeus's saves, the save preview).
-add_library(julius_zip STATIC third_party/julius/src/core/zip.c)
+# Julius code (AGPL-3.0): third_party/julius/README.md. PKWARE DCL decompression (Zeus's saves, the save preview) and
+# the autosave's faster compression. zip_fast.c includes zip.c (it uses zip.c's static bit writer), so it is the one
+# compiled.
+add_library(julius_zip STATIC third_party/julius/src/core/zip_fast.c)
 target_include_directories(julius_zip PRIVATE third_party/julius/shim PUBLIC third_party/julius/src)
 # zlib decompression: stb_image's decoder from SDL 3.4.18's source (third_party/stb, public domain / MIT; Emperor's
 # saves, the save preview). Only SDL's headers are used (its integer types).
@@ -566,6 +569,16 @@ add_executable(test_message_list proxy/ddraw/test_message_list.cpp src/core/sim/
     src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(test_message_list PRIVATE src)
 target_link_options(test_message_list PRIVATE -static)
+
+# Offline test of core/save/autosave: how often, older copies, the predicted file, the faster compression and the block
+# writer on both games' rules with a fake game (shared by both games). test_autosave_zip.c compiles zip_fast.c with a
+# check of every copy it writes, in place of julius_zip.
+add_library(test_autosave_zip OBJECT proxy/ddraw/test_autosave_zip.c)
+target_include_directories(test_autosave_zip PRIVATE third_party/julius/shim third_party/julius/src)
+add_executable(test_autosave proxy/ddraw/test_autosave.cpp $<TARGET_OBJECTS:test_autosave_zip>
+    src/core/save/autosave.cpp src/core/diag/guard.cpp src/core/log.cpp)
+target_include_directories(test_autosave PRIVATE src third_party/julius/src)
+target_link_options(test_autosave PRIVATE -static)
 
 # Offline test of core/display/preview_colors: the colorblind mode's preview colors with fake drawing functions, hooked for
 # real (shared by both games).

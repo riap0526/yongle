@@ -232,7 +232,8 @@ SOFTWARE.
 ## Julius
 
 Files `third_party/julius/src/core/zip.c` and `zip.h` are taken from Julius (https://github.com/bvschaik/julius,
-commit 34d1ecd54befb845c0139b371fa8a0438210dac1); used to read Zeus's saves for the save window's preview.
+commit 34d1ecd54befb845c0139b371fa8a0438210dac1); used to read Zeus's saves for the save window's preview, and (with
+this project's `zip_fast.c`, which uses `zip.c`'s bit writer and tables) to write Zeus's autosaves faster.
 Copyright (C) the Julius contributors. Licensed under the GNU Affero General Public License v3.0, the same license as
 this project (full text in `LICENSE`).
 

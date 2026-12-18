@@ -65,6 +65,7 @@
 #include "core/sound/master_volume.h"
 #include "core/sound/sound.h"
 #include "games/emperor/keys.h"
+#include "games/emperor/autosave.h"
 #include "games/emperor/message_list.h"
 #include "games/emperor/notice.h"
 #include "games/emperor/options_entry.h"
@@ -530,6 +531,7 @@ extern "C" void emperor_register_settings(void)
         core::ui::info_window::kChoiceLabels, core::ui::info_window::kChoiceCount});
     core::ui::info_window::Watch(i, "resolution: "); // the choices and the mode are the core's (shared with Zeus)
     core::sim::RegisterSettings(); // [gameplay] keep_speed, full_speed, simulate_while_scrolling
+    emperor::autosave::RegisterSettings(); // [gameplay] autosave_interval, autosave_count
     emperor::message_list::RegisterSettings(); // [gameplay] message_list_full
     emperor::china_map::RegisterSettings();
     emperor::fullscreen::RegisterSettings();
@@ -586,6 +588,8 @@ extern "C" void emperor_attach(void)
                  kAfterTick.address);
         core::sim::TurnOff(kPace, "sim_after_tick does not match");
     }
+    // After the check above: our hook changes sim_after_tick's first bytes.
+    emperor::autosave::Attach(); // [gameplay] autosave_interval, autosave_count
     if (threaded) {
         Install(kScreenPresent, &ScreenPresent_detour, o_ScreenPresent);
     }
