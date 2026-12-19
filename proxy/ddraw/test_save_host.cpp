@@ -168,7 +168,7 @@ bool Confirm(co::SaveMode mode, const char *name)
 
 const sh::SaveGame kSave(kPause, &Folder, &City, &Last, &Texts, &Confirm, core::options::save_files::ExtraLetters{},
                          co::Font::Disabled,
-                         &Frame);
+                         &Frame, nullptr, nullptr, nullptr);
 
 void Touch(const char *name, int minutesAgo)
 {

@@ -24,6 +24,11 @@ extern const char *const kCityPictureSaved, *const kMinimapPictureSaved, *const 
 
 // A city with more than the game's save file holds was not saved (only a test run can have one).
 extern const char *const kCityTooLargeToSave;
+// The larger cities' save files (core/save/svx): a save that could not be written (the old file stays), the parent
+// city of a colony that could not be written, and why a save of that format was not opened (also the save window's
+// line for such a file).
+extern const char *const kGameNotSaved, *const kParentNotSaved, *const kParentNeedsLargerLimits,
+    *const kSaveNeedsLargerLimits, *const kSaveFromNewerVersion, *const kSaveLargerThanLimits, *const kSaveDamaged;
 
 // What the game layer does on the game thread. Every field is given; there are no defaults.
 struct Game {

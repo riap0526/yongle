@@ -55,6 +55,7 @@ struct Entry {
     uint64_t written = 0; // the last write time (FILETIME, UTC)
     uint64_t size = 0;    // bytes
     bool openable = false;
+    std::string note;     // a line about the file for the player (a save of another format: why it cannot be read)
 };
 
 // The files in folder (a path ending in '\') whose whole extension is ext (".sav"; case ignored): regular files only,

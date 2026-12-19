@@ -19,6 +19,9 @@
 #               is opened)
 #   test_save_files core/options/save_files: the save window's name rules, the filter, listing a folder, sorting and
 #               dates in Windows' patterns (no DLL; makes and removes test_save_files_tmp\; the Recycle Bin is not used)
+#   test_svx    core/save/svx and core/save/replace: the larger cities' save file built and read back, every kind of
+#               damage refused, writing through a temporary file with each step made to fail (no DLL; makes and
+#               removes test_svx_tmp\; the Recycle Bin is not used)
 #   test_save_window core/options/save_window: the Load / Save / Delete window with a fake painter (selection, the
 #               filter, the name box, clicks, the double click, keys, the sort button, what is drawn) (no DLL)
 #   test_save_host core/options/save_host: the save window in a game on a fake game layer, through the options
@@ -168,6 +171,7 @@ Run 'test_options_host' 'emulated' @()
 Run 'test_game_options' 'emulated' @()
 Run 'test_latest_page' 'emulated' @()
 Run 'test_save_files' 'emulated' @()
+Run 'test_svx' 'emulated' @()
 Run 'test_save_window' 'emulated' @()
 Run 'test_save_host' 'emulated' @()
 Run 'test_save_minimap' 'emulated' @()

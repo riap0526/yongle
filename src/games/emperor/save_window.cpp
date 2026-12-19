@@ -192,7 +192,8 @@ bool Attach()
         return false;
     }
     static const sh::SaveGame kGame(emperor::options_window::PauseGame(), &Folder, &CityName, &LastName, &Texts, &Confirm,
-                                    co::save_files::ExtraLetters{kLetters, 1252}, co::Font::Disabled, &Frame);
+                                    co::save_files::ExtraLetters{kLetters, 1252}, co::Font::Disabled, &Frame, nullptr,
+                                    nullptr, nullptr);
     sh::Attach(kGame);
     if (!Install(kLoad, &Load_detour, o_Load) || !Install(kSave, &Save_detour, o_Save) ||
         !Install(kDelete, &Delete_detour, o_Delete)) {

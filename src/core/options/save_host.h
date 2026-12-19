@@ -41,12 +41,20 @@ struct SaveGame {
     using Text_fn = std::string (*)();
     using Texts_fn = void (*)(SaveTexts *texts); // the game's titles (by SaveMode) and its "File does not exist"
     using Confirm_fn = bool (*)(SaveMode mode, const char *name); // true: the game read or saved it
+    // A file of the other extension, listed with the .sav files: whether it can be read and its line for the player
+    // (Entry::openable and note; path: the folder and the file).
+    using Classify_fn = void (*)(const std::string &path, save_files::Entry *e);
+    // The file the player chose to load (the folder and the file, with its extension), just before Confirm hands
+    // its name to the game: when both extensions are there, the game layer reads this one.
+    using Chosen_fn = void (*)(const std::string &path);
 
     SaveGame(const pause_menu::PauseGame &pause, Text_fn folder, Text_fn cityName, Text_fn lastName, Texts_fn texts,
              Confirm_fn confirm, save_files::ExtraLetters extra, Font messageFont,
-             options_host::OptionsGame::Frame_fn frame)
+             options_host::OptionsGame::Frame_fn frame, const char *otherExtension, Classify_fn classify,
+             Chosen_fn chosen)
         : pause(pause), folder(folder), cityName(cityName), lastName(lastName), texts(texts), confirm(confirm),
-          extra(extra), messageFont(messageFont), frame(frame)
+          extra(extra), messageFont(messageFont), frame(frame), otherExtension(otherExtension), classify(classify),
+          chosen(chosen)
     {
     }
 
@@ -59,6 +67,9 @@ struct SaveGame {
     save_files::ExtraLetters extra; // the letters the game's text box takes beyond ASCII
     Font messageFont; // a message in place of the title, as the game's dialog shows "File does not exist"
     options_host::OptionsGame::Frame_fn frame; // the game's picture (the one under the window is put back)
+    const char *otherExtension; // also listed (".svx": a larger city's save), or nullptr: only ".sav"
+    Classify_fn classify;       // for those files (nullptr with no other extension)
+    Chosen_fn chosen;           // nullptr: the game layer does not need it
 };
 
 // The selected save's preview (core/options/save_preview_loader): the game layer's reader and minimap pictures; on

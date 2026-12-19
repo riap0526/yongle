@@ -153,6 +153,8 @@ set(CORE_SOURCES
     src/core/options/save_minimap.cpp
     src/core/options/save_minimap_sg3.cpp
     src/core/options/save_preview_loader.cpp
+    src/core/save/svx.cpp
+    src/core/save/replace.cpp
     src/core/ui/scroll_repeat.cpp
     src/core/ui/dropdown_hit.cpp
     src/core/ui/message_rows.cpp
@@ -646,6 +648,14 @@ target_link_options(test_latest_page PRIVATE -static)
 add_executable(test_save_files proxy/ddraw/test_save_files.cpp src/core/options/save_files.cpp)
 target_include_directories(test_save_files PRIVATE src)
 target_link_options(test_save_files PRIVATE -static)
+
+# Offline test of core/save/svx and core/save/replace: the larger cities' save file and writing it without losing the
+# old one.
+add_executable(test_svx proxy/ddraw/test_svx.cpp src/core/save/svx.cpp src/core/save/replace.cpp
+    src/core/options/save_files.cpp)
+target_include_directories(test_svx PRIVATE src)
+target_link_libraries(test_svx PRIVATE julius_zip)
+target_link_options(test_svx PRIVATE -static)
 
 # Offline test of core/options/save_window: the Load / Save / Delete window with a fake painter.
 add_executable(test_save_window proxy/ddraw/test_save_window.cpp src/core/options/save_window.cpp

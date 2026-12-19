@@ -38,6 +38,7 @@ struct Pending {
     bool due = false;
     SaveMode mode = SaveMode::Load;
     std::string name;
+    std::string file; // Load: the chosen file
 };
 Pending g_pending;
 
@@ -173,7 +174,16 @@ int MaxLength()
 
 std::vector<sf::Entry> Files()
 {
-    return sf::List(Folder(), ".sav", MaxLength());
+    std::vector<sf::Entry> files = sf::List(Folder(), ".sav", MaxLength());
+    if (g_game->otherExtension) {
+        for (sf::Entry &e : sf::List(Folder(), g_game->otherExtension, MaxLength())) {
+            if (g_game->classify) {
+                g_game->classify(Folder() + e.file, &e);
+            }
+            files.push_back(std::move(e));
+        }
+    }
+    return files;
 }
 
 std::string StartName(const char **source)
@@ -455,7 +465,7 @@ void Act()
     case SaveRequest::Confirm: {
         if (r.mode == SaveMode::Load) {
             // The list was made when the window opened: the file may be gone since.
-            const std::string path = Folder() + r.name + ".sav";
+            const std::string path = Folder() + (r.file.empty() ? r.name + ".sav" : r.file);
             if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
                 SaveTexts t;
                 g_game->texts(&t);
@@ -468,6 +478,7 @@ void Act()
         g_pending.due = true;
         g_pending.mode = r.mode;
         g_pending.name = r.name;
+        g_pending.file = r.file;
         Close(r.mode == SaveMode::Save ? "Save" : "Load");
         break;
     }
@@ -528,6 +539,7 @@ void DrawNow(void *)
 struct Handover {
     SaveMode mode;
     std::string name;
+    std::string file;
     bool done = false;
 };
 
@@ -542,6 +554,9 @@ void HandOverNow(void *p)
         g_game->pause.beginDraw();
         g_window.Draw(g_game->pause.painter, GetTickCount());
         Preview(true);
+    }
+    if (h.mode == SaveMode::Load && g_game->chosen && !h.file.empty()) {
+        g_game->chosen(Folder() + h.file);
     }
     h.done = g_game->confirm(h.mode, h.name.c_str());
 }
@@ -652,7 +667,7 @@ void RunPending()
     if (!g_pending.due || !g_attached) {
         return;
     }
-    Handover h{g_pending.mode, g_pending.name};
+    Handover h{g_pending.mode, g_pending.name, g_pending.file};
     g_pending = Pending{};
     if (!core::diag::Guarded(g_feature, &HandOverNow, &h)) {
         Reset();

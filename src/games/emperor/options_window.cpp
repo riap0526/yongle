@@ -125,6 +125,7 @@ int FontId(co::Font f)
     case co::Font::SideRowName: return Id(kFontSmall);
     case co::Font::SideRowValue: return Id(kFontSmallGold);
     case co::Font::SideRowWarning: return Id(kFontSmallRed);
+    case co::Font::Unavailable: // red, the size of the names: a save that cannot be opened
     case co::Font::Disabled: return Id(kFontRed);
     default: return Id(kFontNormal);
     }

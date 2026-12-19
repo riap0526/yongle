@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace core::options {
 namespace {
@@ -61,6 +62,37 @@ bool SameName(const std::string &a, const std::string &b)
         }
     }
     return true;
+}
+
+// The text in lines no wider than the width, broken at spaces (a word wider than that is cut with "...").
+std::vector<std::string> Wrap(Painter &p, const std::string &text, int width, Font f)
+{
+    std::vector<std::string> lines;
+    std::string line;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find(' ', at);
+        if (end == std::string::npos) {
+            end = text.size();
+        }
+        const std::string word = text.substr(at, end - at);
+        at = end + 1;
+        if (word.empty()) {
+            continue;
+        }
+        const std::string longer = line.empty() ? word : line + " " + word;
+        if (line.empty() || p.TextWidth(longer.c_str(), f) <= width) {
+            line = longer;
+        }
+        else {
+            lines.push_back(line);
+            line = word;
+        }
+    }
+    if (!line.empty()) {
+        lines.push_back(line);
+    }
+    return lines;
 }
 
 // The text cut to a width with "..." (measured as names are drawn).
@@ -300,6 +332,7 @@ void SaveWindow::Request(SaveRequest::Kind kind, std::string name)
     request_.kind = kind;
     request_.mode = mode_;
     request_.name = std::move(name);
+    request_.file.clear();
 }
 
 void SaveWindow::DoAction()
@@ -308,7 +341,10 @@ void SaveWindow::DoAction()
         return;
     }
     switch (mode_) {
-    case SaveMode::Load: Request(SaveRequest::Confirm, SelectedEntry()->name); break;
+    case SaveMode::Load:
+        Request(SaveRequest::Confirm, SelectedEntry()->name);
+        request_.file = SelectedEntry()->file;
+        break;
     case SaveMode::Save: Request(SaveRequest::Confirm, box_); break;
     case SaveMode::Delete: Request(SaveRequest::Delete, SelectedEntry()->file); break;
     }
@@ -644,7 +680,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
             f = Font::Value;
         }
         else if (!e.openable) {
-            f = Font::Small; // apart from the row under the mouse (Accent), which is the same colour in some games
+            f = Font::Unavailable; // apart from the row under the mouse (Accent), the same colour in some games
         }
         else if (hover_.hit == Hit::Row && hover_.row == row) {
             f = Font::Accent;
@@ -679,8 +715,16 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
         if (timeText_) {
             centred(Format(texts_.saved, timeText_(e->written)), ry + (save ? 38 : 40), Font::Normal, false);
         }
-        if (!e->openable) {
-            centred(texts_.notOpenable, ry + 64, Font::Normal, false);
+        if (!e->openable) { // why, in as many lines as it needs (there is no preview below it)
+            int y = ry + 64;
+            for (const std::string &line :
+                 Wrap(p, e->note.empty() ? texts_.notOpenable : e->note, kRightW - 16, Font::Normal)) {
+                centred(Fit(p, line, kRightW - 16, Font::Normal), y, Font::Normal, false);
+                y += kLine;
+            }
+        }
+        else if (!e->note.empty()) { // below the preview, above the buttons
+            centred(Fit(p, e->note, kRightW - 16, Font::Normal), kBottomY - 30, Font::Normal, false);
         }
     }
     else if (mode_ == SaveMode::Save && !box_.empty()) {

@@ -30,6 +30,7 @@ enum class Font {
     MenuItem,      // a menu's button text (core/options/menu MenuLook; Yongle: Normal)
     MenuItemHover, // ... of the button under the mouse
     Label,    // on the dark ground of the list: the rows' names
+    Unavailable, // ... a row the game cannot open, the size of the names (a dark or a red font)
     Accent,   // emphasis on the dark ground: section titles, a slider's number, the line under Key rows
     Value,    // in a strip: a choice's value, a key
     SideLabel,  // below the side panel (core/ui/side_extras), on its dark ground: the words

@@ -63,6 +63,7 @@ struct SaveRequest {
     enum Kind { None, Close, Confirm, Delete, SortChanged } kind = None;
     SaveMode mode = SaveMode::Load;
     std::string name; // Confirm: the name (no extension); Delete: the file's own name (with its extension)
+    std::string file; // Confirm in Load: the chosen file's own name (with its extension)
 };
 
 class SaveWindow {
