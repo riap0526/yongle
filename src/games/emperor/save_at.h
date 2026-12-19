@@ -10,6 +10,13 @@
 //   <days>,break    the same, and at half the days the bound of the figures' tick loop (the list's size, 2,000) is lowered to
 //                   1,000: the figures from 1,000 on stop moving, as a missed constant would leave them. A run that
 //                   must compare DIFFERENT (it proves the comparison sees such a fault).
+//   <days>,uncut    the same save, with the larger tables written whole (16,000 buildings, 8,000 figures: the
+//                   comparison then sees what the slots past the game's counts hold); only this file, never a
+//                   player's save
+//
+// With the variable set (off too), the game's "no free building, figure or route number" is logged each time
+// (games/emperor/larger_tables). A save the larger tables refuse (the city is larger than the save file holds): logged,
+// nothing saved, and "saved" fails with that reason.
 //
 // Without the variable, or in a run nobody started for a test (core/diag/autorun Requested() false), nothing here
 // runs. Any other value, a site that does not match or a fault: logged, nothing saved, and the script's "wait game
@@ -38,6 +45,7 @@ struct Asked {
     bool on = false;    // a save asked for ("off": false)
     long days = 0;
     bool brk = false;   // ",break"
+    bool uncut = false; // ",uncut"
 };
 // The variable's value (trailing spaces dropped): false when it is not one of the forms above.
 bool Parse(const wchar_t *value, Asked *out);

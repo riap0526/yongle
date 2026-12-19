@@ -2,6 +2,7 @@
 // entry points (games/emperor/emperor.h).
 #include "core/game.h"
 #include "games/emperor/emperor.h"
+#include "games/emperor/relocation.h"
 
 #ifndef ENGINE_VERSION
 #define ENGINE_VERSION "dev" // set by CMakeLists.txt for the DLL; the offline tests build without it
@@ -25,7 +26,7 @@ const core_game_info kEmperor = {
     "English GOG Emperor.exe 1.0.1.0",
     0, // no background mode (no tick trace to run there; what tells the game it is in front is not known)
     "https://github.com/riap0526/yongle/releases/latest",
-    nullptr, // nothing to do before the hooks
+    &emperor_before_hooks, // the larger tables, before any hook (off unless the environment asks for it)
 };
 
 } // namespace

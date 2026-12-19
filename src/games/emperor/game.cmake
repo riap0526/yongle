@@ -54,6 +54,8 @@ set(GAME_SOURCES
     src/games/emperor/save_walk.cpp
     src/games/emperor/save_preview_host.cpp
     src/games/emperor/smoke.cpp
+    src/games/emperor/relocation.cpp
+    src/games/emperor/larger_tables.cpp
 )
 
 # The offline tests of this game layer (run by src/games/emperor/tests.ps1 through proxy/ddraw/run_tests.ps1).
@@ -67,6 +69,15 @@ macro(game_add_tests)
     target_include_directories(test_save_preview PRIVATE src)
     target_link_libraries(test_save_preview PRIVATE zlib_inflate)
     target_link_options(test_save_preview PRIVATE -static)
+    # games/emperor/relocation and larger_tables: the larger tables' list and hooks on a copy of your own Emperor.exe's
+    # image (--exe; no game, no DLL).
+    add_executable(test_relocation src/games/emperor/test_relocation.cpp
+        src/games/emperor/relocation.cpp src/games/emperor/larger_tables.cpp src/core/ui/notice_text.cpp
+        src/core/hook/relocate.cpp src/core/hook/hook.cpp src/core/diag/guard.cpp src/core/platform/exe_identity.cpp
+        src/core/log.cpp src/core/game.cpp)
+    target_include_directories(test_relocation PRIVATE src)
+    target_link_options(test_relocation PRIVATE -static)
+    target_link_libraries(test_relocation PRIVATE minhook)
     # The failure fallbacks of scrolling, resolution and panel pause: the real detours of games/emperor on a copy of the game's address
     # range with fake game functions. The parts of the DLL they call that are not under test (output, panel,
     # virtual display) are stubbed in the test.
@@ -92,7 +103,7 @@ macro(game_add_tests)
         src/games/emperor/intro.cpp src/core/settings/intro_movie.cpp src/games/emperor/smoke.cpp
         src/games/emperor/message_list.cpp src/core/sim/message_list.cpp
         src/games/emperor/autosave.cpp src/games/emperor/save_at.cpp src/games/emperor/deterministic.cpp
-        src/games/emperor/deterministic_trace.cpp
+        src/games/emperor/deterministic_trace.cpp src/games/emperor/larger_tables.cpp
         src/core/save/autosave.cpp
         src/games/emperor/preview_colors.cpp src/core/display/preview_colors.cpp
         src/games/emperor/zoom.cpp src/games/emperor/player_city.cpp src/games/emperor/game_load.cpp src/core/display/city_zoom.cpp

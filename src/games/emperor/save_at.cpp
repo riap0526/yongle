@@ -18,6 +18,7 @@
 #include "core/diag/autorun.h"
 #include "core/diag/guard.h"
 #include "core/log.h"
+#include "games/emperor/larger_tables.h"
 #include "games/emperor/site.h"
 
 #include <cstdio>
@@ -101,6 +102,7 @@ void BeforeBody(void *)
         *kRequest = 0; // saved whatever the Autosave option says
         g_nameUsed = false;
         g_state = State::Saving;
+        emperor::larger_tables::SetUncut(g_asked.uncut); // only for this save: AfterTick sets it back
     }
 }
 
@@ -125,6 +127,10 @@ bool Parse(const wchar_t *value, Asked *out)
     }
     if (std::wcscmp(end, L",break") == 0) {
         out->on = true, out->days = days, out->brk = true;
+        return true;
+    }
+    if (std::wcscmp(end, L",uncut") == 0) {
+        out->on = true, out->days = days, out->uncut = true;
         return true;
     }
     return false;
@@ -154,10 +160,12 @@ void Attach()
     }
     if (!Parse(v, &g_asked)) {
         g_state = State::Refused;
-        std::snprintf(g_why, sizeof(g_why), "%ls = \"%ls\" is not off, <days> or <days>,break", kVariable, v);
+        std::snprintf(g_why, sizeof(g_why), "%ls = \"%ls\" is not off, <days>, <days>,break or <days>,uncut",
+                      kVariable, v);
         core_log("emperor: save at: %s", g_why);
         return;
     }
+    emperor::larger_tables::AttachFullRecord(); // every compared run, off too: when the game finds no free number
     if (!g_asked.on) {
         core_log("emperor: save at: off (asked)");
         return;
@@ -171,7 +179,10 @@ void Attach()
     }
     g_state = State::Waiting;
     core_log("emperor: save at: %ld days%s, as %s in the player's save folder", g_asked.days,
-             g_asked.brk ? ", broken (the figures' loop bound 1000 at half of them)" : "", kFileName);
+             g_asked.brk     ? ", broken (the figures' loop bound 1000 at half of them)"
+             : g_asked.uncut ? ", the larger tables written whole"
+                             : "",
+             kFileName);
 }
 
 void BeforeTick()
@@ -190,6 +201,11 @@ void AfterTick()
         return;
     }
     const int after = *kRequest;
+    emperor::larger_tables::SetUncut(false);
+    if (g_nameUsed && emperor::larger_tables::LastSaveRefused()) {
+        Fail("not saved: too large (the city has more than the game's save file holds)");
+        return;
+    }
     if (!g_nameUsed) {
         Fail("the game did not ask for the file name (no save written by it)");
         return;

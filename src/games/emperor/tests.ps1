@@ -6,7 +6,17 @@
 #               nothing written)
 #   test_save_preview games/emperor/save_preview: a save's preview read from the file alone (a save made in the game's
 #               container read back; cut short, wrong headers, versions and sizes refused) (no DLL)
+#   test_relocation games/emperor/relocation and larger_tables: the larger tables' list and hooks on a copy of the
+#               player's own Emperor.exe's image (no DLL; the exe is only read)
 Run 'test_save_preview' 'emulated' @()
+# The larger tables: the switch always; the list and the hooks on the player's own Emperor.exe 1.0.1.0 when -GamePath
+# has it (read only; a copy of its image in the test's memory).
+$emperorExe = if ($GamePath) { Join-Path $GamePath 'Emperor.exe' } else { '' }
+if ($emperorExe -and (Test-Path $emperorExe)) { Run 'test_relocation' 'emulated' @('--exe', (Resolve-Path $emperorExe).Path) }
+else {
+    Run 'test_relocation' 'emulated' @()
+    $script:notRun += "test_relocation's list and hooks on Emperor.exe: no Emperor.exe"
+}
 # The sidebar edge scenario of test_restore reads the player's own China_Interface pack (run_tests.ps1 -GamePath).
 $pack = if ($GamePath) { Join-Path $GamePath 'DATA\China_Interface.sg3' } else { '' }
 if ($pack -and (Test-Path $pack)) { $env:TEST_RESTORE_PACK = (Resolve-Path $pack).Path; "  the game's pack: $pack" }

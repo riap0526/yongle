@@ -11,6 +11,7 @@
 // the year [0xd623fc] goes up when the month has just become the value 0x4f8d50 returns, always 1 (0x4ac7d5).
 #include "games/emperor/autosave.h"
 #include "games/emperor/deterministic.h"
+#include "games/emperor/larger_tables.h"
 #include "games/emperor/save_at.h"
 
 #include "core/diag/guard.h"
@@ -71,6 +72,7 @@ void __cdecl AfterTick_detour()
     emperor::save_at::BeforeTick(); // an automatic run's save at a day (only when one asked for it)
     as::AfterTick(kLayout, Original(o_AfterTick, kAfterTick));
     emperor::save_at::AfterTick();
+    emperor::larger_tables::TickCheck(); // with the larger tables only: the slots past the game's counts
     emperor::deterministic::TickLeave(); // after everything of the tick (the save at a day included)
 }
 

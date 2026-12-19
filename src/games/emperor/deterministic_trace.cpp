@@ -26,7 +26,7 @@ constexpr DWORD kListEnd = 0x10315e4;
 const Var<DWORD> kTickIndex{0x10aeee4};
 constexpr DWORD kCall = 0x4e2902;
 constexpr BYTE kCallCode[10] = {0x8b, 0x06, 0x83, 0xc4, 0x04, 0x8b, 0xce, 0xff, 0x50, 0x28};
-constexpr DWORD kMaxSlots = 4000;    // more than the list's 2,000
+constexpr DWORD kMaxSlots = 8000;    // the figure list's length with the larger tables (the game's own: 2,000)
 constexpr int kOutsidePerTick = 50;  // kOutside records at most per tick
 constexpr DWORD kBufferSize = 1 << 20;
 
