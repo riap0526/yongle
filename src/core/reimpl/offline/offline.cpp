@@ -2,6 +2,7 @@
 // the report.
 #include "core/reimpl/offline/offline.h"
 
+#include "core/hook/relocate.h"
 #include "core/platform/exe_identity.h"
 #include "core/reimpl/offline/code_map.h"
 
@@ -986,6 +987,8 @@ struct Stats {
     long stackLeft[kMaxStackAddresses] = {};
     // A coverage run: the calls of the original, by how they ended.
     long coverCalls = 0, coverReturned = 0;
+    // A larger run (--larger): the compared calls with a record number past the game's own count.
+    long pastCount = 0;
     u32 tailSentinel = kSentinel;
 };
 
@@ -1046,6 +1049,17 @@ struct Fn {
     // Reports this function's game range could not be read from: without this_range although it has objects, or
     // with a this that is on none of them.
     std::vector<std::string> thisProblems;
+    // A larger run: the declared memory where it is placed now (core/reimpl PlacedRegions), and the arguments that
+    // are record numbers.
+    bool placedOn = false;
+    std::vector<Region> placed;
+    std::vector<LargerArg> largerArgs;
+    // The heap objects it is given (HeapUse: every row of each kind named), and over its phases how many objects and
+    // bytes were put in place and in how many calls both sides faulted in that memory (a read past an object's end).
+    std::vector<const HeapObjects *> heap;
+    std::vector<std::string> heapKinds;
+    long heapObjects = 0, heapFaults = 0;
+    unsigned long long heapBytes = 0;
 };
 
 struct GameRange {
@@ -1214,6 +1228,26 @@ public:
     // span: from the image's base to the arena's end; the committed state and the loaded state cover all of it (the
     // gap between the two is never read).
     DWORD arena = 0, arenaSize = 0, span = 0, scratchNext = 0;
+    // The memory for the larger tables (offline.h LargerBase): asked for with largerSize before Init, found there by
+    // Init (extra 0: none); larger: the run compares in the larger layout (the state renumbered, the arguments moved).
+    DWORD largerSize = 0, extra = 0, extraSize = 0;
+    bool larger = false;
+    // The heap objects' memory (offline.h HeapObjects): asked for with heapAsked before Init (heapAt: elsewhere than
+    // kHeapBase, for the self-test), found by Init (heapBase 0: none; heapProblem: why). Its blocks committed for the
+    // function being compared (each the pages of an object or of a packed row, a page nobody may read after each),
+    // heapEnd past the last; the pointers and counts written into the image for them, part of the committed state
+    // while they are in place.
+    bool heapAsked = false;
+    DWORD heapAt = 0, heapBase = 0, heapOff = 0, heapEnd = 0;
+    std::string heapProblem;
+    struct HeapBlock {
+        DWORD at, size;
+    };
+    std::vector<HeapBlock> heapBlocks;
+    long heapFlipAt = -1;
+    bool heapLoseCell = false, heapAsSnapshot = false;
+    void (*renumber)(unsigned char *(*at)(DWORD)) = nullptr;
+    bool curPast = false; // the running input gives a record number past the game's count
     // Bytes of the image that are not the exe's while the run is on: the callees' entry patches and a coverage
     // run's breakpoints. They are part of the committed state and come back whenever the image is put back whole.
     struct OverlayByte {
@@ -1221,6 +1255,7 @@ public:
         u8 value;
     };
     std::vector<OverlayByte> overlay;
+    std::vector<OverlayByte> heapOverlay; // the heap objects' pointers and counts (while they are in place)
     bool dropPatches = false, skewAllocation = false, noAllOurs = false;
     bool noLeadToOurs = false; // a test switch: the second pass leaves the entries leading to the original
     long losePatchAt = 0;      // a test switch: the image's entry patches taken out at this call of a function
@@ -1275,16 +1310,68 @@ public:
         else {
             g_heap = Heap{};
         }
+        // The larger tables' memory, when asked for and the parent reserved it (its contents are the tables' already).
+        const DWORD lat = LargerBase(base, size);
+        MEMORY_BASIC_INFORMATION lm{};
+        pn = probe.size();
+        if (arena && largerSize &&
+            VirtualQuery(reinterpret_cast<void *>(static_cast<std::uintptr_t>(lat)), &lm, sizeof(lm)) &&
+            lm.AllocationBase == reinterpret_cast<void *>(static_cast<std::uintptr_t>(lat)) &&
+            lm.State == MEM_COMMIT && lm.RegionSize >= largerSize && GapClosed(lat) &&
+            GetWriteWatch(0, reinterpret_cast<void *>(static_cast<std::uintptr_t>(lat)), largerSize, probe.data(), &pn,
+                          &gran) == 0) {
+            extra = lat;
+            extraSize = largerSize;
+            span = lat + largerSize - base;
+        }
+        // The heap objects' memory, when asked for: it must not overlap anything above (nor the range a this
+        // without objects faults in), and the parent must have reserved it with write watching, nothing committed. Its
+        // committed state and loaded state follow the rest's (not at its own distance from the image: a gap of
+        // hundreds of megabytes would be in them).
+        heapBase = 0;
+        if (heapAsked) {
+            const DWORD at = heapAt ? heapAt : kHeapBase;
+            const unsigned long long hiEnd = static_cast<unsigned long long>(at) + kHeapSize;
+            const unsigned long long ownEnd = static_cast<unsigned long long>(LargerBase(base, size)) + kLargerRoom;
+            MEMORY_BASIC_INFORMATION hm{};
+            if (at % kGranularity || largerSize > kLargerRoom || (at < ownEnd && hiEnd > base) ||
+                (at < kNoThis + kNoThisReach && hiEnd > kNoThis - kNoThisReach)) {
+                heapProblem = "the heap objects' memory at " + Hex(at) +
+                              " overlaps the image, the memory after it or the range a this without objects faults in";
+            }
+            else if (!VirtualQuery(reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)), &hm, sizeof(hm)) ||
+                     hm.AllocationBase != reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)) ||
+                     hm.State != MEM_RESERVE || hm.RegionSize < kHeapSize) {
+                heapProblem = "the heap objects' memory at " + Hex(at) + " is not reserved";
+            }
+            else {
+                heapBase = at;
+                heapOff = (span + kPage - 1) / kPage * kPage;
+                span = heapOff + kHeapSize;
+            }
+        }
         scratchNext = arena;
         shadowStore.assign(span + 2 * kGuard, 0xa5);
         shadow = shadowStore.data() + kGuard;
         initial.assign(span, 0);
-        ForRegions([&](DWORD off, DWORD n) {
-            std::memcpy(shadow + off, img + off, n);
-            std::memcpy(initial.data() + off, img + off, n);
+        ForRegions([&](DWORD off, DWORD soff, DWORD n) {
+            std::memcpy(shadow + soff, img + off, n);
+            std::memcpy(initial.data() + soff, img + off, n);
         });
         watchBuf.resize(span / kPage + 1);
         return true;
+    }
+
+    // Where an address's byte of the committed and the loaded state is: the image, the arena and the larger tables'
+    // memory at their distance from the image's base; the heap objects' memory after them.
+    DWORD Soff(DWORD address) const
+    {
+        return heapBase && address >= heapBase ? heapOff + (address - heapBase) : address - base;
+    }
+    // The committed state of a page (by its number from the image's base, as Pages gives it).
+    u8 *Shad(u32 page) const
+    {
+        return shadow + Soff(base + page * kPage);
     }
 
     // Nothing committed in the gap before the arena (a write past the image's end must fault).
@@ -1301,12 +1388,19 @@ public:
         return true;
     }
 
-    // The two ranges this run owns, as offsets from the image's base: the image, and the arena.
+    // The ranges this run owns: the image, the arena, the larger tables' memory, and the heap objects' blocks in place;
+    // each as its offset from the image's base, the offset of its committed and loaded state (Soff), and its size.
     template <typename F> void ForRegions(F f) const
     {
-        f(0, size);
+        f(0, 0, size);
         if (arena) {
-            f(arena - base, arenaSize);
+            f(arena - base, arena - base, arenaSize);
+        }
+        if (extra) {
+            f(extra - base, extra - base, extraSize);
+        }
+        for (const HeapBlock &b : heapBlocks) {
+            f(b.at - base, Soff(b.at), b.size);
         }
     }
 
@@ -1342,8 +1436,24 @@ public:
     bool Owned(DWORD address, DWORD n) const
     {
         const DWORD end = address + n;
-        return end >= address && ((address >= base && end <= base + size) ||
-                                  (arena && address >= arena && end <= arena + arenaSize));
+        if (end < address) {
+            return false;
+        }
+        if ((address >= base && end <= base + size) || (arena && address >= arena && end <= arena + arenaSize) ||
+            (extra && address >= extra && end <= extra + extraSize)) {
+            return true;
+        }
+        for (const HeapBlock &b : heapBlocks) {
+            if (address >= b.at && end <= b.at + b.size) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // An address in the heap objects' memory (in place or not).
+    bool InHeap(DWORD address) const
+    {
+        return heapBase && address >= heapBase && address - heapBase < kHeapSize;
     }
 
     bool SentinelsOk() const
@@ -1405,11 +1515,11 @@ public:
     void Check()
     {
         sinceCheck = 0;
-        ForRegions([&](DWORD off, DWORD n) {
-            if (std::memcmp(img + off, shadow + off, n) != 0) {
-                for (DWORD i = off; i < off + n; ++i) {
-                    if (img[i] != shadow[i]) {
-                        Fail("the image was not put back (first at " + Hex(base + i) + ")");
+        ForRegions([&](DWORD off, DWORD soff, DWORD n) {
+            if (std::memcmp(img + off, shadow + soff, n) != 0) {
+                for (DWORD i = 0; i < n; ++i) {
+                    if (img[off + i] != shadow[soff + i]) {
+                        Fail("the image was not put back (first at " + Hex(base + off + i) + ")");
                         break;
                     }
                 }
@@ -1425,28 +1535,70 @@ public:
 
     void Commit(DWORD address, DWORD n)
     {
+        if (core::site::g_movedCount > 0) {
+            // A game address range as the generators name it: each part in a moved table at its new place (as
+            // core::site::CopyFromGame reads it).
+            const DWORD end = address + n;
+            for (DWORD at = address; at < end && at >= address;) {
+                DWORD next = end;
+                for (int i = 0; i < core::site::g_movedCount; ++i) {
+                    const core::site::MovedRange &m = core::site::g_moved[i];
+                    next = m.from > at && m.from < next ? m.from : next;
+                    next = m.to > at && m.to < next ? m.to : next;
+                }
+                CommitPlaced(Feed::Place(at), next - at);
+                at = next;
+            }
+            return;
+        }
+        CommitPlaced(address, n);
+    }
+
+    void CommitPlaced(DWORD address, DWORD n)
+    {
         if (!Owned(address, n)) {
             Fail("a generator committed memory outside the image (" + Hex(address) + ")");
             return;
         }
-        std::memcpy(shadow + (address - base), img + (address - base), n);
+        std::memcpy(shadow + Soff(address), img + (address - base), n);
     }
 
     void Reset()
     {
-        ForRegions([&](DWORD off, DWORD n) {
-            std::memcpy(img + off, initial.data() + off, n);
-            std::memcpy(shadow + off, initial.data() + off, n);
+        ForRegions([&](DWORD off, DWORD soff, DWORD n) {
+            std::memcpy(img + off, initial.data() + soff, n);
+            std::memcpy(shadow + soff, initial.data() + soff, n);
         });
         if (!dropPatches) {
             ApplyOverlay();
+        }
+        for (const OverlayByte &o : heapOverlay) {
+            img[o.address - base] = o.value;
+            shadow[o.address - base] = o.value;
+        }
+    }
+
+    // The watched ranges, each as its offset from the image's base and its size: the image, the arena, the larger
+    // tables' memory, and the heap objects' memory up to the last block in place (one range: its pages nobody
+    // committed are never written).
+    template <typename F> void ForWatched(F f) const
+    {
+        f(0, size);
+        if (arena) {
+            f(arena - base, arenaSize);
+        }
+        if (extra) {
+            f(extra - base, extraSize);
+        }
+        if (!heapBlocks.empty()) {
+            f(heapBase - base, heapEnd - heapBase);
         }
     }
 
     void Pages(std::vector<u32> *out)
     {
         out->clear();
-        ForRegions([&](DWORD off, DWORD len) {
+        ForWatched([&](DWORD off, DWORD len) {
             ULONG_PTR n = watchBuf.size();
             DWORD gran = 0;
             if (GetWriteWatch(0, img + off, len, watchBuf.data(), &n, &gran) != 0) {
@@ -1461,14 +1613,230 @@ public:
 
     void ResetWatch()
     {
-        ForRegions([&](DWORD off, DWORD len) { ResetWriteWatch(img + off, len); });
+        ForWatched([&](DWORD off, DWORD len) { ResetWriteWatch(img + off, len); });
     }
 
     void RestorePages(const std::vector<u32> &pages)
     {
         for (u32 p : pages) {
-            std::memcpy(img + p * kPage, shadow + p * kPage, kPage);
+            std::memcpy(img + p * kPage, Shad(p), kPage);
         }
+    }
+
+    // The heap objects in place: each pointer written and the value it must keep, and the first object (for the
+    // test switch that changes it while ours' side runs).
+    std::vector<std::pair<DWORD, DWORD>> heapCells;
+    DWORD heapFirst = 0;
+
+    // Takes the heap objects away: their blocks decommitted (a read there faults again), their pointers and counts no
+    // longer part of the committed state (the next Reset puts the image's own back).
+    void RemoveHeap()
+    {
+        for (const HeapBlock &b : heapBlocks) {
+            VirtualFree(reinterpret_cast<void *>(static_cast<std::uintptr_t>(b.at)), b.size, MEM_DECOMMIT);
+        }
+        heapBlocks.clear();
+        heapOverlay.clear();
+        heapCells.clear();
+        heapEnd = 0;
+        heapFirst = 0;
+    }
+
+    // Every pointer of the heap objects leads to its object, in the image and in the committed state.
+    void CheckHeapCells(const Fn &f, const char *when)
+    {
+        for (const auto &c : heapCells) {
+            u32 now = 0, kept = 0;
+            std::memcpy(&now, img + (c.first - base), 4);
+            std::memcpy(&kept, shadow + Soff(c.first), 4);
+            if (now != c.second || kept != c.second) {
+                Fail(std::string(f.reg->name) + ": the pointer at " + Hex(c.first) + " does not lead to its heap object (" +
+                     when + ")");
+                return;
+            }
+        }
+    }
+
+    // Puts f's heap objects in place (offline.h HeapObjects) on the state as it is now: the exe's own data, or a
+    // snapshot over it. What was in place before is taken away first.
+    void PlaceHeap(Fn &f)
+    {
+        RemoveHeap();
+        if (f.heap.empty()) {
+            return;
+        }
+        if (!heapBase) {
+            Fail(std::string(f.reg->name) + ": it is given heap objects, but " +
+                 (heapProblem.empty() ? std::string("the heap objects' memory is not reserved") : heapProblem));
+            return;
+        }
+        const auto read = [&](DWORD a) {
+            u32 v = 0;
+            std::memcpy(&v, img + (a - base), 4);
+            return v;
+        };
+        const auto put = [&](DWORD a, u32 v) {
+            u8 b[4];
+            std::memcpy(b, &v, 4);
+            for (DWORD i = 0; i < 4; ++i) {
+                img[a + i - base] = b[i];
+                heapOverlay.push_back({a + i, b[i]});
+            }
+        };
+        DWORD next = heapBase;
+        // A block for bytes: its pages committed, a page left after it; the address where an object of those bytes
+        // begins so that it ends with the block (0 when the memory is full).
+        const auto block = [&](DWORD bytes) -> DWORD {
+            const DWORD pages = (bytes + kPage - 1) / kPage;
+            if (static_cast<unsigned long long>(next - heapBase) + (pages + 1ull) * kPage > kHeapSize) {
+                Fail(std::string(f.reg->name) + ": its heap objects take more than the " + Hex(kHeapSize) +
+                     " bytes of their memory");
+                return 0;
+            }
+            const DWORD at = next;
+            next = at + (pages + 1) * kPage;
+            if (pages) {
+                if (!VirtualAlloc(reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)), pages * kPage, MEM_COMMIT,
+                                  PAGE_READWRITE)) {
+                    Fail("the heap objects' memory at " + Hex(at) + " cannot be committed");
+                    return 0;
+                }
+                heapBlocks.push_back({at, pages * kPage});
+            }
+            return at + pages * kPage - bytes;
+        };
+        struct Obj {
+            size_t row;
+            int cell;
+            DWORD count, at;
+        };
+        std::vector<Obj> objs;
+        for (size_t i = 0; i < f.heap.size() && invalid.empty();) {
+            const char *kind = f.heap[i]->kind;
+            size_t j = i;
+            while (j < f.heap.size() && std::strcmp(f.heap[j]->kind, kind) == 0) {
+                ++j;
+            }
+            const size_t first = objs.size();
+            // Which cells have an object and of how many elements: the layout on the exe's own data (the counts then
+            // written), the snapshot's pointer and count on a snapshot.
+            for (size_t r = i; r < j && invalid.empty(); ++r) {
+                const HeapObjects &h = *f.heap[r];
+                std::mt19937 rng(seed ^ Fnv(kind) ^ (static_cast<u32>(r - i + 1) * 0x85ebca6bu));
+                for (int k = 0; k < h.cells; ++k) {
+                    const DWORD cell = h.cell + h.cellStride * static_cast<DWORD>(k);
+                    const DWORD countAt = h.countAt ? h.countAt + h.countStride * static_cast<DWORD>(k) : 0;
+                    bool present = false;
+                    DWORD n = 0;
+                    if (snapshot || heapAsSnapshot) {
+                        present = read(cell) != 0;
+                        n = present ? (countAt ? read(countAt) : 1) : 0;
+                    }
+                    else {
+                        n = h.layout(rng, k);
+                        present = n != 0;
+                        if (countAt && read(countAt) != n) {
+                            put(countAt, n);
+                        }
+                    }
+                    if (n > h.maxCount) {
+                        Fail(std::string(f.reg->name) + ": the heap object of the pointer at " + Hex(cell) + " has " +
+                             std::to_string(n) + " elements, more than the " + std::to_string(h.maxCount) +
+                             " declared");
+                        break;
+                    }
+                    if (present) {
+                        objs.push_back({r, k, n, 0});
+                    }
+                }
+            }
+            // Their places: a packed row's objects together, any other each on its own pages.
+            for (size_t r = i; r < j && invalid.empty(); ++r) {
+                const HeapObjects &h = *f.heap[r];
+                if (h.packed) {
+                    DWORD n = 0;
+                    for (size_t o = first; o < objs.size(); ++o) {
+                        n += objs[o].row == r;
+                    }
+                    DWORD at = n ? block(n * h.each) : 0;
+                    for (size_t o = first; o < objs.size() && at; ++o) {
+                        if (objs[o].row == r) {
+                            objs[o].at = at;
+                            at += h.each;
+                        }
+                    }
+                }
+                else {
+                    for (size_t o = first; o < objs.size() && invalid.empty(); ++o) {
+                        if (objs[o].row == r) {
+                            objs[o].at = block(objs[o].count * h.each);
+                        }
+                    }
+                }
+            }
+            if (!invalid.empty()) {
+                break;
+            }
+            for (size_t o = first; o < objs.size(); ++o) {
+                const HeapObjects &h = *f.heap[objs[o].row];
+                const DWORD cell = h.cell + h.cellStride * static_cast<DWORD>(objs[o].cell);
+                put(cell, objs[o].at);
+                heapCells.push_back({cell, objs[o].at});
+            }
+            // The contents, once every pointer and count of the kind is in place.
+            for (size_t o = first; o < objs.size(); ++o) {
+                const HeapObjects &h = *f.heap[objs[o].row];
+                std::mt19937 rng(seed ^ Fnv(kind) ^ (static_cast<u32>(objs[o].row - i + 1) * 0x85ebca6bu) ^
+                                 (static_cast<u32>(objs[o].cell) * 0x9e3779b9u));
+                h.fill(rng, objs[o].cell, reinterpret_cast<unsigned char *>(static_cast<std::uintptr_t>(objs[o].at)),
+                       objs[o].count, h.each);
+                f.heapBytes += static_cast<unsigned long long>(objs[o].count) * h.each;
+            }
+            i = j;
+        }
+        heapEnd = next;
+        f.heapObjects += static_cast<long>(objs.size());
+        for (const Obj &o : objs) {
+            if (o.count) {
+                heapFirst = o.at;
+                if (heapFlipAt >= 0 && static_cast<unsigned long long>(heapFlipAt) >=
+                                           static_cast<unsigned long long>(o.count) * f.heap[o.row]->each) {
+                    Fail("the test switch's byte " + std::to_string(heapFlipAt) + " is not in the first heap object");
+                }
+                break;
+            }
+        }
+        // The objects and the pointers and counts are the committed state (and the objects the loaded one, so that a
+        // generator's Reset keeps them).
+        for (const HeapBlock &b : heapBlocks) {
+            std::memcpy(shadow + Soff(b.at), img + (b.at - base), b.size);
+            std::memcpy(initial.data() + Soff(b.at), img + (b.at - base), b.size);
+        }
+        for (const OverlayByte &o : heapOverlay) {
+            shadow[o.address - base] = o.value;
+        }
+        if (heapLoseCell && !heapCells.empty()) {
+            // The test switch: the first pointer back as it was, in the image and the committed state alike.
+            const DWORD cell = heapCells[0].first;
+            u32 zero = 0;
+            std::memcpy(img + (cell - base), &zero, 4);
+            std::memcpy(shadow + (cell - base), &zero, 4);
+            heapOverlay.erase(std::remove_if(heapOverlay.begin(), heapOverlay.end(),
+                                             [&](const OverlayByte &o) { return o.address - cell < 4; }),
+                              heapOverlay.end());
+        }
+        CheckHeapCells(f, "when they were put in place");
+    }
+
+    // The first written page of the heap objects' memory (0: none).
+    DWORD HeapWritten(const std::vector<u32> &pages) const
+    {
+        for (u32 p : pages) {
+            if (InHeap(base + p * kPage)) {
+                return base + p * kPage;
+            }
+        }
+        return 0;
     }
 
     void RunSide(DWORD target, const Input &in, Side *side, bool ours, std::vector<long> *perCall, long *oor)
@@ -1481,9 +1849,16 @@ public:
         for (int i = 0; i < cv.args && i < kMaxArgs; ++i) {
             c.args[i] = static_cast<DWORD>(in.args[i]);
         }
-        c.eaxIn = 0xa5a5a5a5u;
+        // eax and edx come in different from one input to the next (the same in both sides, taken from the input), so
+        // that an original which leaves one of them as it came is compared against ours doing the same
+        // (EntryRegisters), not against a constant ours could return by chance.
+        std::uint32_t mix = 0x811c9dc5u ^ in.self;
+        for (int i = 0; i < cv.args && i < kMaxArgs; ++i) {
+            mix = (mix ^ static_cast<std::uint32_t>(in.args[i])) * 0x01000193u;
+        }
+        c.eaxIn = 0xa5a5a5a5u ^ mix;
         c.ecxIn = cv.conv == Conv::kThiscall ? in.self : 0xc1c1c1c1u;
-        c.edxIn = 0xd2d2d2d2u;
+        c.edxIn = 0xd2d2d2d2u ^ (mix * 0x9e3779b9u);
         c.flagsIn = 0x246;
         c.ebxIn = 0xb3b3b3b3u;
         c.esiIn = 0x51515151u;
@@ -1538,10 +1913,13 @@ public:
         const LONGLONG began = Now();
         InterlockedExchange64(&g_callStart, began);
         InterlockedIncrement(&g_callSeq);
+        const EntryRegs entry{c.eaxIn, c.ecxIn, c.edxIn};
+        t_entry = ours ? &entry : nullptr;
         OfflineCall();
         if (!ours) {
             originalMs = static_cast<LONG>((Now() - began) * 1000 / Freq());
         }
+        t_entry = nullptr;
         t_branches = nullptr;
         g_log = nullptr;
         for (size_t i = 0; i < g_patches.size(); ++i) {
@@ -1639,7 +2017,7 @@ public:
                 }
             }
             const u8 *now = img + p * kPage;
-            const u8 *was = slot >= 0 ? g_fx.ref + static_cast<size_t>(slot) * kPage : shadow + p * kPage;
+            const u8 *was = slot >= 0 ? g_fx.ref + static_cast<size_t>(slot) * kPage : Shad(p);
             if (!effect) {
                 if (std::memcmp(now, was, kPage) == 0) {
                     ++g_fx.samePages;
@@ -1761,8 +2139,10 @@ public:
             return true;
         }
         const Implementation &im = cur->reg->impl;
-        for (int i = 0; i < im.writeCount; ++i) {
-            const Region &r = im.writes[i];
+        const Region *ws = cur->placedOn ? cur->placed.data() : im.writes;
+        const int wn = cur->placedOn ? static_cast<int>(cur->placed.size()) : im.writeCount;
+        for (int i = 0; i < wn; ++i) {
+            const Region &r = ws[i];
             if (a < r.address) {
                 continue;
             }
@@ -1780,9 +2160,11 @@ public:
             return true;
         }
         const Implementation &im = cur->reg->impl;
+        const Region *ws = cur->placedOn ? cur->placed.data() : im.writes;
+        const int wn = cur->placedOn ? static_cast<int>(cur->placed.size()) : im.writeCount;
         const DWORD lo = base + p * kPage, hi = lo + kPage;
-        for (int i = 0; i < im.writeCount; ++i) {
-            const Region &r = im.writes[i];
+        for (int i = 0; i < wn; ++i) {
+            const Region &r = ws[i];
             for (DWORD k = 0; k < r.count; ++k) {
                 const DWORD a = r.address + k * r.stride;
                 if (a < hi && a + r.size > lo) {
@@ -1804,7 +2186,7 @@ public:
         DWORD first = 0;
         for (size_t i = 0; i < pages.size(); ++i) {
             const u32 p = pages[i];
-            const u8 *now = contents[i], *was = shadow + p * kPage;
+            const u8 *now = contents[i], *was = Shad(p);
             const bool same = std::memcmp(now, was, kPage) == 0;
             if (same) {
                 ++*samePages;
@@ -1846,7 +2228,7 @@ public:
         char b[160];
         switch (s.call.outcome) {
         case kNormal:
-            std::snprintf(b, sizeof(b), "eax %08lx", s.call.eaxOut);
+            std::snprintf(b, sizeof(b), "eax %08lx edx %08lx", s.call.eaxOut, s.call.edxOut);
             break;
         case kFault:
             if (s.fault.code == EXCEPTION_ACCESS_VIOLATION) {
@@ -1969,7 +2351,86 @@ public:
         notes.push_back("the state before the call was saved");
     }
 
+    // --- a larger run (offline.h Larger)
+
+    // The game's memory through the image, and through the committed state, for the renumbering.
+    static inline Session *largerSelf = nullptr;
+    static unsigned char *ImageAt(DWORD a)
+    {
+        return largerSelf->img + (a - largerSelf->base);
+    }
+    static unsigned char *ShadowAt(DWORD a)
+    {
+        return largerSelf->shadow + (a - largerSelf->base);
+    }
+    void RenumberBoth()
+    {
+        if (!renumber) {
+            return;
+        }
+        largerSelf = this;
+        renumber(&ImageAt);
+        renumber(&ShadowAt);
+        largerSelf = nullptr;
+    }
+    // The first byte of the pages that is in the old place of a moved table and is not as it was loaded (the
+    // pattern); 0: none. contents: each page's bytes (nullptr: the image's).
+    DWORD OldPlaceChanged(const std::vector<u32> &pages, const u8 *const *contents) const
+    {
+        for (size_t i = 0; i < pages.size(); ++i) {
+            const DWORD lo = base + pages[i] * kPage, hi = lo + kPage;
+            const u8 *now = contents ? contents[i] : img + pages[i] * kPage;
+            for (int k = 0; k < core::site::g_movedCount; ++k) {
+                const core::site::MovedRange &m = core::site::g_moved[k];
+                const DWORD from = std::max(lo, m.from), to = std::min(hi, m.to);
+                for (DWORD a = from; a < to; ++a) {
+                    if (now[a - lo] != initial[a - base]) {
+                        return a;
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
+    // One comparison. In a larger run: the generator's state as it committed it, renumbered (image and committed state
+    // alike), the record numbers among the arguments moved the same way; renumbered back afterwards.
     bool Compare(const Input &in)
+    {
+        if (!larger) {
+            return CompareOne(in);
+        }
+        if (!invalid.empty() || reproDone) {
+            return false;
+        }
+        static std::vector<u32> written;
+        Pages(&written);
+        for (u32 p : written) {
+            if (std::memcmp(img + p * kPage, Shad(p), kPage) != 0) {
+                Fail("a generator changed the image without committing it (page " + Hex(base + p * kPage) + ")");
+                return false;
+            }
+        }
+        if (const DWORD a = OldPlaceChanged(written, nullptr)) {
+            Fail(std::string(cur->reg->name) + ": the old place of a moved table changed before a call (at " + Hex(a) +
+                 "): a generator wrote it");
+            return false;
+        }
+        Input moved = in;
+        curPast = false;
+        for (const LargerArg &l : cur->largerArgs) {
+            s32 &v = moved.args[l.arg];
+            v = v >= 1 && v < l.count ? v + l.shift : v > l.shift && v < l.shift + l.count ? v - l.shift : v;
+            curPast = curPast || v >= l.count;
+        }
+        RenumberBoth();
+        const bool ok = CompareOne(moved);
+        RenumberBoth();
+        curPast = false;
+        return ok;
+    }
+
+    bool CompareOne(const Input &in)
     {
         if (!invalid.empty() || reproDone) {
             return false;
@@ -1992,7 +2453,7 @@ public:
         static std::vector<u32> pending;
         Pages(&pending);
         for (u32 p : pending) {
-            if (std::memcmp(img + p * kPage, shadow + p * kPage, kPage) != 0) {
+            if (std::memcmp(img + p * kPage, Shad(p), kPage) != 0) {
                 Fail("a generator changed the image without committing it (page " + Hex(base + p * kPage) + ")");
                 return false;
             }
@@ -2081,7 +2542,15 @@ public:
                 DWORD lo = 0, hi = 0, ch = 0;
                 dataPages += SectionOf(base + p * kPage, &lo, &hi, &ch) && (ch & 0x80000000u) != 0;
             }
-            const DWORD eax = so.call.eaxOut >= g_ownBase ? 0xffffffffu : so.call.eaxOut;
+            // A byte of eax left as it came is taken as the fixed 0xa5 it was before eax came in different per input:
+            // otherwise a function that never writes eax would look like a new outcome on every input.
+            DWORD left = so.call.eaxOut;
+            for (int k = 0; k < 32; k += 8) {
+                if (((so.call.eaxOut ^ so.call.eaxIn) >> k & 0xffu) == 0) {
+                    left = (left & ~(0xffu << k)) | (0xa5u << k);
+                }
+            }
+            const DWORD eax = so.call.eaxOut >= g_ownBase ? 0xffffffffu : left;
             for (DWORD x : {so.call.outcome, eax, so.fault.code, so.fault.access, dataPages,
                             static_cast<DWORD>(so.log.n), so.call.importSlot}) {
                 h = (h ^ x) * 16777619u;
@@ -2139,10 +2608,29 @@ public:
             std::memcpy(img + (g_trial.patchAt - base), g_trial.newBytes.data(), g_trial.newBytes.size());
             FlushInstructionCache(GetCurrentProcess(), img + (g_trial.patchAt - base), g_trial.newBytes.size());
         }
+        // The test switch: a byte of the first heap object changed while ours' side runs (in the same way: before the
+        // write watch is reset, never in the committed state).
+        const bool flip = heapFlipAt >= 0 && heapFirst;
+        if (flip) {
+            img[heapFirst + static_cast<DWORD>(heapFlipAt) - base] ^= 0x5a;
+        }
         RunSide(reinterpret_cast<DWORD>(cur->reg->impl.fn), in, &sn, true, &perCall, &oor);
+        if (flip) {
+            img[heapFirst + static_cast<DWORD>(heapFlipAt) - base] ^= 0x5a;
+        }
         if (g_trial.patch) {
             std::memcpy(img + (g_trial.patchAt - base), g_trial.oldBytes.data(), g_trial.oldBytes.size());
             FlushInstructionCache(GetCurrentProcess(), img + (g_trial.patchAt - base), g_trial.oldBytes.size());
+        }
+        // The heap objects are read-only: a write into them by either side is not one the tool can judge.
+        if (!heapBlocks.empty()) {
+            if (const DWORD w = HeapWritten(so.pages)) {
+                Fail(std::string(cur->reg->name) + ": the original wrote into the heap objects at " + Hex(w) +
+                     " (range)");
+            }
+            else if (const DWORD v = HeapWritten(sn.pages)) {
+                Fail(std::string(cur->reg->name) + ": ours wrote into the heap objects at " + Hex(v) + " (range)");
+            }
         }
         // The union of the written pages: the original's content (kept) against ours (in the image now).
         std::vector<u32> all = so.pages;
@@ -2153,7 +2641,7 @@ public:
         u32 allowed = 0; // the entries of the StackAddress list that differ and count as the same (a bit each)
         std::string looksLeft;
         for (u32 p : all) {
-            const u8 *o = shadow + p * kPage;
+            const u8 *o = Shad(p);
             for (size_t i = 0; i < so.pages.size(); ++i) {
                 if (so.pages[i] == p) {
                     o = &saved[i * kPage];
@@ -2209,6 +2697,16 @@ public:
         curSide = &sn;
         const DWORD outN = sn.fx ? sn.fxOutside : OutsideDeclared(sn.pages, nc.data(), &sameN);
         curSide = nullptr;
+        // A larger run: the old places of the moved tables are nobody's. The original writing one is an address of its
+        // code that was not moved (the tool cannot compare); ours writing one is ours being wrong.
+        DWORD oldN = 0;
+        if (larger) {
+            if (const DWORD oldO = OldPlaceChanged(so.pages, oc.data())) {
+                Fail(std::string(cur->reg->name) + ": the original wrote the old place of a moved table at " +
+                     Hex(oldO));
+            }
+            oldN = OldPlaceChanged(sn.pages, nc.data());
+        }
         if (so.fx) {
             sameO = so.fxSamePages;
             st.effectEntered += so.fxEntered;
@@ -2244,7 +2742,7 @@ public:
         st.sameValuePages += sameO;
         st.pagesWritten += static_cast<long>(so.pages.size());
         if (skipRestoreOnce && !sn.pages.empty() &&
-            std::memcmp(img + sn.pages[0] * kPage, shadow + sn.pages[0] * kPage, kPage) != 0) {
+            std::memcmp(img + sn.pages[0] * kPage, Shad(sn.pages[0]), kPage) != 0) {
             skipRestoreOnce = false;
             std::vector<u32> less(sn.pages.begin() + 1, sn.pages.end());
             RestorePages(less);
@@ -2255,7 +2753,7 @@ public:
         // Every page either side wrote is the committed state again (a page left as a side wrote it would be the
         // next call's starting state: refused here, before it can show as a difference).
         for (u32 p : all) {
-            if (std::memcmp(img + p * kPage, shadow + p * kPage, kPage) != 0) {
+            if (std::memcmp(img + p * kPage, Shad(p), kPage) != 0) {
                 Fail("the image was not put back (page " + Hex(base + p * kPage) + ")");
                 break;
             }
@@ -2300,7 +2798,7 @@ public:
         }
         else if (oo == kNormal) {
             const std::string ce = ConventionError(so), cn = ConventionError(sn);
-            const u32 mask = cur->reg->compare.mask;
+            const u32 mask = cur->reg->compare.mask, edxMask = cur->reg->compare.edxMask;
             if (!ce.empty() || !cn.empty()) {
                 Record(in, (ce.empty() ? ("ours: " + cn) : ("the original: " + ce)).c_str(), so, sn, 0);
                 differs = true;
@@ -2309,17 +2807,25 @@ public:
                 Record(in, "eax differs", so, sn, 0);
                 differs = true;
             }
+            else if ((so.call.edxOut ^ sn.call.edxOut) & edxMask) {
+                Record(in, "edx differs", so, sn, 0);
+                differs = true;
+            }
             if ((so.call.eaxOut ^ sn.call.eaxOut) & ~mask) {
                 ++st.eaxOutsideMask;
             }
             st.ecxDiffs += so.call.ecxOut != sn.call.ecxOut;
-            st.edxDiffs += so.call.edxOut != sn.call.edxOut;
+            st.edxDiffs += ((so.call.edxOut ^ sn.call.edxOut) & ~edxMask) != 0; // (outside the compared bits)
             st.flagsDiffs += ((so.call.flagsOut ^ sn.call.flagsOut) & 0xcd5u) != 0; // OF DF SF ZF AF PF CF
         }
         if (!differs && !eventsDiffer.empty()) {
             // Everything the call left is the same, and yet the two sides did not make the same calls.
             Record(in, ("the calls made differ, the result is the same (" + eventsDiffer + ")").c_str(), so, sn, 0);
             ++st.callsOnlyDifferences;
+            differs = true;
+        }
+        if (oo != kTimeout && oldN && !differs) {
+            Record(in, "ours wrote the old place of a moved table", so, sn, oldN);
             differs = true;
         }
         if (oo != kTimeout && outN && !outO && !differs) {
@@ -2354,6 +2860,7 @@ public:
             }
             ++st.comparedByPhase[static_cast<size_t>(phaseIndex)];
             ++(in.inDomain ? st.comparedInDomain : st.comparedOutOfDomain);
+            st.pastCount += larger && curPast;
             st.ledToOurs += g_ledToOurs; // (of ours' side, which ran last; also when the call differs)
             const int na = std::min(cur->slots, kSlots);
             for (int i = 0; i < na; ++i) {
@@ -2388,6 +2895,7 @@ public:
         }
         else if (oo == kFault && on == kFault && !differs) {
             ++st.bothFault;
+            cur->heapFaults += !heapBlocks.empty() && InHeap(so.fault.address);
         }
         else if (oo == kImport && on == kImport && !differs) {
             ++st.truncated;
@@ -2433,6 +2941,20 @@ void Feed::Commit(DWORD address, DWORD size)
 {
     s_->Commit(address, size);
 }
+// As core::site::Map, written out here: the program links our implementations' own objects, and an inline function of
+// core/hook/site.h that is not inlined in them is one copy in the whole program, taken from the first object that has
+// one. The tool's objects must not be that object (the comparison is of the DLL's code).
+DWORD Feed::Place(DWORD address)
+{
+    for (int i = 0; i < core::site::g_movedCount; ++i) {
+        const core::site::MovedRange &m = core::site::g_moved[i];
+        if (address >= m.from && address < m.to) {
+            return address + m.shift;
+        }
+    }
+    return address;
+}
+
 bool Feed::Compare(const Input &in)
 {
     return s_->Compare(in);
@@ -2826,6 +3348,9 @@ struct RunConfig {
     std::vector<UnreachedMark> unreachedMarks;
     std::vector<const Replaced *> registrations; // every registration of the build (also those not compared now)
     bool kindRules = true; // the registrations' kinds judged as the game's install judges them
+    std::vector<LargerArg> largerArgs; // a larger run (Session::larger): the arguments that are record numbers
+    std::vector<HeapObjects> heapObjects;
+    std::vector<HeapUse> heapUses;
 };
 
 Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string *json)
@@ -3002,6 +3527,17 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
         if (st.importsPassed) {
             details.push_back(std::string("  ") + f.reg->name + ": imports the calls went on from: " +
                               std::to_string(st.importsPassed));
+        }
+        if (!f.heap.empty()) {
+            // Made-up objects: on a snapshot with them the state is not the game's own.
+            std::string kinds;
+            for (const std::string &k : f.heapKinds) {
+                kinds += (kinds.empty() ? "" : ", ") + k;
+            }
+            details.push_back(std::string("  ") + f.reg->name + ": heap objects (" + kinds + ", made up, also on the " +
+                              "snapshots): " + std::to_string(f.heapObjects) + " put in place over its phases, " +
+                              std::to_string(f.heapBytes) + " bytes; calls on which both sides faulted in their " +
+                              "memory (a read past an object): " + std::to_string(f.heapFaults));
         }
         if (st.voided || f.all.voided) {
             // An input the original was stuck on was not compared at all.
@@ -3378,6 +3914,19 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             s.notes.push_back("the game's reports name " + g.first + ", not compared here");
         }
     }
+    // A larger run: how many compared calls of each function gave a record number past the game's own count (none: the
+    // larger layout was not tried, whatever else was compared).
+    for (const Fn &f : s.fns) {
+        if (!s.larger) {
+            break;
+        }
+        details.push_back(std::string("  ") + f.reg->name + ": " + std::to_string(f.st.pastCount) + " of " +
+                          std::to_string(f.st.compared) +
+                          " compared calls with a record number past the game's count (the larger tables)");
+        if (f.st.pastCount == 0) {
+            incomplete.push_back(std::string(f.reg->name) + " past the game's count");
+        }
+    }
     for (const std::string &d : details) {
         out += d + "\n";
     }
@@ -3480,6 +4029,10 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
         j += ",\"exe_sha256\":" + JsonString(cfg.exeSha);
         j += ",\"seed\":" + std::to_string(s.seed) + ",\"scale\":" + std::to_string(s.scale);
         j += ",\"reserved\":" + JsonString(cfg.reserved);
+        if (s.larger) {
+            j += ",\"larger\":{\"at\":" + std::to_string(s.extra) + ",\"bytes\":" + std::to_string(s.extraSize) +
+                 ",\"moved_ranges\":" + std::to_string(core::site::g_movedCount) + "}";
+        }
         j += ",\"snapshots\":[";
         for (size_t i = 0; i < cfg.snapshots.size(); ++i) {
             j += std::string(i ? "," : "") + "{\"file\":" + JsonString(Narrow(cfg.snapshots[i].path)) +
@@ -3548,6 +4101,9 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             }
             j += "]";
             j += ",\"seconds\":" + std::to_string(st.seconds);
+            if (s.larger) {
+                j += ",\"past_count\":" + std::to_string(st.pastCount);
+            }
             j += ",\"marks\":[";
             for (size_t k = 0; k < st.marks.size(); ++k) {
                 j += std::string(k ? "," : "") + std::to_string(st.marks[k]);
@@ -3674,7 +4230,9 @@ void InstallPatches(Session &s, const RunConfig &cfg)
         return static_cast<int>(g_patches.size()) - 1;
     };
     const auto bytesMatch = [&](const char *name, DWORD address, const BYTE *expect) {
-        if (std::memcmp(reinterpret_cast<const void *>(static_cast<std::uintptr_t>(address)), expect, 8) != 0) {
+        BYTE now[8]; // (with moved tables, the known bytes with the rewritten fields: core/hook/site.h)
+        core::site::Expected(address, expect, now, sizeof now);
+        if (std::memcmp(reinterpret_cast<const void *>(static_cast<std::uintptr_t>(address)), now, 8) != 0) {
             s.Fail(std::string(name) + ": the first bytes at " + Hex(address) + " are not the registration's");
         }
     };
@@ -4322,6 +4880,67 @@ void Declare(Session &s, const RunConfig &cfg)
             s.Fail(std::string("a caller buffer is declared for ") + b.name + ", which is no registration of the build");
         }
     }
+    // The heap objects' rows, each checked (a pointer or a count outside the exe's writable data, or a shape the tool
+    // cannot place, would compare nothing or the wrong thing), and onto the functions that are given their kinds.
+    const auto writable = [&](DWORD a, unsigned long long bytes) {
+        DWORD lo = 0, hi = 0, ch = 0;
+        return s.SectionOf(a, &lo, &hi, &ch) && (ch & 0x80000000u) && a + bytes <= hi;
+    };
+    for (const HeapObjects &h : cfg.heapObjects) {
+        const unsigned long long cells = h.cells > 0 ? static_cast<unsigned long long>(h.cells) : 0;
+        const unsigned long long cellBytes = h.cellStride * (cells ? cells - 1 : 0) + 4;
+        const unsigned long long countBytes = h.countStride * (cells ? cells - 1 : 0) + 4;
+        std::string why;
+        if (!h.kind || !h.layout || !h.fill || cells == 0 || (h.cellStride == 0 && cells != 1) ||
+            (h.cellStride && h.cellStride < 4)) {
+            why = "no kind, layout or fill, or no cells";
+        }
+        else if (h.each == 0 || h.each % 4 || h.maxCount == 0 ||
+                 static_cast<unsigned long long>(h.each) * h.maxCount > kHeapSize) {
+            why = "elements of " + std::to_string(h.each) + " bytes, at most " + std::to_string(h.maxCount);
+        }
+        else if (!writable(h.cell, cellBytes)) {
+            why = "the pointers are not inside a section of the image the exe writes";
+        }
+        else if (h.countAt && (!writable(h.countAt, countBytes) || (h.countStride == 0 && cells != 1))) {
+            why = "the counts are not inside a section of the image the exe writes, one for each pointer";
+        }
+        else if (h.packed && (h.countAt || h.maxCount != 1)) {
+            why = "packed, but with a count";
+        }
+        if (!why.empty()) {
+            s.Fail(std::string("the heap objects ") + (h.kind ? h.kind : "(none)") + " at " + Hex(h.cell) + ": " + why);
+        }
+    }
+    for (const HeapUse &u : cfg.heapUses) {
+        bool kind = false;
+        for (const HeapObjects &h : cfg.heapObjects) {
+            kind = kind || (h.kind && std::strcmp(h.kind, u.kind) == 0);
+        }
+        if (!known(u.name) || !kind) {
+            s.Fail(std::string("heap objects ") + u.kind + " are given to " + u.name + ", which is no registration of " +
+                   "the build or no declared kind");
+        }
+    }
+    for (Fn &f : s.fns) {
+        f.heap.clear();
+        f.heapKinds.clear();
+        for (const HeapUse &u : cfg.heapUses) {
+            if (std::strcmp(u.name, f.reg->name) != 0) {
+                continue;
+            }
+            if (std::find(f.heapKinds.begin(), f.heapKinds.end(), std::string(u.kind)) != f.heapKinds.end()) {
+                s.Fail(std::string(f.reg->name) + ": heap objects " + u.kind + " given twice");
+                continue;
+            }
+            f.heapKinds.push_back(u.kind);
+            for (const HeapObjects &h : cfg.heapObjects) {
+                if (h.kind && std::strcmp(h.kind, u.kind) == 0) {
+                    f.heap.push_back(&h);
+                }
+            }
+        }
+    }
     for (Fn &f : s.fns) {
         const char *name = f.reg->name;
         const bool thiscall = f.reg->convention.conv == Conv::kThiscall;
@@ -4540,10 +5159,38 @@ void RunFunctions(Session &s, const RunConfig &cfg)
     }
     s.importReached.assign(g_imports.size(), 0);
     s.importEnded.assign(g_imports.size(), 0);
+    // A larger run: each function's declared memory where it lies now, and its arguments that are record numbers (each
+    // a stack argument of the function; a function without one is not for this run).
+    for (Fn &f : s.fns) {
+        if (!s.larger) {
+            break;
+        }
+        std::string why;
+        f.placedOn = PlacedRegions(*f.reg, &f.placed, &why);
+        if (!f.placedOn) {
+            s.Fail(std::string(f.reg->name) + ": its declared memory cannot be placed in the larger layout: " + why);
+        }
+        for (const LargerArg &l : cfg.largerArgs) {
+            if (std::strcmp(l.name, f.reg->name) != 0) {
+                continue;
+            }
+            if (l.arg < 0 || l.arg >= f.reg->convention.args || l.arg >= kMaxArgs || l.count < 1 || l.shift < l.count) {
+                s.Fail(std::string("the record number of ") + l.name + ": argument " + std::to_string(l.arg) +
+                       " (from 0) of " + std::to_string(f.reg->convention.args) + ", count " + std::to_string(l.count) +
+                       ", shift " + std::to_string(l.shift));
+            }
+            f.largerArgs.push_back(l);
+        }
+        if (f.largerArgs.empty()) {
+            s.Fail(std::string(f.reg->name) + ": compared in the larger layout without an argument that is a record "
+                                              "number");
+        }
+    }
     // The first bytes of every registration, before anything runs.
     for (Fn &f : s.fns) {
-        if (std::memcmp(reinterpret_cast<const void *>(static_cast<std::uintptr_t>(f.reg->address)), f.reg->expect,
-                        8) != 0) {
+        BYTE now[8];
+        core::site::Expected(f.reg->address, f.reg->expect, now, sizeof now);
+        if (std::memcmp(reinterpret_cast<const void *>(static_cast<std::uintptr_t>(f.reg->address)), now, 8) != 0) {
             s.Fail(std::string(f.reg->name) + ": the first bytes at " + Hex(f.reg->address) +
                    " are not the registration's");
         }
@@ -4558,7 +5205,8 @@ void RunFunctions(Session &s, const RunConfig &cfg)
     }
     Feed feed(&s);
     // The state a function's inputs start from: the image as loaded (with the overlay), a snapshot over it.
-    const auto prepare = [&](int phaseIndex) {
+    // A function given heap objects has them put in place on that state (every other function's phase has none).
+    const auto prepare = [&](Fn &f, int phaseIndex) {
         s.snapshot = phaseIndex > 0;
         s.trialSeen.clear();
         s.Reset();
@@ -4568,6 +5216,7 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             s.Commit(sn.address, sn.size);
         }
         s.scratchNext = s.arena;
+        s.PlaceHeap(f);
     };
     const auto runPhase = [&](Fn &f, Generate g, int phaseIndex, const std::string &phase) {
         // Once with only this function ours; then, for a function that calls others, once more with every
@@ -4579,7 +5228,7 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             if (!s.invalid.empty() || s.reproDone) {
                 break;
             }
-            prepare(phaseIndex);
+            prepare(f, phaseIndex);
             s.allOurs = pass == 1;
             s.cur = &f;
             // The caller buffers first (the same addresses in both passes and every phase of the function).
@@ -4630,6 +5279,8 @@ void RunFunctions(Session &s, const RunConfig &cfg)
                 }
             }
             s.Check();
+            s.CheckHeapCells(f, "after its inputs");
+            s.RemoveHeap();
         }
         s.allOurs = false;
     };
@@ -4754,8 +5405,40 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     // On the heap, above this program's image: nothing of the tool's state lies where a stray low pointer could reach it.
     const auto owned = std::make_unique<Session>();
     Session &s = *owned;
+    if (o.larger) {
+        s.largerSize = kSelfTestLargerSize;
+    }
+    s.heapAsked = !o.heapObjects.empty();
+    s.heapAt = o.heapBase;
+    s.heapFlipAt = o.heapFlipAt;
+    s.heapLoseCell = o.heapLoseCell;
+    s.heapAsSnapshot = o.heapAsSnapshot;
+    std::vector<std::pair<DWORD, DWORD>> keptDwords;
+    for (const auto &d : o.imageDwords) {
+        DWORD *p = reinterpret_cast<DWORD *>(static_cast<std::uintptr_t>(d.first));
+        keptDwords.push_back({d.first, *p});
+        *p = d.second;
+    }
+    // (Put back when the run is over, whichever way it ends.)
+    struct PutBack {
+        std::vector<std::pair<DWORD, DWORD>> &kept;
+        ~PutBack()
+        {
+            for (const auto &d : kept) {
+                *reinterpret_cast<DWORD *>(static_cast<std::uintptr_t>(d.first)) = d.second;
+            }
+        }
+    } putBack{keptDwords};
     s.Init(base, size);
     g_session = &s;
+    if (o.larger && !s.extra) {
+        g_session = nullptr;
+        *text = "";
+        Verdict v;
+        v.line = "OFFLINE: INVALID (the range for the larger tables is not reserved)";
+        return v;
+    }
+    s.larger = !o.largerArgs.empty();
     s.skipRestoreOnce = o.skipRestoreOnce;
     s.breakSentinel = o.breakSentinel;
     s.dropPatches = o.dropPatches;
@@ -4789,6 +5472,12 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     cfg.argEntries = o.argEntries;
     cfg.unreachedMarks = o.unreachedMarks;
     cfg.kindRules = o.kindRules;
+    cfg.largerArgs = o.largerArgs;
+    cfg.heapObjects = o.heapObjects;
+    cfg.heapUses = o.heapUses;
+    if (!s.heapProblem.empty()) {
+        s.Fail(s.heapProblem);
+    }
     for (const TestFunction &t : o.functions) {
         cfg.registrations.push_back(t.reg);
     }
@@ -4836,8 +5525,8 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     g_maxEndCombos = keepEndCombos; // after the verdict, which prints it
     // The image (and the memory after it) must be as it was at the start.
     bool asAtStart = true;
-    s.ForRegions([&](DWORD off, DWORD n) {
-        asAtStart = asAtStart && std::memcmp(s.img + off, s.initial.data() + off, n) == 0;
+    s.ForRegions([&](DWORD off, DWORD soff, DWORD n) {
+        asAtStart = asAtStart && std::memcmp(s.img + off, s.initial.data() + soff, n) == 0;
     });
     if (!asAtStart) {
         v.kind = Verdict::kInvalid;
@@ -4862,7 +5551,7 @@ void Usage()
         "                       [--report <file.json>] [--seed <n>] [--scale <n>] [--only <switch>] [--timeout <ms>]\n"
         "                       [--repro <switch> <phase> <input> [--save <file>]] [--max-seconds <n>]\n"
         "                       [--coverage] [--inputs own|generic|generic-wide|code] [--far] [--no-all-ours] [--stop-after <n>]\n"
-        "                       [--max-events <n>] [--list-registrations]\n"
+        "                       [--max-events <n>] [--list-registrations] [--larger]\n"
         "       offline_compare --self-test\n"
         "       offline_compare --hang-test\n"
         "--only takes one switch or several with commas. --coverage measures which of the original's code the\n"
@@ -4871,12 +5560,18 @@ void Usage()
         "write anywhere, this program's memory included; for finding out why a run does not end). --max-seconds ends a run that does not end (default 7200; the run is INVALID).\n"
         "--max-events is how many callee entries and import calls one call's record holds (default 65536); a call\n"
         "that makes more makes the run INVALID.\n"
+        "--larger compares the game layer's list for it with the tables moved into the larger layout and record\n"
+        "numbers past the game's counts (no --snapshot, --game-report, --coverage, --far, --inputs, --trial).\n"
         "       offline_compare --exe <the game's exe> --trial <address>:<cdecl|stdcall|thiscall>:<n>\n"
         "                       [--trial-patch <address>:<old hex>:<new hex>] [--trial-pointer <argument>:<size>]...\n"
         "                       [--trial-cover <address>]... [--model <dll>!<function>=<value>]... (and the above)\n"
+        "                       [--trial-objects <kind>[,<kind>]...] [--trial-this <address>:<stride>:<count>]\n"
         "A trial compares the exe's function at <address> with itself, or with itself with the bytes at the\n"
         "patch's address changed while the second side runs (no implementation of ours); its last line is\n"
-        "TRIAL: NO DIFFERENCE, DIFFERENT or INVALID (exit code 0, 1, 3).\n"
+        "TRIAL: NO DIFFERENCE, DIFFERENT or INVALID (exit code 0, 1, 3). Nothing the game layer declares for its\n"
+        "registrations applies to it; --trial-objects gives it the game layer's heap objects of those kinds, and\n"
+        "--trial-this a this on <count> objects of <stride> bytes from <address> (thiscall; the address and the\n"
+        "stride in hex, the count in decimal).\n"
         "       offline_compare --launch-test <n> --exe <the game's exe>\n"
         "The exe is read only. The verdict is the last line; the exit code 0 SAME, 1 DIFFERENT, 2 INCOMPLETE,\n"
         "3 INVALID, 4 usage, 5 a coverage run that measured.\n");
@@ -4892,7 +5587,14 @@ std::wstring OwnPath()
 // Starts this program again, suspended; reserves the image's range (committed, write-watched) and every free range
 // below this program's own image (no access); lets it run and waits. Returns its exit code (3 when the range could
 // not be reserved).
-int StartChild(DWORD base, DWORD size, bool quiet)
+// Whether a run has heap objects (the parent reserves their memory then, and only then: nothing else ever sees it):
+// a trial given kinds, or a build that gives some registration a kind.
+bool HeapWanted(const Game &game, const std::vector<std::wstring> &args)
+{
+    return game.heapUseCount > 0 || std::find(args.begin(), args.end(), L"--trial-objects") != args.end();
+}
+
+int StartChild(DWORD base, DWORD size, bool quiet, DWORD largerBytes = 0, bool heap = false)
 {
     std::wstring cmd = GetCommandLineW();
     cmd += L" --offline-child";
@@ -4931,6 +5633,42 @@ int StartChild(DWORD base, DWORD size, bool quiet)
                         arena, kArenaSize, e);
         }
         return 3;
+    }
+    // The memory for the larger tables (--larger, and the self-test), watched as the image is, after a gap of its own.
+    if (largerBytes) {
+        const DWORD at = LargerBase(base, size);
+        void *x = VirtualAllocEx(pi.hProcess, reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)), largerBytes,
+                                 MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+        if (x != reinterpret_cast<void *>(static_cast<std::uintptr_t>(at))) {
+            const DWORD e = GetLastError();
+            TerminateProcess(pi.hProcess, 3);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            if (!quiet) {
+                std::printf("OFFLINE: INVALID (the range 0x%lx + 0x%lx for the larger tables could not be reserved: "
+                            "error %lu)\n",
+                            at, largerBytes, e);
+            }
+            return 3;
+        }
+    }
+    // The heap objects' memory: reserved with write watching, nothing committed (the child commits each function's
+    // objects in its phase).
+    if (heap) {
+        void *x = VirtualAllocEx(pi.hProcess, reinterpret_cast<void *>(static_cast<std::uintptr_t>(kHeapBase)),
+                                 kHeapSize, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE);
+        if (x != reinterpret_cast<void *>(static_cast<std::uintptr_t>(kHeapBase))) {
+            const DWORD e = GetLastError();
+            TerminateProcess(pi.hProcess, 3);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            if (!quiet) {
+                std::printf("OFFLINE: INVALID (the range 0x%lx + 0x%lx for the heap objects could not be reserved: "
+                            "error %lu)\n",
+                            kHeapBase, kHeapSize, e);
+            }
+            return 3;
+        }
     }
     const DWORD own = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
     for (DWORD a = kGranularity; a < own;) {
@@ -5021,6 +5759,24 @@ std::string ReservedSummary()
     return b;
 }
 
+// --larger: the memory the parent reserved for the moved tables, handed to core::relocate as its span.
+DWORD g_largerAt = 0, g_largerBytes = 0, g_largerAsked = 0;
+void *LargerReserve(DWORD bytes)
+{
+    g_largerAsked = bytes;
+    return bytes <= g_largerBytes ? reinterpret_cast<void *>(static_cast<std::uintptr_t>(g_largerAt)) : nullptr;
+}
+
+bool OnLargerList(const Game &game, const char *name)
+{
+    for (int i = 0; game.larger && i < game.larger->argCount; ++i) {
+        if (std::strcmp(game.larger->args[i].name, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool WriteText(const std::wstring &path, const std::string &text)
 {
     const std::wstring tmp = path + L".part";
@@ -5043,12 +5799,15 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     std::string reproName;
     int reproPhase = -1;
     long reproSeq = -1;
-    bool coverage = false, farInputs = false, noAllOurs = false, listRegistrations = false;
+    bool coverage = false, farInputs = false, noAllOurs = false, listRegistrations = false, largerRun = false;
     long stopAfter = 0;
     int inputMode = 0;
     std::vector<ImportModel> models;
     std::vector<std::string> modelNames;
     std::string trialWhy;
+    std::vector<std::string> trialKinds;
+    ThisObjects trialThis{};
+    bool trialThisGiven = false;
     const auto hexBytes = [](const std::string &h, std::vector<u8> *out) {
         out->clear();
         if (h.size() % 2 || h.empty()) {
@@ -5106,6 +5865,33 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         else if (a == L"--trial-cover") {
             g_trial.cover.push_back(static_cast<DWORD>(std::wcstoul(next().c_str(), nullptr, 16)));
         }
+        else if (a == L"--trial-objects") {
+            // <kind>[,<kind>]...: the game layer's heap objects of those kinds
+            const std::string t = Narrow(next());
+            for (size_t from = 0; from <= t.size();) {
+                const size_t comma = std::min(t.find(',', from), t.size());
+                if (comma > from) {
+                    trialKinds.push_back(t.substr(from, comma - from));
+                }
+                from = comma + 1;
+            }
+            if (trialKinds.empty()) {
+                trialWhy = "--trial-objects takes <kind>[,<kind>]...";
+            }
+        }
+        else if (a == L"--trial-this") {
+            // <address>:<stride>:<count>, in hex, hex and decimal
+            const std::string t = Narrow(next());
+            const size_t c1 = t.find(':'), c2 = t.find(':', c1 + 1);
+            trialThis.name = nullptr;
+            trialThis.base = static_cast<DWORD>(std::strtoul(t.c_str(), nullptr, 16));
+            trialThis.stride = c1 == std::string::npos ? 0 : static_cast<DWORD>(std::strtoul(t.c_str() + c1 + 1, nullptr, 16));
+            trialThis.count = c2 == std::string::npos ? 0 : std::atoi(t.c_str() + c2 + 1);
+            trialThisGiven = true;
+            if (c1 == std::string::npos || c2 == std::string::npos || trialThis.count <= 0) {
+                trialWhy = "--trial-this takes <address>:<stride>:<count>";
+            }
+        }
         else if (a == L"--model") {
             // <dll>!<function>=<the value eax gets>: an import the call goes on from (for a trial)
             const std::string t = Narrow(next());
@@ -5138,6 +5924,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         else if (a == L"--max-seconds") next();
         else if (a == L"--coverage") coverage = true;
         else if (a == L"--list-registrations") listRegistrations = true;
+        else if (a == L"--larger") largerRun = true;
         else if (a == L"--far") farInputs = true;
         else if (a == L"--no-all-ours") noAllOurs = true;
         else if (a == L"--stop-after") stopAfter = std::wcstol(next().c_str(), nullptr, 10);
@@ -5186,6 +5973,60 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     }
     g_imageBase = base;
     g_imageSize = size;
+    // --larger: the tables moved into the memory after the arena before anything else reads the image (the committed
+    // and the loaded state are the moved ones); the old places and the room nobody uses hold the pattern.
+    DWORD largerBytes = 0;
+    if (largerRun) {
+        std::string refuse;
+        if (!game.larger) {
+            refuse = "--larger: this build has no larger tables";
+        }
+        else if (!snaps.empty() || !reports.empty()) {
+            refuse = "--larger takes no --snapshot and no --game-report (both name the game's own records)";
+        }
+        else if (coverage || farInputs || inputMode || g_trial.on || !save.empty()) {
+            refuse = "--larger takes no --coverage, --far, --inputs, --trial or --save";
+        }
+        if (!refuse.empty()) {
+            std::printf("%s\n", refuse.c_str());
+            Usage();
+            return 4;
+        }
+        largerBytes = (game.larger->bytes() + kGranularity - 1) / kGranularity * kGranularity;
+        const DWORD at = LargerBase(base, size);
+        MEMORY_BASIC_INFORMATION m{};
+        if (!largerBytes || !VirtualQuery(reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)), &m, sizeof(m)) ||
+            m.AllocationBase != reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)) || m.State != MEM_COMMIT ||
+            m.RegionSize < largerBytes) {
+            std::printf("OFFLINE: INVALID (the range for the larger tables is not reserved)\n");
+            return 3;
+        }
+        std::memset(reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)), 0xcd, largerBytes);
+        g_largerAt = at;
+        g_largerBytes = largerBytes;
+        core::relocate::SetReserveForTest(&LargerReserve);
+        std::string lwhy;
+        const bool moved = game.larger->prepare(&lwhy);
+        core::relocate::SetReserveForTest(nullptr);
+        if (!moved) {
+            std::printf("OFFLINE: INVALID (%s; 0x%lx bytes asked for, 0x%lx reserved)\n", lwhy.c_str(), g_largerAsked,
+                        largerBytes);
+            return 3;
+        }
+        if (core::site::g_movedCount <= 0 || core::site::g_movedNewLow < at ||
+            core::site::g_movedNewHigh > at + largerBytes) {
+            std::printf("OFFLINE: INVALID (the moved tables are not in the memory reserved for them)\n");
+            return 3;
+        }
+        for (int i = 0; i < core::site::g_movedCount; ++i) {
+            const core::site::MovedRange &r = core::site::g_moved[i];
+            if (r.from < base || r.to > base + size || r.to < r.from) {
+                std::printf("OFFLINE: INVALID (a moved table's old place 0x%lx is not in the image)\n", r.from);
+                return 3;
+            }
+            std::memset(reinterpret_cast<void *>(static_cast<std::uintptr_t>(r.from)), 0xcd, r.to - r.from);
+        }
+    }
     cfg.reserved = ReservedSummary();
     for (const std::wstring &p : snaps) {
         Snapshot sn;
@@ -5222,7 +6063,22 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     }
     const auto owned = std::make_unique<Session>(); // on the heap (as in RunForTest)
     Session &s = *owned;
+    s.largerSize = largerBytes;
+    s.heapAsked = HeapWanted(game, args);
     s.Init(base, size);
+    if (s.heapAsked && !s.heapBase) {
+        std::printf("OFFLINE: INVALID (%s)\n", s.heapProblem.c_str());
+        return 3;
+    }
+    if (largerRun) {
+        if (!s.extra) {
+            std::printf("OFFLINE: INVALID (the range for the larger tables is not watched)\n");
+            return 3;
+        }
+        s.larger = true;
+        s.renumber = game.larger->renumber;
+        cfg.largerArgs.assign(game.larger->args, game.larger->args + game.larger->argCount);
+    }
     s.seed = seed;
     s.scale = scale;
     s.reproName = reproName;
@@ -5245,27 +6101,36 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     for (int i = 0; i < game.calleeArgCount; ++i) {
         cfg.calleeArgs.push_back(game.calleeArgs[i]);
     }
-    for (int i = 0; i < game.objectCount; ++i) {
+    // What the game layer declares for its registrations is not for a trial (whose one registration is made here):
+    // each of them names a registration the trial's run does not have, which would make it invalid.
+    for (int i = 0; i < game.objectCount && !g_trial.on; ++i) {
         cfg.objects.push_back(game.objects[i]);
     }
-    for (int i = 0; i < game.bufferArgCount; ++i) {
+    for (int i = 0; i < game.bufferArgCount && !g_trial.on; ++i) {
         cfg.bufferArgs.push_back(game.bufferArgs[i]);
     }
-    for (int i = 0; i < game.endsDomainCount; ++i) {
+    for (int i = 0; i < game.endsDomainCount && !g_trial.on; ++i) {
         cfg.endsDomain.push_back(game.endsDomain[i]);
     }
-    for (int i = 0; i < game.pairedArgCount; ++i) {
+    for (int i = 0; i < game.pairedArgCount && !g_trial.on; ++i) {
         cfg.pairedArgs.push_back(game.pairedArgs[i]);
     }
-    for (int i = 0; i < game.argEntryCount; ++i) {
+    for (int i = 0; i < game.argEntryCount && !g_trial.on; ++i) {
         cfg.argEntries.push_back(game.argEntries[i]);
     }
-    for (int i = 0; i < game.unreachedMarkCount; ++i) {
+    for (int i = 0; i < game.unreachedMarkCount && !g_trial.on; ++i) {
         cfg.unreachedMarks.push_back(game.unreachedMarks[i]);
     }
+    for (int i = 0; i < game.heapUseCount && !g_trial.on; ++i) {
+        cfg.heapUses.push_back(game.heapUses[i]);
+    }
+    for (int i = 0; i < game.heapObjectCount; ++i) {
+        cfg.heapObjects.push_back(game.heapObjects[i]);
+    }
     if (trialWhy.empty() && !g_trial.on && (g_trial.patch || !g_trial.pointers.empty() || !g_trial.cover.empty() ||
-                                            !models.empty())) {
-        trialWhy = "--trial-patch, --trial-pointer, --trial-cover and --model are for a trial (--trial) only";
+                                            !models.empty() || !trialKinds.empty() || trialThisGiven)) {
+        trialWhy = "--trial-patch, --trial-pointer, --trial-cover, --trial-objects, --trial-this and --model are for a "
+                   "trial (--trial) only";
     }
     if (!trialWhy.empty()) {
         std::printf("%s\n", trialWhy.c_str());
@@ -5282,6 +6147,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     // change of --trial-patch while ours' side runs). Nothing of the game layer's is compared.
     static std::unique_ptr<Replaced> trialReg;
     static std::string trialName;
+    static std::vector<std::string> trialKindNames; // (kept: the run's HeapUse rows point into it)
     if (g_trial.on) {
         if (g_trial.address < base || g_trial.address + 8 > base + size ||
             (g_trial.patch && (g_trial.patchAt < base || g_trial.patchAt + g_trial.oldBytes.size() > base + size ||
@@ -5300,12 +6166,24 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
                                               Branches(0));
         cfg.registrations.push_back(trialReg.get());
         s.fns.push_back(Fn{trialReg.get(), nullptr, nullptr, Stats{}, Stats{}, {}});
+        for (const std::string &k : trialKinds) {
+            trialKindNames.push_back(k);
+        }
+        for (const std::string &k : trialKindNames) {
+            cfg.heapUses.push_back({trialName.c_str(), k.c_str()});
+        }
+        if (trialThisGiven) {
+            trialThis.name = trialName.c_str();
+            cfg.objects.push_back(trialThis);
+        }
     }
     if (listRegistrations) {
         // The registrations in the order a run compares them (a driver that runs parts of them puts the parts'
         // results together in this order).
         for (int i = 0; i < game.count; ++i) {
-            std::printf("%s\n", game.list[i]->name);
+            if (!largerRun || OnLargerList(game, game.list[i]->name)) {
+                std::printf("%s\n", game.list[i]->name);
+            }
         }
         return 0;
     }
@@ -5316,6 +6194,14 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         if (!only.empty() && onlyList.find(std::string(",") + r->name + ",") == std::string::npos) {
             continue;
         }
+        if (largerRun && !OnLargerList(game, r->name)) {
+            if (!only.empty()) {
+                std::printf("OFFLINE: INVALID (--larger: %s is not on the game's list for the larger tables)\n",
+                            r->name);
+                return 3;
+            }
+            continue;
+        }
         Generate syn = nullptr, real = nullptr;
         for (int k = 0; k < game.inputCount; ++k) {
             if (std::strcmp(game.inputs[k].name, r->name) == 0) {
@@ -5324,6 +6210,18 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
             }
         }
         s.fns.push_back(Fn{r, syn, real, Stats{}, Stats{}, {}});
+    }
+    for (int k = 0; largerRun && k < game.larger->argCount; ++k) {
+        bool known = false;
+        for (int i = 0; i < game.count; ++i) {
+            known = known || std::strcmp(game.list[i]->name, game.larger->args[k].name) == 0;
+        }
+        if (!known) {
+            std::printf("OFFLINE: INVALID (the list for the larger tables names %s, which is no registration of the "
+                        "build)\n",
+                        game.larger->args[k].name);
+            return 3;
+        }
     }
     if (s.fns.empty()) {
         std::printf("OFFLINE: INVALID (no registration to compare)\n");
@@ -5372,6 +6270,13 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
                                          : "",
                         noAllOurs ? " without the pass where every registration is ours;" : "",
                         stopAfter ? " a function's inputs end after its first differences;" : "");
+        }
+        if (largerRun) {
+            std::printf("this run: the tables in the larger layout, %d moved ranges at 0x%lx .. 0x%lx (0x%lx bytes "
+                        "watched from 0x%lx); before each call the state renumbered and the record numbers among the "
+                        "arguments moved past the game's counts\n",
+                        core::site::g_movedCount, core::site::g_movedNewLow, core::site::g_movedNewHigh, s.extraSize,
+                        s.extra);
         }
         std::fflush(stdout);
     }
@@ -5491,7 +6396,7 @@ int Main(const Game &game)
         return ok ? 0 : 1;
     }
     if (selfTest) {
-        return StartChild(kSelfTestBase, kSelfTestSize, false);
+        return StartChild(kSelfTestBase, kSelfTestSize, false, kSelfTestLargerSize, true);
     }
     std::wstring exe;
     long launches = 0;
@@ -5522,7 +6427,16 @@ int Main(const Game &game)
         std::printf("launch test: %ld of %ld starts reserved the range 0x%lx + 0x%lx\n", ok, launches, base, size);
         return ok == launches ? 0 : 3;
     }
-    return StartChild(base, size, false);
+    if (std::find(args.begin(), args.end(), L"--larger") != args.end()) {
+        if (!game.larger || !game.larger->bytes()) {
+            std::printf("--larger: this build has no larger tables\n");
+            Usage();
+            return 4;
+        }
+        const DWORD bytes = (game.larger->bytes() + kGranularity - 1) / kGranularity * kGranularity;
+        return StartChild(base, size, false, bytes, HeapWanted(game, args));
+    }
+    return StartChild(base, size, false, 0, HeapWanted(game, args));
 }
 
 std::vector<std::vector<std::int32_t>> PairwiseEnds(const std::vector<std::vector<std::int32_t>> &values,

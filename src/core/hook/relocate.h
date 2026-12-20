@@ -153,4 +153,11 @@ std::uint64_t ValuesHash(const Plan &plan);
 // The offline tests only: forget a move (the site.h ranges and the memory) so that another test can run.
 void ResetForTest();
 
+// The address space a move takes (the span Run reserves, the page before and after the tables included).
+DWORD SpanBytes(const Plan &plan, bool larger);
+
+// The offline comparison only: Run takes its span from reserve (given the bytes it needs; nullptr refuses) instead of
+// from the system, in memory the comparison watches; the span is then never released. nullptr: the system's again.
+void SetReserveForTest(void *(*reserve)(DWORD bytes));
+
 } // namespace core::relocate

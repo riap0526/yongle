@@ -41,10 +41,21 @@
 //                 without the entry; the slots put back; the last error code the original reads and leaves as
 //                 without us; a slot that does not lead to code: refused, nothing changed; "ours" only: none;
 //                 observe:imports counts the game thread's calls inside the tick by import
+//   leave out     "all,-x" leaves x the original or free for another mode (in either order); a name that is not a
+//                 registration, not after "all", twice, a bare "-", x named in two modes: refused; a variable of
+//                 6,011 characters read from the environment (not taken as not set), a mistake at its end refused
+//   return regs   ReturnEdx: the same edx is SAME, another is one difference (edx_differs), only above the mask is
+//                 counted apart, ours mode gives the caller ours' edx; without it edx is only counted and the report
+//                 has no edx fields; a 64-bit result is edx:eax in __cdecl, __stdcall and __thiscall, and a callee
+//                 called as returning 64 bits gives ours its edx
+//   entry regs    an original that leaves eax as it came: ours giving EntryRegisters().eax back is the same (the whole
+//                 eax compared), ours returning 0 there is one difference, also in ours mode and in a scan (eax and
+//                 edx different on every call); outside a run 0, inside an EntryScope its values
 #include "core/diag/autorun.h"
 #include "core/diag/guard.h"
 #include "core/diag/trace.h"
 #include "core/hook/hook.h"
+#include "core/hook/limit_table.h"
 #include "core/log.h"
 #include "core/reimpl/own_entry.h"
 #include "core/reimpl/reimpl.h"
@@ -56,6 +67,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace core::output { // core/platform/exe_identity (linked for the SHA-256)
@@ -253,6 +265,65 @@ int __thiscall OursThisWrongField(void *self, int a) // reads the dword after th
 int __cdecl OursThisAsCdecl(int a) // leaves its argument on the stack
 {
     return a;
+}
+
+// --- the registers a function returns besides eax, and the ones it came in with.
+// FakeDirection's edx is b + d: ours gives it as the upper half of a 64-bit result.
+std::uint64_t __cdecl OursDirectionEdx(int a, int b, int c, int d)
+{
+    return ri::EaxEdx(Expected(a, b, c, d), static_cast<std::uint32_t>(b + d));
+}
+std::uint64_t __cdecl OursDirectionEdxHigh(int a, int b, int c, int d) // edx wrong only above its low byte
+{
+    return ri::EaxEdx(Expected(a, b, c, d), static_cast<std::uint32_t>(b + d) ^ 0x100u);
+}
+// A __stdcall function returning in edx:eax: eax = a + b, edx = a - b; the callee removes its 2 arguments.
+extern "C" __attribute__((naked, noinline)) int __stdcall FakeStdEdx(int, int)
+{
+    asm volatile(".intel_syntax noprefix\n"
+                 "mov eax, [esp+4]\n"
+                 "mov edx, eax\n"
+                 "add eax, [esp+8]\n"
+                 "sub edx, [esp+8]\n"
+                 "ret 8\n"
+                 ".att_syntax prefix\n");
+}
+std::uint64_t __stdcall OursStdEdx(int a, int b)
+{
+    return ri::EaxEdx(static_cast<std::uint32_t>(a + b), static_cast<std::uint32_t>(a - b));
+}
+std::uint64_t __stdcall OursStdEdxWrong(int a, int b)
+{
+    return ri::EaxEdx(static_cast<std::uint32_t>(a + b), static_cast<std::uint32_t>(b - a));
+}
+// FakeThis leaves edx as it came: ours gives the entry's edx back.
+std::uint64_t __thiscall OursThisEdx(void *self, int a)
+{
+    return ri::EaxEdx(static_cast<std::uint32_t>(*static_cast<const int *>(self) + a), ri::EntryRegisters().edx);
+}
+std::uint64_t __thiscall OursThisEdxZero(void *self, int a)
+{
+    return ri::EaxEdx(static_cast<std::uint32_t>(*static_cast<const int *>(self) + a), 0);
+}
+// Leaves eax as it came when its argument is 0 (returns at once), else returns the argument + 1.
+extern "C" __attribute__((naked, noinline)) int __cdecl FakePass(int)
+{
+    asm volatile(".intel_syntax noprefix\n"
+                 "mov ecx, [esp+4]\n"
+                 "test ecx, ecx\n"
+                 "je 1f\n"
+                 "lea eax, [ecx+1]\n"
+                 "1:\n"
+                 "ret\n"
+                 ".att_syntax prefix\n");
+}
+int __cdecl OursPass(int a)
+{
+    return a == 0 ? static_cast<int>(ri::EntryRegisters().eax) : a + 1;
+}
+int __cdecl OursPassZero(int a) // returns 0 where the original leaves eax as it came
+{
+    return a == 0 ? 0 : a + 1;
 }
 int g_thisObject[2] = {1000, 77};
 // a / b (idiv): faults when b is 0.
@@ -460,9 +531,13 @@ const ri::Region kWRandom[] = {{Addr(kW), 1, 4, kRecords}, {Addr(kRng), 4}};
 const ri::Region kBRegion[] = {{Addr(kB), 1}};
 const ri::Region kARegion[] = {{Addr(kA), 1}, {Addr(kB), 1}};
 
+// The list for the larger layout the next MakeGame gives (the larger layout's tests set it; none otherwise).
+const ri::Replaced *const *g_larger = nullptr;
+int g_largerCount = 0;
+
 ri::Game MakeGame(const ri::Replaced *const *list, int n)
 {
-    return ri::Game{"test", list, n, Addr(g_data), sizeof(g_data), &Ticks, &Note, L""};
+    return ri::Game{"test", list, n, Addr(g_data), sizeof(g_data), &Ticks, &Note, L"", g_larger, g_largerCount};
 }
 
 ri::Replaced PureReg(const char *name, const void *fn, ri::Implementation impl,
@@ -2727,7 +2802,429 @@ void OnceOnly()
     }
 }
 
+// "all" followed by "-<switch>" items, and a variable longer than any fixed buffer.
+void LeaveOut()
+{
+    std::printf("leave out\n");
+    ri::Replaced ra = StateReg("outer", &OrigA, &OursA, kARegion);
+    ri::Replaced rb = StateReg("inner", &OrigB, &OursB, kBRegion);
+    const ri::Replaced *list[] = {&ra, &rb};
+    ri::Counts c{};
+    Reset();
+    Check(ri::AttachForTest(MakeGame(list, 2), "compare:all,-inner", nullptr, nullptr) &&
+              ri::CountsFor("outer", &c) && !ri::CountsFor("inner", &c),
+          "compare:all,-inner: the outer one compared, the inner one left the original (not installed)");
+    Reset();
+    Check(ri::AttachForTest(MakeGame(list, 2), "compare:all,-inner;ours:inner", nullptr, nullptr) &&
+              ri::ReportText(false).find("{\"switch\":\"inner\",\"mode\":\"ours\"") != std::string::npos &&
+              ri::ReportText(false).find("{\"switch\":\"outer\",\"mode\":\"compare\"") != std::string::npos,
+          "compare:all,-inner;ours:inner: the left-out one free for another mode");
+    Reset();
+    Check(ri::AttachForTest(MakeGame(list, 2), "ours:inner;compare:all,-inner", nullptr, nullptr),
+          "the other mode first, then all without it: the same");
+    Reset();
+    ri::AttachForTest(MakeGame(list, 2), "compare:all,-inner,-outer", nullptr, nullptr);
+    Check(!ri::CountsFor("outer", &c) && !ri::CountsFor("inner", &c) && ri::InvalidWhy().find("refused") ==
+              std::string::npos,
+          "every one left out: nothing installed for them, not refused");
+    const char *bad[] = {"compare:all,-nothere", "compare:all,inner", "compare:all,-inner,-inner",
+                         "compare:outer,-inner", "compare:all;ours:inner", "compare:all,-", "compare:-inner",
+                         "compare:all,-inner;compare:inner,outer"};
+    for (const char *b : bad) {
+        Reset();
+        char what[160];
+        std::snprintf(what, sizeof(what), "refused, report INVALID: \"%s\"", b);
+        Check(!ri::AttachForTest(MakeGame(list, 2), b, nullptr, nullptr) && !ri::InvalidWhy().empty() &&
+                  ri::ReportText(false).find("\"state\":\"INVALID\"") != std::string::npos,
+              what);
+    }
+
+    // The variable read from the environment as the game reads it: longer than 4,095 characters (a long list, or
+    // one padded by a test runner) is read, not taken as not set.
+    std::wstring longValue = L"compare:all" + std::wstring(6000, L' ');
+    SetEnvironmentVariableW(L"IMPRESSIONS_REIMPL_COUNT", nullptr);
+    SetEnvironmentVariableW(L"IMPRESSIONS_REIMPL_REPORT", nullptr);
+    SetEnvironmentVariableW(L"IMPRESSIONS_REIMPL", longValue.c_str());
+    Reset();
+    Check(ri::AttachFromEnvironmentForTest(MakeGame(list, 2), L"") && ri::CountsFor("outer", &c) &&
+              ri::CountsFor("inner", &c),
+          "IMPRESSIONS_REIMPL of 6,011 characters (padded): read, both installed");
+    longValue = L"compare:all," + std::wstring(5000, L'x');
+    SetEnvironmentVariableW(L"IMPRESSIONS_REIMPL", longValue.c_str());
+    Reset();
+    Check(!ri::AttachFromEnvironmentForTest(MakeGame(list, 2), L"") &&
+              ri::InvalidWhy().find("after \"all\"") != std::string::npos,
+          "a long variable with a mistake at its end: read to the end and refused (INVALID), not taken as not set");
+    SetEnvironmentVariableW(L"IMPRESSIONS_REIMPL", L"");
+    Reset();
+    Check(!ri::AttachFromEnvironmentForTest(MakeGame(list, 2), L"") && ri::InvalidWhy().empty(),
+          "IMPRESSIONS_REIMPL set to \"\": taken as not set (nothing installed, nothing invalid), as before");
+    SetEnvironmentVariableW(L"IMPRESSIONS_REIMPL", L"compare:all");
+    SetEnvironmentVariableW(L"IMPRESSIONS_REIMPL_REPORT", L"");
+    Reset();
+    Check(ri::AttachFromEnvironmentForTest(MakeGame(list, 2), L"") && ri::InvalidWhy().empty(),
+          "IMPRESSIONS_REIMPL_REPORT set to \"\": the default report place, the run not refused");
+    SetEnvironmentVariableW(L"IMPRESSIONS_REIMPL_REPORT", nullptr);
+    SetEnvironmentVariableW(L"IMPRESSIONS_REIMPL", nullptr);
+    Reset();
+    Check(!ri::AttachFromEnvironmentForTest(MakeGame(list, 2), L"") && ri::InvalidWhy().empty(),
+          "no variable: nothing installed, nothing invalid");
+}
+
+void ReturnRegisters()
+{
+    std::printf("return registers\n");
+    const void *fn = reinterpret_cast<const void *>(&FakeDirection);
+    {
+        // The compiler's 64-bit return is edx:eax: a callee that is still the original, called through a function
+        // type returning 64 bits, gives its edx to ours.
+        const auto callee = reinterpret_cast<std::uint64_t(__cdecl *)(int, int, int, int)>(&FakeDirection);
+        const std::uint64_t v = callee(5, 1, 2, 3);
+        Check(static_cast<std::uint32_t>(v) == Expected(5, 1, 2, 3) && static_cast<std::uint32_t>(v >> 32) == 4u,
+              "a callee called as returning 64 bits: its eax and edx");
+    }
+    {
+        ri::Replaced r = PureReg("direction", fn, ri::Pure(&OursDirectionEdx), ri::ReturnEdx(0xffffffffu));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:direction", nullptr, nullptr);
+        const CoreReimplRegs g = CallAsGame(fn, {5, 1, 2, 3});
+        const ri::Counts c = CountsOf("direction");
+        Check(g.eax == Expected(5, 1, 2, 3) && g.edx == 4u && c.compared == 1 && c.differences == 0 &&
+                  c.edxDifferences == 0 && Starts(ri::Verdict(), "SHADOW: SAME"),
+              "ReturnEdx, ours gives the same edx: SAME");
+        Check(ri::ReportText(false).find("\"edx_mask\":4294967295") != std::string::npos,
+              "the report names the edx bits compared");
+    }
+    {
+        ri::Replaced r = PureReg("direction", fn, ri::Pure(&OursDirectionOtherRegs), ri::ReturnEdx(0xffffffffu));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:direction", nullptr, nullptr);
+        const CoreReimplRegs g = CallAsGame(fn, {5, 1, 2, 3});
+        const ri::Counts c = CountsOf("direction");
+        Check(g.edx == 4u && c.differences == 1 && Starts(ri::Verdict(), "SHADOW: DIFFERENT") &&
+                  ri::ReportText(false).find("\"edx_differs\":true") != std::string::npos,
+              "ReturnEdx, another edx: one difference (edx_differs), the caller gets the original's");
+    }
+    {
+        ri::Replaced r = PureReg("direction", fn, ri::Pure(&OursDirectionOtherRegs));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:direction", nullptr, nullptr);
+        CallAsGame(fn, {5, 1, 2, 3});
+        const ri::Counts c = CountsOf("direction");
+        Check(c.differences == 0 && c.edxDifferences == 1 &&
+                  ri::ReportText(false).find("edx_mask") == std::string::npos &&
+                  ri::ReportText(false).find("edx_differs") == std::string::npos,
+              "without ReturnEdx: edx only counted, the report as before (no edx fields)");
+    }
+    {
+        ri::Replaced r = PureReg("direction", fn, ri::Pure(&OursDirectionEdxHigh), ri::ReturnEdx(0xffu));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:direction", nullptr, nullptr);
+        CallAsGame(fn, {5, 1, 2, 3});
+        const ri::Counts c = CountsOf("direction");
+        Check(c.differences == 0 && c.edxDifferences == 1,
+              "ReturnEdx(0xff), edx other only above the mask: no difference, counted apart");
+    }
+    {
+        ri::Replaced r = PureReg("direction", fn, ri::Pure(&OursDirectionEdx), ri::ReturnEdx(0xffffffffu));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "ours:direction", nullptr, nullptr);
+        const CoreReimplRegs g = CallAsGame(fn, {5, 1, 2, 3});
+        Check(g.eax == Expected(5, 1, 2, 3) && g.edx == 4u, "ours mode: the caller gets ours' eax and edx");
+    }
+    // A once-only registration: the compared edx goes into its record (only with ReturnEdx).
+    {
+        BYTE b[8];
+        Bytes(fn, b);
+        auto record = [&](const char *mode, ri::Implementation impl, ri::ReturnCompare cmp) {
+            ri::Replaced r("direction", Addr(fn), b, ri::Cdecl(4), impl, cmp, ri::Branches(0));
+            const ri::Replaced *list[] = {&r};
+            Reset();
+            ri::AttachForTest(MakeGame(list, 1), mode, nullptr, nullptr);
+            CallAsGame(fn, {5, 1, 2, 3});
+            CallAsGame(fn, {7, 2, 0, 9});
+            ri::OnceCounts c{};
+            ri::OnceFor("direction", &c);
+            return std::make_pair(c.hash, ri::ReportText(false));
+        };
+        const auto rec = record("record:direction", ri::Once(&OursDirectionEdx), ri::ReturnEdx(0xffffffffu));
+        const auto same = record("ours:direction", ri::Once(&OursDirectionEdx), ri::ReturnEdx(0xffffffffu));
+        const auto other = record("ours:direction", ri::Once(&OursDirectionEdxHigh), ri::ReturnEdx(0xffffffffu));
+        Check(same.first == rec.first && other.first != rec.first && rec.second.find("\"edx\":4,") != std::string::npos,
+              "once-only with ReturnEdx: the same edx gives the record's hash, another edx another hash; the first "
+              "calls show edx");
+        const auto recPlain = record("record:direction", ri::Once(&OursDirectionEdx), ri::ReturnCompare{0xffffffffu});
+        const auto otherPlain =
+            record("ours:direction", ri::Once(&OursDirectionEdxHigh), ri::ReturnCompare{0xffffffffu});
+        Check(otherPlain.first == recPlain.first && recPlain.second.find("\"edx\":") == std::string::npos,
+              "once-only without ReturnEdx: edx not in the record (the hash and the first calls as before)");
+    }
+    // __stdcall and __thiscall: the 64-bit result is edx:eax there too.
+    {
+        const void *sf = reinterpret_cast<const void *>(&FakeStdEdx);
+        BYTE b[8];
+        Bytes(sf, b);
+        for (const bool right : {true, false}) {
+            ri::Replaced r("stdedx", Addr(sf), b, ri::Stdcall(2), ri::Pure(right ? &OursStdEdx : &OursStdEdxWrong),
+                           ri::ReturnEdx(0xffffffffu), ri::Branches(0));
+            const ri::Replaced *list[] = {&r};
+            Reset();
+            ri::AttachForTest(MakeGame(list, 1), "compare:stdedx", nullptr, nullptr);
+            const CoreReimplRegs g = CallAsGame(sf, {9, 4});
+            const ri::Counts c = CountsOf("stdedx");
+            Check(g.eax == 13u && g.edx == 5u && c.compared == 1 && c.conventionErrors == 0 &&
+                      c.differences == (right ? 0 : 1),
+                  right ? "__stdcall returning edx:eax: the same" : "__stdcall, edx other: one difference");
+        }
+    }
+    {
+        const void *tf = reinterpret_cast<const void *>(&FakeThis);
+        BYTE b[8];
+        Bytes(tf, b);
+        int self = 40;
+        for (const bool right : {true, false}) {
+            ri::Replaced r("thisedx", Addr(tf), b, ri::Thiscall(1),
+                           ri::Pure(right ? &OursThisEdx : &OursThisEdxZero), ri::ReturnEdx(0xffffffffu),
+                           ri::Branches(0));
+            const ri::Replaced *list[] = {&r};
+            Reset();
+            ri::AttachForTest(MakeGame(list, 1), "compare:thisedx", nullptr, nullptr);
+            const CoreReimplRegs g = CallAsGame(tf, {2}, Addr(&self), 0x5eed1234u);
+            const ri::Counts c = CountsOf("thisedx");
+            Check(g.eax == 42u && g.edx == 0x5eed1234u && c.compared == 1 && c.conventionErrors == 0 &&
+                      c.differences == (right ? 0 : 1),
+                  right ? "__thiscall returning edx:eax, edx as it came (EntryRegisters): the same"
+                        : "__thiscall, edx 0 where the original leaves it as it came: one difference");
+        }
+    }
+}
+
+void EntryRegisterTests()
+{
+    std::printf("entry registers\n");
+    const void *fn = reinterpret_cast<const void *>(&FakePass);
+    BYTE b[8];
+    Bytes(fn, b);
+    for (const bool right : {true, false}) {
+        ri::Replaced r("pass", Addr(fn), b, ri::Cdecl(1), ri::Pure(right ? &OursPass : &OursPassZero),
+                       ri::Branches(0));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:pass", nullptr, nullptr);
+        const CoreReimplRegs g0 = CallAsGame(fn, {0}, 0x11111111u, 0x22222222u, 0x7a7a0001u);
+        const CoreReimplRegs g1 = CallAsGame(fn, {6});
+        const ri::Counts c = CountsOf("pass");
+        Check(g0.eax == 0x7a7a0001u && g1.eax == 7u && c.compared == 2 && c.differences == (right ? 0 : 1),
+              right ? "eax left as it came (EntryRegisters): the same, the whole eax compared"
+                    : "eax not left as it came: one difference");
+    }
+    {
+        ri::Replaced r("pass", Addr(fn), b, ri::Cdecl(1), ri::Pure(&OursPass), ri::Branches(0));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "ours:pass", nullptr, nullptr);
+        Check(CallAsGame(fn, {0}, 0x11111111u, 0x22222222u, 0x0badf00du).eax == 0x0badf00du,
+              "ours mode: the caller's eax given back by ours");
+    }
+    // The scan gives eax and edx a different value on every call.
+    auto run = [](std::vector<std::string> w, std::string *why) {
+        if (!ri::StartScan(w, why)) {
+            return std::string("not started");
+        }
+        for (int i = 0; i < 10000 && std::strcmp(ri::ScanState(), "running") == 0; ++i) {
+            ri::ScanStep(50);
+        }
+        return std::string(ri::ScanState());
+    };
+    std::string why;
+    for (const bool right : {true, false}) {
+        ri::Replaced r("pass", Addr(fn), b, ri::Cdecl(1), ri::Pure(right ? &OursPass : &OursPassZero),
+                       ri::Branches(0));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:pass", nullptr, nullptr);
+        const std::string state = run({"pass", "0..3"}, &why);
+        const bool none =
+            ri::ReportText(false).find("\"combinations\":4,\"done\":4,\"differences\":0") != std::string::npos;
+        Check(state == "done" && none == right,
+              right ? "scan: eax left as it came, 0 differences" : "scan: eax not left as it came: a difference");
+    }
+    {
+        ri::Replaced r = PureReg("direction", reinterpret_cast<const void *>(&FakeDirection),
+                                 ri::Pure(&OursDirectionEdxHigh), ri::ReturnEdx(0xffffffffu));
+        const ri::Replaced *list[] = {&r};
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:direction", nullptr, nullptr);
+        Check(run({"direction", "0..3", "0..3", "0..3", "0..3"}, &why) == "done" &&
+                  ri::ReportText(false).find("\"differences\":256") != std::string::npos &&
+                  ri::ReportText(false).find("\"ours_edx\":") != std::string::npos,
+              "scan with ReturnEdx: every combination with another edx is a difference, both edx reported");
+    }
+    // Outside a run of core: all 0, or what an EntryScope gives.
+    Reset();
+    Check(OursPass(0) == 0, "outside a run: EntryRegisters gives 0");
+    {
+        const ri::EntryScope scope({0x1234u, 0, 0});
+        Check(OursPass(0) == 0x1234, "inside an EntryScope: its eax");
+    }
+    Check(OursPass(0) == 0, "after the scope: 0 again");
+}
+
 } // namespace
+
+// --- the larger layout (core/hook/relocate.h): the table at kT (256 records of 16 bytes, as the game names it) lies
+// at g_largerTable with room for 512. A region of a field of every record grows to 512; the audit sees the room past
+// the old records; a registration not on the game layer's list stays the original; a region across the table's end is
+// refused.
+alignas(4096) BYTE g_largerTable[8192];
+constexpr DWORD kLargerOld = 4096, kLargerRoom = 8192, kLargerStride = 16;
+core::site::MovedRange g_largerRange{};
+DWORD g_largerRoom[1] = {kLargerRoom};
+
+__attribute__((noinline, optnone)) int __cdecl OrigLarger() // record 300's field 4: past the game's own 256
+{
+    g_largerTable[300 * kLargerStride + 4] = static_cast<BYTE>(g_largerTable[300 * kLargerStride + 4] + 1);
+    g_largerTable[4] = static_cast<BYTE>(g_largerTable[4] + 2);
+    ++g_calledOriginal;
+    return 7;
+}
+int __cdecl OursLarger()
+{
+    ++g_calledOurs;
+    g_largerTable[300 * kLargerStride + 4] = static_cast<BYTE>(g_largerTable[300 * kLargerStride + 4] + 1);
+    g_largerTable[4] = static_cast<BYTE>(g_largerTable[4] + 2);
+    return 7;
+}
+int __cdecl OursLargerStray() // also field 5 of record 300, which no region declares
+{
+    OursLarger();
+    ++g_largerTable[300 * kLargerStride + 5];
+    return 7;
+}
+
+void LargerLayout(bool on)
+{
+    namespace cs = core::site;
+    g_largerRange = cs::MovedRange{Addr(kT), Addr(kT) + kLargerOld, Addr(g_largerTable) - Addr(kT)};
+    cs::g_moved = on ? &g_largerRange : nullptr;
+    cs::g_movedCount = on ? 1 : 0;
+    cs::g_movedLow = on ? Addr(kT) : 0;
+    cs::g_movedHigh = on ? Addr(kT) + kLargerOld : 0;
+    cs::g_movedNewLow = on ? Addr(g_largerTable) : 0;
+    cs::g_movedNewHigh = on ? Addr(g_largerTable) + kLargerOld : 0;
+    cs::g_rangeRoom = on ? g_largerRoom : nullptr;
+    cs::g_largerLayout = on;
+    std::memset(g_largerTable, 0, sizeof(g_largerTable));
+}
+
+const ri::Region kLargerField[] = {{Addr(kT) + 4, 1, kLargerStride, kLargerOld / kLargerStride}};
+const ri::Region kLargerShort[] = {{Addr(kT) + 4, 1, kLargerStride, kLargerOld / kLargerStride - 1}};
+const ri::Region kLargerAcross[] = {{Addr(kT) + kLargerOld - 8, 16}};
+
+void LargerLayoutTests()
+{
+    const void *orig = reinterpret_cast<const void *>(&OrigLarger);
+    {
+        ri::Replaced r = StateReg("larger", &OrigLarger, &OursLarger, kLargerField);
+        const ri::Replaced *list[] = {&r};
+        g_larger = list;
+        g_largerCount = 1;
+        LargerLayout(true);
+        Reset();
+        Check(ri::AttachForTest(MakeGame(list, 1), "compare:larger;audit:1", nullptr, nullptr),
+              "larger layout: on the list: installed");
+        CallState(orig);
+        const ri::Counts c = CountsOf("larger");
+        Check(c.compared == 1 && c.differences == 0 && c.outsideOurs == 0 && c.outsideOriginal == 0 &&
+                  Starts(ri::Verdict(), "SHADOW: SAME"),
+              "  ... a field of every record grew to the room: record 300 is declared, SAME, nothing outside");
+        Check(g_largerTable[300 * kLargerStride + 4] == 1 && g_largerTable[4] == 2,
+              "  ... the original's writes stay (record 300 past the old records too)");
+    }
+    {
+        ri::Replaced r = StateReg("larger", &OrigLarger, &OursLargerStray, kLargerField);
+        const ri::Replaced *list[] = {&r};
+        g_larger = list;
+        g_largerCount = 1;
+        LargerLayout(true);
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:larger;audit:1", nullptr, nullptr);
+        CallState(orig);
+        const ri::Counts c = CountsOf("larger");
+        char at[96];
+        std::snprintf(at, sizeof(at), ",\"bytes\":1,\"table\":%lu,\"offset\":%lu}", static_cast<unsigned long>(Addr(kT)),
+                      static_cast<unsigned long>(300 * kLargerStride + 5));
+        Check(c.outsideOurs == 1 && c.outsideOriginal == 0 && ri::ReportText(false).find(at) != std::string::npos &&
+                  Starts(ri::Verdict(), "SHADOW: INVALID (range"),
+              "larger layout: ours writes past the old records outside its memory: the audit finds it (the table and "
+              "how far into it)");
+    }
+    {
+        ri::Replaced r = StateReg("larger", &OrigLarger, &OursLarger, kLargerShort);
+        const ri::Replaced *list[] = {&r};
+        g_larger = list;
+        g_largerCount = 1;
+        LargerLayout(true);
+        Reset();
+        ri::AttachForTest(MakeGame(list, 1), "compare:larger;audit:1", nullptr, nullptr);
+        CallState(orig);
+        const ri::Counts c = CountsOf("larger");
+        Check(c.outsideOurs == 1 && c.outsideOriginal == 1 && Starts(ri::Verdict(), "SHADOW: INVALID (range"),
+              "larger layout: a region that stops before the last record does not grow: record 300 is outside");
+    }
+    {
+        ri::Replaced r = StateReg("larger", &OrigLarger, &OursLarger, kLargerField);
+        ri::Replaced other = StateReg("state", &OrigState, &OursState, kWRegion);
+        const ri::Replaced *list[] = {&r, &other};
+        const ri::Replaced *onList[] = {&r};
+        g_larger = onList;
+        g_largerCount = 1;
+        LargerLayout(true);
+        Reset();
+        Check(ri::AttachForTest(MakeGame(list, 2), "compare:larger,state", nullptr, nullptr),
+              "larger layout: one on the list, one not, both asked for: installed");
+        ri::Counts c{};
+        Check(ri::CountsFor("larger", &c) && !ri::CountsFor("state", &c),
+              "  ... only the one on the list (the other stays the original)");
+        g_larger = nullptr;
+        g_largerCount = 0;
+        Reset();
+        Check(!ri::AttachForTest(MakeGame(list, 2), "compare:all", nullptr, nullptr),
+              "larger layout: an empty list: nothing installed");
+    }
+    {
+        ri::Replaced r = StateReg("larger", &OrigLarger, &OursLarger, kLargerAcross);
+        const ri::Replaced *list[] = {&r};
+        g_larger = list;
+        g_largerCount = 1;
+        LargerLayout(true);
+        Reset();
+        Check(!ri::AttachForTest(MakeGame(list, 1), "compare:larger", nullptr, nullptr),
+              "larger layout: a region across the table's end: refused, nothing installed");
+    }
+    {
+        // Not the larger layout (the table only moved): the region keeps the game's own 256 records, as always.
+        ri::Replaced r = StateReg("larger", &OrigLarger, &OursLarger, kLargerField);
+        const ri::Replaced *list[] = {&r};
+        g_larger = nullptr;
+        g_largerCount = 0;
+        LargerLayout(true);
+        core::site::g_largerLayout = false;
+        core::site::g_rangeRoom = nullptr;
+        Reset();
+        Check(ri::AttachForTest(MakeGame(list, 1), "compare:larger", nullptr, nullptr),
+              "only moved (not the larger layout): installed without a list");
+    }
+    g_larger = nullptr;
+    g_largerCount = 0;
+    LargerLayout(false);
+    Reset();
+}
 
 int main()
 {
@@ -2751,7 +3248,8 @@ int main()
                            reinterpret_cast<const void *>(&FakeEffectRegs),
                            reinterpret_cast<const void *>(&OrigReaches),
                            reinterpret_cast<const void *>(&OrigOuterOnce),
-                           reinterpret_cast<const void *>(&OrigReads)}) {
+                           reinterpret_cast<const void *>(&OrigReads), reinterpret_cast<const void *>(&OrigLarger),
+                           reinterpret_cast<const void *>(&FakeStdEdx), reinterpret_cast<const void *>(&FakePass)}) {
         Remember(fn);
     }
     std::printf("test_reimpl: replaced functions on fake game functions\n");
@@ -2772,6 +3270,10 @@ int main()
     Inner();
     Tripwire();
     OnceOnly();
+    LeaveOut();
+    ReturnRegisters();
+    EntryRegisterTests();
+    LargerLayoutTests();
     ri::ResetForTest();
     std::printf("RESULT: %s (%d failure(s))\n", g_failures ? "FAILED" : "PASS", g_failures);
     return g_failures ? 1 : 0;

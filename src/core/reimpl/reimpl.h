@@ -20,9 +20,12 @@
 //   observe:imports       counts, inside the simulation tick on the game thread, every call through the exe's import
 //                         table and into our own DirectDraw, by name (no registration needed; it replaces nothing)
 //   "all" names every registration of this build (of compare: every one that can be compared; of record: every
-//   once-only one). Anything not understood -- an unknown word or switch, a switch in two
-//   modes, a registration whose first bytes are not the exe's, a hook that cannot be installed -- refuses the whole
-//   variable: nothing is installed, the log says why and the report says INVALID.
+//   once-only one). It may be followed by "-<switch>" items that leave those out, so that a long list need not be
+//   written out: "compare:all,-a,-b;ours:a" compares every one but a and b, runs ours of a, and b stays the original
+//   (each left-out switch must be one that "all" takes). Anything not understood -- an unknown word or switch, a
+//   switch in two modes, a registration whose first bytes are not the exe's, a hook that cannot be installed --
+//   refuses the whole variable: nothing is installed, the log says why and the report says INVALID. A variable of any
+//   length is read; one that is set but cannot be read refuses everything the same way (never taken as not set).
 // IMPRESSIONS_REIMPL_COUNT=<file>: count-only. Each line "<address> <16 hex digits: the first 8 bytes> [name]"; every
 //   address gets an entry that counts the call and jumps on to the original, touching no register or flag and not the
 //   arguments, so no calling convention is needed. Not a registration: it replaces nothing. A line that cannot be read,
@@ -188,19 +191,65 @@ template <typename F, std::same_as<ArgRecord>... A> Implementation Once(F *fn, A
     return im;
 }
 
-// Which bits of eax are compared. Every bit unless the registration says otherwise; fewer bits (or none, for a
-// function without a return value) is a narrower comparison, written only where every call site was checked.
+// Which bits of eax are compared, and which of edx. Every bit of eax and none of edx unless the registration says
+// otherwise. Fewer bits of eax (or none, for a function without a return value) is a narrower comparison, written only
+// where every call site was checked. ReturnEdx is a wider one, for a function whose callers read the edx it leaves:
+// every bit of eax and the given bits of edx are compared (differences in edx outside the mask are only counted, as
+// for every other registration). Our implementation gives edx by returning a 64-bit value: edx is its upper half in
+// each of the three conventions; it gets the edx an original callee leaves the same way, by calling it through a
+// function type that returns 64 bits.
 struct ReturnCompare {
     std::uint32_t mask;
+    std::uint32_t edxMask = 0;
 };
 constexpr ReturnCompare ReturnMask(std::uint32_t mask)
 {
-    return {mask};
+    return {mask, 0};
 }
 constexpr ReturnCompare NoReturn()
 {
-    return {0};
+    return {0, 0};
 }
+constexpr ReturnCompare ReturnEdx(std::uint32_t edxMask)
+{
+    return {0xffffffffu, edxMask};
+}
+// Two halves of a 64-bit return value (eax, edx), and back.
+constexpr std::uint64_t EaxEdx(std::uint32_t eax, std::uint32_t edx)
+{
+    return static_cast<std::uint64_t>(edx) << 32 | eax;
+}
+
+// The registers the call came in with, for an implementation whose original leaves one of them as it came on some
+// path (e.g. returns at once with the caller's eax still in eax): it returns the same value, so the whole of eax is
+// compared and nothing is narrowed. Valid while core runs our implementation (in the game, in a scan, offline); outside
+// such a run (a test calling it directly) it is the values an EntryScope gives, or all 0.
+struct EntryRegs {
+    std::uint32_t eax, ecx, edx;
+};
+extern thread_local const EntryRegs *t_entry;
+inline EntryRegs EntryRegisters()
+{
+    return t_entry ? *t_entry : EntryRegs{0, 0, 0};
+}
+// Sets the entry registers for its lifetime (core around each run of ours; tests that call ours directly).
+class EntryScope {
+public:
+    explicit EntryScope(const EntryRegs &r) : regs_(r), prev_(t_entry)
+    {
+        t_entry = &regs_;
+    }
+    ~EntryScope()
+    {
+        t_entry = prev_;
+    }
+    EntryScope(const EntryScope &) = delete;
+    EntryScope &operator=(const EntryScope &) = delete;
+
+private:
+    EntryRegs regs_;
+    const EntryRegs *prev_;
+};
 
 // How many branch marks (Branch(k), k = 0 .. n - 1) our implementation has.
 struct BranchMarks {
@@ -319,10 +368,16 @@ struct Game {
     long (*gameTicks)();             // the game's own tick counter (for the records)
     void (*notify)(const char *text); // one line on the game's screen (a difference, a fault of ours)
     std::wstring settings;            // our settings file (full path): its SHA-256 in the report
+    // The registrations that may be installed when the tables lie in the larger layout (core/hook/relocate.h): those
+    // that take each table's place and count when they use them (core/hook/limit_table.h) and were compared so. Any
+    // other one asked for stays the game's own there, and the log names it. None: nothing is installed there.
+    const Replaced *const *larger;
+    int largerCount;
     Game(const char *name_, const Replaced *const *list_, int count_, unsigned long dataLow_,
-         unsigned long dataSize_, long (*gameTicks_)(), void (*notify_)(const char *), std::wstring settings_)
+         unsigned long dataSize_, long (*gameTicks_)(), void (*notify_)(const char *), std::wstring settings_,
+         const Replaced *const *larger_, int largerCount_)
         : name(name_), list(list_), count(count_), dataLow(dataLow_), dataSize(dataSize_), gameTicks(gameTicks_),
-          notify(notify_), settings(std::move(settings_))
+          notify(notify_), settings(std::move(settings_)), larger(larger_), largerCount(largerCount_)
     {
     }
 };
@@ -458,6 +513,9 @@ bool CountOnly(DWORD address, long *outside, long *inside, long *outsideAtTraceE
 std::string ReportText(bool final);
 // As Attach, with the environment given (nullptr: not set) and the report written to report (nullptr: none).
 bool AttachForTest(const Game &game, const char *reimpl, const wchar_t *countList, const wchar_t *report);
+// As Attach, reading the three variables from this process's environment as the game does (a value of any length; one
+// that is set and cannot be read refuses everything), with the report at defaultReport when none is given.
+bool AttachFromEnvironmentForTest(const Game &game, const wchar_t *defaultReport);
 // Writes the report now (as at the game's end when final).
 bool WriteReportForTest(bool final);
 // Removes every hook of ours and forgets everything (as before Attach).
@@ -466,5 +524,10 @@ void ResetForTest();
 void SetMainThreadForTest(DWORD id);
 // The trace's last tick was recorded (as trace's done hook).
 void TraceDoneForTest();
+
+// The memory a registration declares, placed where Install places it now (in the larger layout from each table's new
+// start, grown with the table), as regions of game addresses: one per declared region whose records lie evenly, else
+// one per record. False (why) when a region cannot be placed. For the offline comparison.
+bool PlacedRegions(const Replaced &r, std::vector<Region> *out, std::string *why);
 
 } // namespace core::reimpl

@@ -9,7 +9,9 @@
 // reserves every free range below its own image as no-access, so a pointer of the game's into memory that is not in
 // the image faults instead of reaching this program's memory.
 //
-// One comparison (Feed::Compare): the entry registers, flags and the stack below fixed; the original runs; the pages it
+// One comparison (Feed::Compare): the entry registers, flags and the stack below fixed (eax and edx taken from the
+// input, the same in both sides, so that a function leaving one as it came is compared; ours reads them through
+// EntryRegisters), eax and the edx bits a ReturnEdx registration names compared after; the original runs; the pages it
 // wrote are kept and put back; ours runs (its branch marks counted); the union of the pages the two wrote is compared
 // byte for byte (but for a listed StackAddress, below); every byte either side changed must be in the registration's declared memory (a pure one writes
 // nothing) when the input is in the domain the registration's memory was worked out for; the pages are put back. A
@@ -110,11 +112,14 @@ public:
     std::mt19937 &Rng();
     int Rnd(int lo, int hi);       // lo .. hi, both included
     std::uint32_t Bits();          // 32 random bits
+    // A game address as the generators name it: a moved table's (the larger layout, --larger) is its new place; any
+    // other address is itself.
     template <typename T> T *At(DWORD address) const
     {
-        return reinterpret_cast<T *>(static_cast<std::uintptr_t>(address));
+        return reinterpret_cast<T *>(static_cast<std::uintptr_t>(Place(address)));
     }
-    // The bytes at address .. address + size are the state from now on.
+    static DWORD Place(DWORD address);
+    // The bytes at address .. address + size are the state from now on (a moved table's at its new place).
     void Commit(DWORD address, DWORD size);
     // One comparison; false once the run can no longer give a valid result (the generator should return).
     bool Compare(const Input &in);
@@ -294,6 +299,73 @@ struct UnreachedMark {
     int mark;
 };
 
+// The comparison with the game's tables in the larger layout (--larger; core/hook/relocate.h), for replaced functions
+// that compute a record's address from its number. The tables are moved, with their larger counts, into memory after
+// the image that is watched, compared and put back as the image is; the old places and the room nobody uses are
+// filled with a pattern (0xcd), and a write into an old place is the original's (the tool cannot compare: INVALID) or
+// ours' (a difference). Before each compared call the state is renumbered so that the records the game had now lie
+// past its own counts, and every listed argument is moved with it (1 .. count-1 and shift+1 .. shift+count-1 change
+// places, anything else stays); after the call it is renumbered back. A function compared so must have had compared
+// calls with such a number, else the run is INCOMPLETE. Only the registrations listed are compared in this run (it
+// takes no snapshots and no game reports: both name the records by the game's own numbers and addresses).
+struct LargerArg {
+    const char *name; // the registration's switch name
+    int arg;          // the stack argument (from 0) that is a record number
+    std::int32_t count, shift;
+};
+struct Larger {
+    DWORD (*bytes)();                  // the memory the moved tables take, all of it
+    bool (*prepare)(std::string *why); // moves the tables (into the memory core::relocate is given) and checks the counts
+    // Renumbers the state in place (done twice: what was there), the game's memory reached through at (a game address
+    // as the code uses it, the moved tables' new places included).
+    void (*renumber)(unsigned char *(*at)(DWORD gameAddress));
+    const LargerArg *args;
+    int argCount;
+};
+
+// Objects of the game's outside the image: memory the game allocates while it runs (a table a loader filled, a small
+// object per map tile) that a function reaches through a pointer kept in the image. Neither the exe's own data nor a
+// snapshot holds them, so without them such a function only faults. A kind of them is declared by rows: each row a
+// list of pointers in the image (cells), and for each cell how many elements its object has and of how many bytes.
+// The tool makes the objects for the one function being compared, in its phase only (every other function sees the
+// image as before), in the memory at HeapBase: each object (or each row's objects, when packed) on pages of their own
+// that end where the object ends, with a page nobody may read after them, so that a read past an object faults in
+// both sides (counted apart). The memory is watched as the image is and the objects are read-only: a write into them
+// by either side makes the run invalid. On the exe's own data the row's layout says which cells have an object and
+// how many elements (and the counts are written into the image); on a snapshot a cell that holds a pointer gets an
+// object with the count the snapshot holds (more than maxCount: invalid), and one that holds 0 keeps it. The contents
+// are the row's fill, from random numbers seeded by the run's seed, the kind, the row and the cell: the same objects
+// in every phase and run with that seed. They are made up: the comparison on a snapshot with them is not one on the
+// game's own state.
+// The elements of the cell's object on the exe's own data (0: no object, the pointer stays 0).
+using HeapLayout = DWORD (*)(std::mt19937 &rng, int cell);
+// Fills the cell's object: count elements of each bytes at at (zero before). The image is in place (every row's
+// counts and pointers of the kind written), so a fill may read it.
+using HeapFill = void (*)(std::mt19937 &rng, int cell, unsigned char *at, DWORD count, DWORD each);
+struct HeapObjects {
+    const char *kind;  // rows with the same kind are put in place together, in the order given
+    DWORD cell;        // the first pointer, in a section of the image the exe writes
+    DWORD cellStride;  // from one pointer to the next (0: one pointer, cells 1)
+    int cells;
+    DWORD countAt;     // the first cell's element count, a dword in the image (0: none, every object one element)
+    DWORD countStride; // from one count to the next (0 with countAt: one count for every cell)
+    DWORD each;        // bytes of an element (a multiple of 4)
+    DWORD maxCount;    // the most elements an object may have
+    bool packed;       // the row's objects one after the other (small ones of one element): not on pages of their own
+    HeapLayout layout;
+    HeapFill fill;
+};
+// A registration given a kind of heap objects (each registration that reads them names its kinds; one not named sees
+// the memory at HeapBase as it is otherwise: nothing there, a read faults).
+struct HeapUse {
+    const char *name; // the registration's switch name
+    const char *kind;
+};
+// The memory for the heap objects: reserved by the parent only for a run that has some (nothing else is ever there),
+// above the image, the arena and the larger tables' room, below the range around kNoThis, and apart from where the
+// game's own allocations lay in its snapshots (0x4000000 .. 0x16000000).
+constexpr DWORD kHeapBase = 0x20000000, kHeapSize = 0x2000000;
+
 // What the game layer gives.
 struct Game {
     const char *name;            // e.g. "zeus"
@@ -318,6 +390,11 @@ struct Game {
     int pairedArgCount = 0;
     const ArgEntries *argEntries = nullptr;
     int argEntryCount = 0;
+    const Larger *larger = nullptr; // none: --larger is refused
+    const HeapObjects *heapObjects = nullptr;
+    int heapObjectCount = 0;
+    const HeapUse *heapUses = nullptr;
+    int heapUseCount = 0;
 };
 
 // The program's main: parses the command line (see the usage it prints), starts itself again with the image's range
@@ -379,6 +456,20 @@ struct TestOptions {
     // fake functions are registered as pure with a callee that is still the original (their subject is the record
     // of the calls, not the kind).
     bool kindRules = false;
+    // The memory for the larger tables (LargerBase) watched, compared and put back as the image is; with largerArgs,
+    // the rows of a larger run without a game (no tables moved: the renumbering is none, the arguments are moved).
+    bool larger = false;
+    std::vector<LargerArg> largerArgs;
+    // Heap objects (HeapObjects): the kinds, and which functions are given which.
+    std::vector<HeapObjects> heapObjects;
+    std::vector<HeapUse> heapUses;
+    DWORD heapBase = 0;      // the heap objects' memory elsewhere (0: kHeapBase; must be refused when it overlaps)
+    long heapFlipAt = -1;    // this byte of the first object changed while ours' side runs (-1: none; must be seen)
+    bool heapLoseCell = false; // the first cell's pointer taken back after the objects are put in place (must be seen)
+    // The heap objects put in place as on a snapshot (a cell's pointer and count as the image holds them), with these
+    // dwords of the image set first (and put back after the run).
+    bool heapAsSnapshot = false;
+    std::vector<std::pair<DWORD, DWORD>> imageDwords;
 };
 
 // Runs a comparison of the functions on the image at [base, base + size) (already loaded by the caller) and returns
@@ -414,6 +505,16 @@ constexpr DWORD ArenaBase(DWORD base, DWORD size)
 {
     return (base + size + 0xffffu) / 0x10000u * 0x10000u + kArenaGap;
 }
+
+// The memory for the larger tables (--larger): after the arena, behind a gap of its own that stays no-access.
+constexpr DWORD LargerBase(DWORD base, DWORD size)
+{
+    return ArenaBase(base, size) + kArenaSize + kArenaGap;
+}
+constexpr DWORD kSelfTestLargerSize = 0x100000; // the self-test's
+// The room kept for the larger tables' memory: what lies after LargerBase up to there is theirs (the heap objects'
+// memory must not begin before it).
+constexpr DWORD kLargerRoom = 0x4000000;
 
 // The address of a sentinel of the tool's own state while a run is on (0 otherwise): for the self-test's fake
 // function that writes into the tool's memory.

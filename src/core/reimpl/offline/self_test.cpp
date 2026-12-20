@@ -160,6 +160,50 @@ int __cdecl PAddMarks3(int a, int b)
     Branch(a & 1 ? 0 : 1); // mark 2 never
     return a + b;
 }
+// Returns in edx:eax: eax = a + b, edx = a - b.
+extern "C" __attribute__((naked, noinline)) int __cdecl PEdx(int, int)
+{
+    asm volatile(".intel_syntax noprefix\n"
+                 "mov eax, [esp+4]\n"
+                 "mov edx, eax\n"
+                 "add eax, [esp+8]\n"
+                 "sub edx, [esp+8]\n"
+                 "ret\n"
+                 ".att_syntax prefix\n");
+}
+std::uint64_t __cdecl PEdxOurs(int a, int b)
+{
+    Branch(a & 1 ? 0 : 1);
+    return EaxEdx(static_cast<u32>(a + b), static_cast<u32>(a - b));
+}
+std::uint64_t __cdecl PEdxWrong(int a, int b) // edx wrong for one value of a
+{
+    Branch(a & 1 ? 0 : 1);
+    return EaxEdx(static_cast<u32>(a + b), static_cast<u32>(a - b) ^ (a == 7 ? 0x10000u : 0u));
+}
+// Leaves eax as it came when a is 0, else returns a + b.
+extern "C" __attribute__((naked, noinline)) int __cdecl PPass(int, int)
+{
+    asm volatile(".intel_syntax noprefix\n"
+                 "mov ecx, [esp+4]\n"
+                 "test ecx, ecx\n"
+                 "je 1f\n"
+                 "mov eax, ecx\n"
+                 "add eax, [esp+8]\n"
+                 "1:\n"
+                 "ret\n"
+                 ".att_syntax prefix\n");
+}
+int __cdecl PPassOurs(int a, int b)
+{
+    Branch(a == 0 ? 0 : 1);
+    return a == 0 ? static_cast<int>(EntryRegisters().eax) : a + b;
+}
+int __cdecl PPassConst(int a, int b) // a constant where the original leaves eax as it came
+{
+    Branch(a == 0 ? 0 : 1);
+    return a == 0 ? static_cast<int>(0xa5a5a5a5u) : a + b;
+}
 int __stdcall SSub(int a, int b)
 {
     return a - b;
@@ -177,6 +221,107 @@ void __cdecl WOurs(int a)
 {
     Branch(0);
     D()[a & 15] = static_cast<u32>(a);
+}
+// The memory for the larger tables (offline.h LargerBase): what a moved table's records would be written into.
+constexpr DWORD kLargerData = LargerBase(kBase, kSize) + 0x2000;
+volatile u32 *X()
+{
+    return reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kLargerData));
+}
+void __cdecl XW(int a)
+{
+    X()[a & 15] = static_cast<u32>(a);
+}
+void __cdecl XWOurs(int a)
+{
+    Branch(0);
+    X()[a & 15] = static_cast<u32>(a);
+}
+void __cdecl XWWrong(int a)
+{
+    Branch(0);
+    X()[a & 15] = static_cast<u32>(a) ^ (a == 4 ? 0x100u : 0u);
+}
+// Heap objects (offline.h HeapObjects): a pointer at kHeapCell to 16 elements of 8 bytes (the count at kHeapCount),
+// and four pointers from kHeapCells, of which cells 1 and 3 lead to packed objects of 8 bytes.
+constexpr DWORD kHeapCell = kData + 0x6000, kHeapCount = kData + 0x6010, kHeapCells = kData + 0x6020;
+DWORD HeapLayout(std::mt19937 &, int)
+{
+    return 16;
+}
+DWORD HeapPackedLayout(std::mt19937 &, int cell)
+{
+    return cell % 2;
+}
+void HeapFill(std::mt19937 &rng, int, unsigned char *at, DWORD count, DWORD each)
+{
+    for (DWORD k = 0; k + 4 <= count * each; k += 4) {
+        const u32 v = rng();
+        std::memcpy(at + k, &v, 4);
+    }
+}
+volatile u32 *HeapElement(int k)
+{
+    const u32 p = *reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kHeapCell));
+    return reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(p + 8u * static_cast<u32>(k)));
+}
+u32 __cdecl HRead(int k)
+{
+    return HeapElement(k & 15)[1];
+}
+u32 __cdecl HReadOurs(int k)
+{
+    Branch(0);
+    return HeapElement(k & 15)[1];
+}
+u32 __cdecl HReadWrongField(int k)
+{
+    Branch(0);
+    return HeapElement(k & 15)[0]; // +0 for +4
+}
+u32 __cdecl HReadPast(int k)
+{
+    return HeapElement(k % 24)[1]; // elements 16 .. 23 lie past the object
+}
+u32 __cdecl HReadPastOurs(int k)
+{
+    Branch(0);
+    return HeapElement(k % 24)[1];
+}
+void __cdecl HWrite(int k)
+{
+    HeapElement(k & 15)[1] = static_cast<u32>(k);
+}
+void __cdecl HWriteOurs(int k)
+{
+    Branch(0);
+    HeapElement(k & 15)[1] = static_cast<u32>(k);
+}
+// Reads the heap objects' memory without being given them: there is nothing there in its phase.
+u32 __cdecl HUngiven(int k)
+{
+    return k & 1 ? *reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kHeapBase + 0xff8)) : 0u;
+}
+u32 __cdecl HUngivenOurs(int k)
+{
+    Branch(k & 1 ? 0 : 1);
+    return k & 1 ? *reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kHeapBase + 0xff8)) : 0u;
+}
+u32 __cdecl HPacked(int k)
+{
+    const u32 p = reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kHeapCells))[k & 3];
+    return p ? reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(p))[1] : 7u;
+}
+u32 __cdecl HPackedOurs(int k)
+{
+    const u32 p = reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kHeapCells))[k & 3];
+    Branch(p ? 0 : 1);
+    return p ? reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(p))[1] : 7u;
+}
+std::vector<HeapObjects> SelfTestHeap()
+{
+    return {{"h_one", kHeapCell, 0, 1, kHeapCount, 0, 8, 64, false, &HeapLayout, &HeapFill},
+            {"h_packed", kHeapCells, 4, 4, 0, 0, 8, 1, true, &HeapPackedLayout, &HeapFill}};
 }
 void __cdecl WLess(int a)
 {
@@ -1126,7 +1271,8 @@ std::deque<Replaced> g_regs; // the registrations of a row (kept alive while it 
 std::deque<std::vector<Region>> g_regions;
 
 template <typename F> const Replaced *Reg(const char *name, F *original, const void *ours, Convention cv, Kind kind,
-                                          std::vector<Region> writes, std::uint32_t mask, int marks)
+                                          std::vector<Region> writes, std::uint32_t mask, int marks,
+                                          std::uint32_t edxMask = 0)
 {
     BYTE expect[8];
     std::memcpy(expect, reinterpret_cast<const void *>(original), 8);
@@ -1134,7 +1280,7 @@ template <typename F> const Replaced *Reg(const char *name, F *original, const v
     const std::vector<Region> &w = g_regions.back();
     const Implementation im{kind, ours, w.empty() ? nullptr : w.data(), static_cast<int>(w.size())};
     g_regs.emplace_back(name, static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(original)), expect, cv, im,
-                        ReturnCompare{mask}, Branches(marks));
+                        ReturnCompare{mask, edxMask}, Branches(marks));
     return &g_regs.back();
 }
 const Replaced *RegAt(const char *name, DWORD address, const void *ours, Convention cv, Kind kind, int marks)
@@ -1149,6 +1295,10 @@ const Replaced *RegAt(const char *name, DWORD address, const void *ours, Convent
 std::vector<Region> Declared()
 {
     return {Region{kData, 64}};
+}
+std::vector<Region> LargerDeclared()
+{
+    return {Region{kLargerData, 64}};
 }
 
 // A registration whose Calls name callees: sites that are still the original, and other registrations.
@@ -1209,6 +1359,17 @@ void GenAB(Feed &f)
         in.args[0] = i % 50;
         in.args[1] = f.Rnd(-100, 100);
         in.inDomain = g_inDomain;
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+// Only 0 as the first argument (a record number that no renumbering moves).
+void GenZero(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[1] = f.Rnd(-100, 100);
         if (!f.Compare(in)) {
             return;
         }
@@ -1652,6 +1813,41 @@ int SelfTest()
     Row("the same with ReturnMask(0xff): SAME, the bits outside counted", v.kind == Verdict::kSame &&
                                                                               Has(t, "eax outside the mask 200"),
         t);
+    // edx compared (ReturnEdx), and eax left as it came (EntryRegisters).
+    v = Run({{Reg("edx_same", &PEdx, reinterpret_cast<const void *>(&PEdxOurs), Cdecl(2), Kind::kPure, {},
+                  0xffffffffu, 2, 0xffffffffu),
+              GenAB}},
+            &t);
+    Row("ReturnEdx, ours returns the same edx:eax: SAME", v.kind == Verdict::kSame, t);
+    v = Run({{Reg("edx_wrong", &PEdx, reinterpret_cast<const void *>(&PEdxWrong), Cdecl(2), Kind::kPure, {},
+                  0xffffffffu, 2, 0xffffffffu),
+              GenAB}},
+            &t);
+    Row("ReturnEdx, edx wrong for one argument: DIFFERENT (edx differs, at that argument)",
+        v.kind == Verdict::kDifferent && Has(t, "edx differs: args 7 ") && !Has(t, "eax differs"), t);
+    v = Run({{Reg("edx_wrong_masked", &PEdx, reinterpret_cast<const void *>(&PEdxWrong), Cdecl(2), Kind::kPure, {},
+                  0xffffffffu, 2, 0xffffu),
+              GenAB}},
+            &t);
+    Row("ReturnEdx(0xffff), edx wrong only above it: SAME, counted apart",
+        v.kind == Verdict::kSame && Has(t, "edx_wrong_masked: counted apart") && !Has(t, ", edx 0, flags"), t);
+    v = Run({{Reg("edx_not_compared", &PEdx, reinterpret_cast<const void *>(&PEdxWrong), Cdecl(2), Kind::kPure, {},
+                  0xffffffffu, 2),
+              GenAB}},
+            &t);
+    Row("the same without ReturnEdx: SAME, edx only counted",
+        v.kind == Verdict::kSame && Has(t, "edx_not_compared: counted apart") && !Has(t, ", edx 0, flags"), t);
+    v = Run({{Reg("pass_same", &PPass, reinterpret_cast<const void *>(&PPassOurs), Cdecl(2), Kind::kPure, {},
+                  0xffffffffu, 2),
+              GenAB}},
+            &t);
+    Row("eax left as it came, ours gives EntryRegisters().eax back: SAME", v.kind == Verdict::kSame, t);
+    v = Run({{Reg("pass_const", &PPass, reinterpret_cast<const void *>(&PPassConst), Cdecl(2), Kind::kPure, {},
+                  0xffffffffu, 2),
+              GenAB}},
+            &t);
+    Row("eax left as it came, ours returns the old fixed entry value: DIFFERENT (eax comes in different per input)",
+        v.kind == Verdict::kDifferent && Has(t, "eax differs: args 0 "), t);
     v = Run({{Reg("writes_less", &W, reinterpret_cast<const void *>(&WLess), Cdecl(1), Kind::kStateful, Declared(),
                   0xffffffffu, 1),
               GenAB}},
@@ -2066,6 +2262,212 @@ int SelfTest()
                 &t, o);
         Row("a page not put back (a test switch): found after that call, INVALID",
             v.kind == Verdict::kInvalid && Has(v.line, "not put back"), t);
+    }
+    {
+        // The memory for the larger tables (--larger) is watched, compared and put back as the image is.
+        TestOptions o;
+        o.larger = true;
+        v = Run({{Reg("larger_same", &XW, reinterpret_cast<const void *>(&XWOurs), Cdecl(1), Kind::kStateful,
+                      LargerDeclared(), 0u, 1),
+                  GenAB}},
+                &t, o);
+        Row("larger tables' memory: both write the same there (declared): SAME", v.kind == Verdict::kSame, t);
+        v = Run({{Reg("larger_wrong_byte", &XW, reinterpret_cast<const void *>(&XWWrong), Cdecl(1), Kind::kStateful,
+                      LargerDeclared(), 0u, 1),
+                  GenAB}},
+                &t, o);
+        Row("larger tables' memory: ours writes one wrong byte there: DIFFERENT at that byte",
+            v.kind == Verdict::kDifferent && Has(t, "byte 0x") && Has(t, "larger_wrong_byte"), t);
+        v = Run({{Reg("larger_undeclared", &XW, reinterpret_cast<const void *>(&XWOurs), Cdecl(1), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  GenAB}},
+                &t, o);
+        Row("larger tables' memory: both write there, outside the declared memory: INVALID (range)",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:"), t);
+        TestOptions skip = o;
+        skip.skipRestoreOnce = true;
+        v = Run({{Reg("larger_not_restored", &XW, reinterpret_cast<const void *>(&XWOurs), Cdecl(1), Kind::kStateful,
+                      LargerDeclared(), 0u, 1),
+                  GenAB}},
+                &t, skip);
+        Row("larger tables' memory: a page there not put back (a test switch): INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "not put back"), t);
+        v = Run({{Reg("larger_unwatched", &XW, reinterpret_cast<const void *>(&XWWrong), Cdecl(1), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  GenAB}},
+                &t);
+        Row("without that memory watched, the same wrong byte there is not seen (why it is watched): not DIFFERENT",
+            v.kind != Verdict::kDifferent, t);
+        // A record number moved past the game's count: counted per function; none is INCOMPLETE.
+        TestOptions past = o;
+        past.largerArgs = {{"larger_past", 0, 10, 10}};
+        v = Run({{Reg("larger_past", &W, reinterpret_cast<const void *>(&WOurs), Cdecl(1), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  GenAB}},
+                &t, past);
+        Row("larger run: arguments 1 .. 9 moved to 11 .. 19, compared calls past the count counted: SAME",
+            v.kind == Verdict::kSame && Has(t, "larger_past: ") &&
+                Has(t, "compared calls with a record number past the game's count") &&
+                !Has(t, "larger_past: 0 of"),
+            t);
+        TestOptions zero = o;
+        zero.largerArgs = {{"larger_zero", 0, 10, 10}};
+        v = Run({{Reg("larger_zero", &W, reinterpret_cast<const void *>(&WOurs), Cdecl(1), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  GenZero}},
+                &t, zero);
+        Row("larger run: no compared call past the count (only 0 given): INCOMPLETE",
+            v.kind == Verdict::kIncomplete && Has(v.line, "larger_zero past the game's count") &&
+                Has(t, "larger_zero: 0 of"),
+            t);
+        TestOptions none = o;
+        none.largerArgs = {{"larger_other", 0, 10, 10}};
+        v = Run({{Reg("larger_none", &W, reinterpret_cast<const void *>(&WOurs), Cdecl(1), Kind::kStateful,
+                      Declared(), 0u, 1),
+                  GenAB}},
+                &t, none);
+        Row("larger run: a function without an argument that is a record number: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "without an argument that is a record number"), t);
+    }
+    {
+        // Heap objects: made for the function given them, in its phase, watched and read-only.
+        TestOptions o;
+        o.heapObjects = SelfTestHeap();
+        o.heapUses = {{"heap_read", "h_one"}};
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB}},
+                &t, o);
+        Row("heap objects: both read the same object: SAME, the objects counted",
+            v.kind == Verdict::kSame && Column(t, "heap_read", 3) > 0 && Column(t, "heap_read", 7) == 0 &&
+                Has(t, "heap_read: heap objects (h_one, made up, also on the snapshots): "),
+            t);
+        TestOptions wrong = o;
+        wrong.heapUses = {{"heap_wrong_field", "h_one"}};
+        v = Run({{Reg("heap_wrong_field", &HRead, reinterpret_cast<const void *>(&HReadWrongField), Cdecl(1),
+                      Kind::kPure, {}, 0xffffffffu, 1),
+                  GenAB}},
+                &t, wrong);
+        Row("heap objects: ours reads another field of the element (+0 for +4): DIFFERENT",
+            v.kind == Verdict::kDifferent && Has(t, "heap_wrong_field"), t);
+        TestOptions flip = o;
+        flip.heapFlipAt = 8 * 3 + 4; // element 3's field +4
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB}},
+                &t, flip);
+        Row("heap objects: a byte of the object changed while ours runs (a test switch): DIFFERENT",
+            v.kind == Verdict::kDifferent, t);
+        TestOptions past = o;
+        past.heapUses = {{"heap_past", "h_one"}};
+        v = Run({{Reg("heap_past", &HReadPast, reinterpret_cast<const void *>(&HReadPastOurs), Cdecl(1), Kind::kPure,
+                      {}, 0xffffffffu, 1),
+                  GenAB}},
+                &t, past);
+        Row("heap objects: a read past the object faults in both, counted apart: SAME",
+            v.kind == Verdict::kSame && Column(t, "heap_past", 7) > 0 &&
+                !Has(t, "faulted in their memory (a read past an object): 0\n"),
+            t);
+        TestOptions write = o;
+        write.heapUses = {{"heap_write", "h_one"}};
+        v = Run({{Reg("heap_write", &HWrite, reinterpret_cast<const void *>(&HWriteOurs), Cdecl(1), Kind::kStateful,
+                      {Region{kHeapBase, kHeapSize}}, 0u, 1),
+                  GenAB}},
+                &t, write);
+        Row("heap objects: both write into an object: INVALID (range)",
+            v.kind == Verdict::kInvalid && Has(v.line, "wrote into the heap objects at 0x2") && Has(v.line, "(range)"),
+            t);
+        TestOptions oursWrite = o;
+        oursWrite.heapUses = {{"heap_ours_writes", "h_one"}};
+        v = Run({{Reg("heap_ours_writes", &HRead, reinterpret_cast<const void *>(&HWriteOurs), Cdecl(1),
+                      Kind::kStateful, {Region{kHeapBase, kHeapSize}}, 0u, 1),
+                  GenAB}},
+                &t, oursWrite);
+        Row("heap objects: ours alone writes into an object: INVALID (range)",
+            v.kind == Verdict::kInvalid && Has(v.line, "ours wrote into the heap objects at 0x2"), t);
+        // As on a snapshot: the image's pointer (not 0) and count decide the object.
+        TestOptions snap = o;
+        snap.heapAsSnapshot = true;
+        snap.imageDwords = {{kHeapCell, 0x12345678u}, {kHeapCount, 3}};
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB}},
+                &t, snap);
+        Row("heap objects as on a snapshot: the pointer replaced, 3 elements (reads past them fault in both): SAME",
+            v.kind == Verdict::kSame && Column(t, "heap_read", 3) > 0 && Column(t, "heap_read", 7) > 0 &&
+                Has(t, "heap_read: heap objects (h_one, made up, also on the snapshots): 1 put in place over its "
+                       "phases, 24 bytes"),
+            t);
+        TestOptions snapMany = snap;
+        snapMany.imageDwords = {{kHeapCell, 0x12345678u}, {kHeapCount, 100}};
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB}},
+                &t, snapMany);
+        Row("heap objects as on a snapshot: a count above the declared most: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "more than the 64 declared"), t);
+        TestOptions lose = o;
+        lose.heapLoseCell = true;
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB}},
+                &t, lose);
+        Row("heap objects: the pointer not leading to its object (a test switch): INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "does not lead to its heap object"), t);
+        TestOptions ungiven = o;
+        ungiven.heapUses = {{"heap_read", "h_one"}};
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB},
+                 {Reg("heap_ungiven", &HUngiven, reinterpret_cast<const void *>(&HUngivenOurs), Cdecl(1), Kind::kPure,
+                      {}, 0xffffffffu, 2),
+                  GenAB}},
+                &t, ungiven);
+        // (Its mark on the reading side is then never reached in a compared call: INCOMPLETE.)
+        Row("heap objects: a function not given them reads their memory: both fault (nothing there in its phase)",
+            v.kind == Verdict::kIncomplete && Has(v.line, "heap_ungiven marks") && Column(t, "heap_ungiven", 7) == 100 &&
+                Column(t, "heap_read", 7) == 0,
+            t);
+        TestOptions packed = o;
+        packed.heapUses = {{"heap_packed", "h_packed"}};
+        v = Run({{Reg("heap_packed", &HPacked, reinterpret_cast<const void *>(&HPackedOurs), Cdecl(1), Kind::kPure,
+                      {}, 0xffffffffu, 2),
+                  GenAB}},
+                &t, packed);
+        Row("heap objects: a packed row (cells 1 and 3 with an object, 0 and 2 without): SAME, both marks",
+            v.kind == Verdict::kSame && Has(t, "heap_packed: heap objects (h_packed, made up, also on the snapshots): 2 "),
+            t);
+        TestOptions unknown = o;
+        unknown.heapUses = {{"heap_read", "h_none"}};
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB}},
+                &t, unknown);
+        Row("heap objects: a kind nobody declared given to a function: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "no declared kind"), t);
+        TestOptions overlap = o;
+        overlap.heapBase = ArenaBase(kBase, kSize);
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB}},
+                &t, overlap);
+        Row("heap objects: their memory over the arena: INVALID (refused)",
+            v.kind == Verdict::kInvalid && Has(v.line, "overlaps"), t);
+        TestOptions noThis = o;
+        noThis.heapBase = kNoThis;
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB}},
+                &t, noThis);
+        Row("heap objects: their memory in the range a this without objects faults in: INVALID (refused)",
+            v.kind == Verdict::kInvalid && Has(v.line, "overlaps"), t);
+        TestOptions none;
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB}},
+                &t, none);
+        Row("without heap objects the same function only faults (why they are made): INVALID (compared 0 times)",
+            v.kind == Verdict::kInvalid && Has(v.line, "compared 0 times"), t);
     }
     v = Run({{Reg("uncommitted", &PAdd, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2), Kind::kPure, {},
                   0xffffffffu, 2),

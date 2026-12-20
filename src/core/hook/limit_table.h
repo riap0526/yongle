@@ -31,9 +31,14 @@ struct EnlargedTable {
 inline const EnlargedTable *g_enlarged = nullptr;
 inline int g_enlargedCount = 0;
 
+// The bytes each moved range (g_moved, in its order) has room for now: its own size (to - from), or more when the
+// counts grew (a grown matrix: each row). Set with the moved ranges; nullptr when nothing moved. For the memory a
+// replaced function declares (core/reimpl), which names the game's own records and grows with them.
+inline const DWORD *g_rangeRoom = nullptr;
+
 // The tables lie in the larger layout (each at its own distance from where it was), with more records or, to tell a
 // wrong layout from a wrong limit, with the game's own counts: code that moves an address by its value is then right
-// only for the records the game has (core/reimpl does not install its replacements).
+// only for the records the game has (core/reimpl installs only the replacements on the game layer's list for it).
 inline bool g_largerLayout = false;
 
 // A run with the larger layout or its baseline (the same memory, nothing moved): what takes memory by the tables' size

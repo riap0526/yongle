@@ -81,6 +81,7 @@ _CoreReimplCallCapture:
 namespace core::reimpl {
 
 thread_local BranchCounters *t_branches = nullptr;
+thread_local const EntryRegs *t_entry = nullptr;
 
 namespace {
 
@@ -133,6 +134,7 @@ struct Diff {
     std::uint32_t args[kMaxArgs];
     CoreReimplRegs ours, original;
     bool eaxDiffers;
+    bool edxDiffers; // (only a registration with ReturnEdx compares edx)
     long bytes; // differing bytes in the declared memory
     std::vector<Segment> segments;
     std::string import; // a harmless import called a different number of times ("" when none)
@@ -143,6 +145,7 @@ struct Outside {
     bool ours; // written by ours (false: by the original)
     long call;
     DWORD address, bytes;
+    DWORD table = 0, offset = 0; // a grown table's room past its old records (address: where it is now), else 0
 };
 
 struct Span {
@@ -178,6 +181,7 @@ struct FirstCall {
     long tick;
     std::vector<std::string> args;
     std::uint32_t eax;
+    std::uint32_t edx; // the compared bits (0 when the registration compares none)
     bool returned;
     std::vector<FirstEffect> effects;
     long effectsDropped;
@@ -242,6 +246,7 @@ struct CountEntry {
 struct ScanDiff {
     std::int32_t args[kMaxArgs];
     std::uint32_t ours, original;
+    std::uint32_t oursEdx, originalEdx;
     std::uint32_t self; // __thiscall: this
 };
 
@@ -252,6 +257,7 @@ constexpr std::size_t kNoThisSize = 16u << 20;
 struct Scan {
     std::string name, spec;
     Entry *e = nullptr;
+    bool edx = false; // the registration compares edx (its differences then show both edx)
     std::vector<std::vector<std::int32_t>> values;
     std::vector<std::size_t> at;
     unsigned long long total = 0, done = 0, diffs = 0;
@@ -290,6 +296,7 @@ volatile LONG g_inTick = 0;
 long g_audit = 0;
 std::string g_envReimpl, g_envCount, g_countSha, g_switches;
 bool g_envReimplSet = false, g_envCountSet = false;
+std::string g_envWhy; // a variable that is set but could not be read: the whole run is refused with this
 std::string g_invalid; // why the whole run is invalid ("" when it is not)
 std::wstring g_report;
 std::string g_exeSha, g_dllSha, g_savePath, g_saveSha, g_settingsSha;
@@ -373,6 +380,133 @@ BYTE *GamePtr(DWORD address)
 DWORD GameAddr(const void *p)
 {
     return core::site::Unmap(reinterpret_cast<DWORD>(p) - core::site::g_imageShift);
+}
+
+// --- the declared memory in the larger layout (core/hook/relocate.h)
+//
+// A region names the game's own records by their old addresses: (address + n * stride) for n < count. Without the
+// larger layout each record is at Map() of its own address, as always. In the larger layout each table (each row of a
+// grown matrix) has a start of its own and more room after its last old record, so the old addresses of two tables no
+// longer follow each other: a region is placed from its table's new start, and one that runs to its table's last old
+// record runs on to the last one there is room for now (the counts grew). A region that lies in a moved table only in
+// part, or across two of them, cannot be placed: the registration is refused.
+
+// The moved range a region lies in (-1: none); *across: it lies in one only in part, or in two.
+int RegionRange(const Region &g, bool *across)
+{
+    *across = false;
+    const unsigned long long lo = g.address;
+    const unsigned long long hi = lo + static_cast<unsigned long long>(g.stride) * (g.count ? g.count - 1 : 0) + g.size;
+    int in = -1;
+    for (int i = 0; i < core::site::g_movedCount; ++i) {
+        const core::site::MovedRange &m = core::site::g_moved[i];
+        if (lo < m.to && hi > m.from) {
+            *across = *across || in >= 0 || lo < m.from || hi > m.to;
+            in = i;
+        }
+    }
+    return in;
+}
+
+// Every record of a registration's regions at its place now, one span each (as Install keeps them). *grown: how many
+// regions grew with their table. False (*why) when a region cannot be placed.
+bool PlaceRegions(const Replaced &r, std::vector<Span> *out, int *grown, std::string *why)
+{
+    out->clear();
+    *grown = 0;
+    const DWORD *room = core::site::g_rangeRoom;
+    for (int k = 0; k < r.impl.writeCount; ++k) {
+        const Region &g = r.impl.writes[k];
+        bool across = false;
+        const int in = core::site::g_largerLayout && room ? RegionRange(g, &across) : -1;
+        if (across) {
+            char buf[200];
+            std::snprintf(buf, sizeof(buf), "\"%s\": region %d (0x%lx, %lu bytes x %lu) lies across the end of a "
+                          "moved table in the larger layout", r.name, k, static_cast<unsigned long>(g.address),
+                          static_cast<unsigned long>(g.size), static_cast<unsigned long>(g.count));
+            *why = buf;
+            return false;
+        }
+        if (in < 0) {
+            for (DWORD n = 0; n < g.count; ++n) {
+                out->push_back({GamePtr(g.address + n * g.stride), g.size, k, n});
+            }
+            continue;
+        }
+        const core::site::MovedRange &m = core::site::g_moved[in];
+        const DWORD offset = g.address - m.from, old = m.to - m.from;
+        DWORD count = g.count, size = g.size;
+        if (room[in] > old) {
+            if (g.count == 1 && offset == 0 && g.size == old) { // the whole table as one block
+                size = room[in];
+                ++*grown;
+            }
+            else if (g.count > 1 && g.stride > 0 && old % g.stride == 0 && (room[in] - old) % g.stride == 0 &&
+                     offset / g.stride + g.count == old / g.stride) { // a field of every record to the last one
+                count = g.count + (room[in] - old) / g.stride;
+                ++*grown;
+            }
+        }
+        BYTE *const start = GamePtr(m.from);
+        for (DWORD n = 0; n < count; ++n) {
+            out->push_back({start + offset + n * g.stride, size, k, n});
+        }
+    }
+    return true;
+}
+
+bool Committed(const void *p, std::size_t size, bool writable);
+
+// The larger layout: every region can be placed and its records, at their place now, are writable memory (one check
+// from the first record to the end of the last: a region lies in one table).
+bool PlacedWritable(const Replaced &r, std::string *why)
+{
+    std::vector<Span> placed;
+    int grown = 0;
+    if (!PlaceRegions(r, &placed, &grown, why)) {
+        return false;
+    }
+    for (std::size_t i = 0; i < placed.size();) {
+        std::size_t j = i;
+        while (j + 1 < placed.size() && placed[j + 1].region == placed[i].region) {
+            ++j;
+        }
+        const BYTE *lo = placed[i].p, *hi = placed[j].p + placed[j].size;
+        if (hi < lo || !Committed(lo, static_cast<std::size_t>(hi - lo), true)) {
+            char buf[200];
+            std::snprintf(buf, sizeof(buf), "\"%s\": region %d is not writable memory where the larger layout put it",
+                          r.name, placed[i].region);
+            *why = buf;
+            return false;
+        }
+        i = j + 1;
+    }
+    return true;
+}
+
+// The part of each moved range past its old records (the room a grown table got), for the audit: nothing of it is in
+// the game's .data. Set by Install in the larger layout with grown counts.
+struct Tail {
+    BYTE *p;     // where it is now
+    DWORD size;  // bytes
+    DWORD table; // the game's own address of the range's first byte
+    DWORD old;   // the range's old size (the tail starts this far into it)
+};
+std::vector<Tail> g_tails;
+std::size_t g_tailBytes = 0;
+
+void FindTails()
+{
+    g_tails.clear();
+    g_tailBytes = 0;
+    const DWORD *room = core::site::g_rangeRoom;
+    for (int i = 0; core::site::g_largerLayout && room && i < core::site::g_movedCount; ++i) {
+        const core::site::MovedRange &m = core::site::g_moved[i];
+        if (room[i] > m.to - m.from) {
+            g_tails.push_back({GamePtr(m.from) + (m.to - m.from), room[i] - (m.to - m.from), m.from, m.to - m.from});
+            g_tailBytes += g_tails.back().size;
+        }
+    }
 }
 
 // The 8 bytes at a hooked or replaced address are the known ones (as the moved tables left them in the code).
@@ -667,8 +801,13 @@ bool OursSide(Entry &e, const Frame *f, CoreReimplRegs *out)
     const Phase prev = t_phase;
     BranchCounters *prevBranches = t_branches;
     BranchCounters bc{e.c.branches.data(), static_cast<int>(e.c.branches.size()), &e.c.branchOutOfRange};
+    // The registers the call came in with, for EntryRegisters (set and put back by hand, as t_branches: a fault
+    // leaves the guard without running destructors).
+    const EntryRegs entry{f->eax, f->ecx, f->edx};
+    const EntryRegs *prevEntry = t_entry;
     t_phase = Phase::kOurs;
     t_branches = &bc;
+    t_entry = &entry;
     OursCall c{&e, f, {}};
     const bool ok = Guarded(
         e.feature,
@@ -679,6 +818,7 @@ bool OursSide(Entry &e, const Frame *f, CoreReimplRegs *out)
             c.out.lastError = GetLastError();
         },
         &c);
+    t_entry = prevEntry;
     t_branches = prevBranches;
     t_phase = prev;
     if (!ok) {
@@ -735,6 +875,45 @@ DWORD DataGameLow()
 void CopyData(BYTE *to)
 {
     core::site::CopyFromGame(to, DataGameLow(), g_dataSize);
+    std::size_t at = g_dataSize; // the grown tables' room after .data (FindTails)
+    for (const Tail &t : g_tails) {
+        std::memcpy(to + at, t.p, t.size);
+        at += t.size;
+    }
+}
+
+// The audit of the grown tables' room (FindTails), after .data in the copy: as AuditCompare. Reported where it is now,
+// with the table and how far into it (no old address names it).
+long AuditTails(Entry &e, const BYTE *copy, bool ours, long call)
+{
+    long bytes = 0;
+    std::size_t at = g_dataSize;
+    for (const Tail &t : g_tails) {
+        const BYTE *before = copy + at;
+        at += t.size;
+        if (std::memcmp(t.p, before, t.size) == 0) {
+            continue;
+        }
+        DWORD i = 0;
+        while (i < t.size) {
+            if (t.p[i] == before[i] || InSpans(e, t.p + i)) {
+                ++i;
+                continue;
+            }
+            const DWORD b = i;
+            while (i < t.size && t.p[i] != before[i] && !InSpans(e, t.p + i)) {
+                ++i;
+            }
+            bytes += static_cast<long>(i - b);
+            Lock l;
+            if (static_cast<int>(e.outside.size()) < kMaxOutside) {
+                e.outside.push_back({ours, call, static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(t.p + b)) -
+                                                     core::site::g_imageShift,
+                                     i - b, t.table, t.old + b});
+            }
+        }
+    }
+    return bytes;
 }
 
 // The audit: bytes of .data that differ from the copy and are not in the declared memory. .data is read as the game
@@ -778,6 +957,9 @@ void AuditCompare(Entry &e, const BYTE *copy, bool ours, long call)
                 e.outside.push_back({ours, call, low + static_cast<DWORD>(b), static_cast<DWORD>(i - b)});
             }
         }
+    }
+    if (!g_tails.empty()) {
+        bytes += AuditTails(e, copy, ours, call);
     }
     (ours ? e.c.outsideOurs : e.c.outsideOriginal) += bytes;
 }
@@ -882,7 +1064,7 @@ FirstCall *OnceBegin(Entry &e, const Frame *f)
     ++e.onceRecorded;
     FirstCall *fc = nullptr;
     if (static_cast<int>(e.first.size()) < kFirstRecorded) {
-        e.first.push_back(FirstCall{tick, {}, 0, false, {}, 0}); // (reserved at install: the address stays)
+        e.first.push_back(FirstCall{tick, {}, 0, 0, false, {}, 0}); // (reserved at install: the address stays)
         fc = &e.first.back();
     }
     e.onceHash = Mix(e.onceHash, "C", 1);
@@ -914,7 +1096,7 @@ FirstCall *OnceBegin(Entry &e, const Frame *f)
 
 // The call ended: with its result (returned), or given up after a fault of ours (the original runs it again, not
 // recorded; the run is invalid by then).
-void OnceEnd(Entry &e, FirstCall *fc, bool returned, std::uint32_t eax)
+void OnceEnd(Entry &e, FirstCall *fc, bool returned, std::uint32_t eax, std::uint32_t edx)
 {
     Lock l;
     --g_onceRunCount;
@@ -923,8 +1105,14 @@ void OnceEnd(Entry &e, FirstCall *fc, bool returned, std::uint32_t eax)
     }
     const std::uint32_t kept = eax & e.r->compare.mask;
     e.onceHash = Mix(Mix(e.onceHash, "R", 1), &kept, sizeof(kept));
+    // edx only for a registration that compares it: every other record is what it was without this.
+    const std::uint32_t keptEdx = edx & e.r->compare.edxMask;
+    if (e.r->compare.edxMask) {
+        e.onceHash = Mix(Mix(e.onceHash, "D", 1), &keptEdx, sizeof(keptEdx));
+    }
     if (fc) {
         fc->eax = kept;
+        fc->edx = keptEdx;
         fc->returned = true;
     }
 }
@@ -1125,10 +1313,11 @@ DWORD Compare(Entry &e, Frame *f, bool inTick)
         return rg.lastError; // not compared: the call is invalid
     }
     ++e.c.compared;
-    e.c.edxDifferences += ro.edx != rg.edx;
+    e.c.edxDifferences += ((ro.edx ^ rg.edx) & ~e.r->compare.edxMask) != 0; // (outside the compared bits)
     e.c.ecxDifferences += ro.ecx != rg.ecx;
     e.c.flagsDifferences += ((ro.flags ^ rg.flags) & kFlagsCompared) != 0;
     const bool eaxDiffers = ((ro.eax ^ rg.eax) & e.r->compare.mask) != 0;
+    const bool edxDiffers = ((ro.edx ^ rg.edx) & e.r->compare.edxMask) != 0;
     long bytes = 0;
     std::vector<Segment> segs;
     if (stateful) {
@@ -1164,7 +1353,7 @@ DWORD Compare(Entry &e, Frame *f, bool inTick)
     if (!diffImport.empty()) {
         ++e.trip.countDifferences;
     }
-    if (!eaxDiffers && bytes == 0 && diffImport.empty()) {
+    if (!eaxDiffers && !edxDiffers && bytes == 0 && diffImport.empty()) {
         return rg.lastError;
     }
     ++e.c.differences;
@@ -1180,15 +1369,19 @@ DWORD Compare(Entry &e, Frame *f, bool inTick)
         d.ours = ro;
         d.original = rg;
         d.eaxDiffers = eaxDiffers;
+        d.edxDiffers = edxDiffers;
         d.bytes = bytes;
         d.segments = std::move(segs);
         d.import = diffImport;
         d.importOurs = diffOurs;
         d.importOriginal = diffOriginal;
         core_log("reimpl: DIFFERENCE %s call %ld (game tick %ld, %s the tick, from 0x%lx): eax ours 0x%08lx, original "
-                 "0x%08lx (compared 0x%08lx); %ld byte(s) of its memory differ%s%s", e.r->name, call, d.tick,
+                 "0x%08lx (compared 0x%08lx); edx ours 0x%08lx, original 0x%08lx (compared 0x%08lx); %ld byte(s) of "
+                 "its memory differ%s%s", e.r->name, call, d.tick,
                  inTick ? "inside" : "outside", d.from, static_cast<unsigned long>(ro.eax),
-                 static_cast<unsigned long>(rg.eax), static_cast<unsigned long>(e.r->compare.mask), bytes,
+                 static_cast<unsigned long>(rg.eax), static_cast<unsigned long>(e.r->compare.mask),
+                 static_cast<unsigned long>(ro.edx), static_cast<unsigned long>(rg.edx),
+                 static_cast<unsigned long>(e.r->compare.edxMask), bytes,
                  diffImport.empty() ? "" : "; calls of ",
                  diffImport.empty() ? "" : (diffImport + " ours " + std::to_string(diffOurs) + ", original " +
                                             std::to_string(diffOriginal)).c_str());
@@ -1257,7 +1450,7 @@ DWORD RunOnce(Entry &e, Frame *f)
         if (!StackOk(e, r)) {
             ConventionError(e, "the original");
         }
-        OnceEnd(e, fc, true, r.eax);
+        OnceEnd(e, fc, true, r.eax, r.edx);
     }
     else {
         const bool outer = e.onceDepth == 0; // (re-entered: the outer run keeps the backup)
@@ -1267,7 +1460,7 @@ DWORD RunOnce(Entry &e, Frame *f)
         ++e.onceDepth;
         const bool ok = OursSide(e, f, &r);
         --e.onceDepth;
-        OnceEnd(e, fc, ok, r.eax);
+        OnceEnd(e, fc, ok, r.eax, r.edx);
         if (!ok) {
             if (outer) {
                 PutSpans(e, e.backup);
@@ -1431,12 +1624,43 @@ bool ParseModes(const std::string &text, const Replaced *const *list, int count,
             return false;
         }
         const std::vector<std::string> names = Split(value, ',');
-        if (names.size() == 1 && names[0] == "all") {
-            // "all" of compare is every registration that can be compared, of record every once-only one.
+        if (!names.empty() && names[0] == "all") {
+            // "all" of compare is every registration that can be compared, of record every once-only one. It may be
+            // followed by "-<switch>" items, each one of those "all" takes: they are left out (free for another mode).
             compareAll |= m == Mode::kCompare;
-            for (int i = 0; i < count; ++i) {
+            const auto takes = [&](int i) {
                 const bool once = list[i]->impl.kind == Kind::kOnce;
-                if ((m == Mode::kCompare && once) || (m == Mode::kRecord && !once)) {
+                return !((m == Mode::kCompare && once) || (m == Mode::kRecord && !once));
+            };
+            std::vector<bool> left(count, false);
+            for (std::size_t j = 1; j < names.size(); ++j) {
+                const std::string &n = names[j];
+                if (n.size() < 2 || n[0] != '-') {
+                    *why = "\"" + n + "\": after \"all\" only \"-<switch>\" items may follow";
+                    return false;
+                }
+                int k = -1;
+                for (int i = 0; i < count; ++i) {
+                    if (n.compare(1, std::string::npos, list[i]->name) == 0) {
+                        k = i;
+                    }
+                }
+                if (k < 0) {
+                    *why = "\"" + n.substr(1) + "\" is not a replaced function of this build";
+                    return false;
+                }
+                if (!takes(k)) {
+                    *why = "\"" + n.substr(1) + "\" is not one that " + word + ":all takes";
+                    return false;
+                }
+                if (left[k]) {
+                    *why = "\"" + n.substr(1) + "\" is left out twice";
+                    return false;
+                }
+                left[k] = true;
+            }
+            for (int i = 0; i < count; ++i) {
+                if (!takes(i) || left[i]) {
                     continue;
                 }
                 if (named[i]) {
@@ -1498,7 +1722,19 @@ bool ParseModes(const std::string &text, const Replaced *const *list, int count,
 std::vector<std::pair<unsigned long long, unsigned long long>> Intervals(const Replaced &r)
 {
     std::vector<std::pair<unsigned long long, unsigned long long>> v;
-    for (int k = 0; k < r.impl.writeCount; ++k) {
+    std::vector<Span> placed;
+    int grown = 0;
+    std::string why;
+    const bool placedNow = core::site::g_largerLayout && PlaceRegions(r, &placed, &grown, &why);
+    if (placedNow) {
+        // Where the records are now (a region placed from its table's new start; the old addresses of two tables no
+        // longer follow each other). A region that cannot be placed refuses the registration before this is asked.
+        for (const Span &s : placed) {
+            const unsigned long long lo = reinterpret_cast<std::uintptr_t>(s.p);
+            v.push_back({lo, lo + s.size});
+        }
+    }
+    for (int k = 0; !placedNow && k < r.impl.writeCount; ++k) {
         const Region &g = r.impl.writes[k];
         for (DWORD n = 0; n < g.count; ++n) {
             const unsigned long long lo = static_cast<unsigned long long>(g.address) + n * static_cast<unsigned long long>(g.stride);
@@ -1798,6 +2034,9 @@ bool CheckList(const Replaced *const *list, int count, std::string *why)
                 return false;
             }
         }
+        if (core::site::g_largerLayout && !PlacedWritable(r, why)) {
+            return false;
+        }
         if (!Committed(GamePtr(r.address), 8, false) || !SameBytes(r.address, r.expect)) {
             std::snprintf(buf, sizeof(buf), "\"%s\" at 0x%lx: the first bytes are not the known ones", r.name,
                           static_cast<unsigned long>(r.address));
@@ -1932,19 +2171,32 @@ std::string Utf8(const wchar_t *w)
 // A variable's value without its trailing spaces: a test runner pads the values to one fixed length, because the
 // game's C runtime copies every environment string into its own heap at start-up, so another length would move
 // the game's own allocations between two runs that are compared. Set but empty (only spaces) reads as "" and is
-// refused by the caller.
-bool Env(const wchar_t *name, std::wstring *out)
+// refused by the caller. A value is read whatever its length (the system allows up to 32,767 characters); one that is
+// set and cannot be read is not taken as "not set": the caller refuses the whole run and says why, so that a long list
+// never quietly switches nothing on.
+enum class EnvRead { kUnset, kSet, kUnreadable };
+EnvRead Env(const wchar_t *name, std::wstring *out)
 {
-    wchar_t buf[4096];
-    const DWORD n = GetEnvironmentVariableW(name, buf, 4096);
-    if (n == 0 || n >= 4096) {
-        return false;
+    out->clear();
+    SetLastError(ERROR_SUCCESS);
+    const DWORD need = GetEnvironmentVariableW(name, nullptr, 0);
+    if (need == 0) {
+        return GetLastError() == ERROR_ENVVAR_NOT_FOUND || GetLastError() == ERROR_SUCCESS ? EnvRead::kUnset
+                                                                                           : EnvRead::kUnreadable;
     }
-    *out = buf;
+    if (need == 1) {
+        return EnvRead::kUnset; // set to "": taken as not set, as it always was
+    }
+    std::vector<wchar_t> buf(need + 1);
+    const DWORD n = GetEnvironmentVariableW(name, buf.data(), need + 1);
+    if (n == 0 || n > need) {
+        return EnvRead::kUnreadable; // changed between the two reads, or cannot be read
+    }
+    out->assign(buf.data(), n);
     while (!out->empty() && out->back() == L' ') {
         out->pop_back();
     }
-    return true;
+    return EnvRead::kSet;
 }
 
 bool WriteSlot(void **slot, void *value)
@@ -2155,13 +2407,65 @@ void TraceDone()
     }
 }
 
+// The registrations the game layer gave for the larger layout (core::reimpl::Game::larger).
+const Replaced *const *g_largerList = nullptr;
+int g_largerListCount = 0;
+
+// The tables lie in the larger layout: a registration that is not on the game layer's list for it computes its
+// records from the old places and counts (past them it would read and write the wrong table), so it stays the game's
+// own. The log names each one: those asked for by their own name (the run proves nothing about them), and how many
+// "all" left out.
+void LargerOnly(const Replaced *const *list, int count, const std::string *reimpl, std::vector<Mode> *modes)
+{
+    std::string byName, byAll;
+    int left = 0, kept = 0;
+    for (int i = 0; i < count; ++i) {
+        if ((*modes)[i] == Mode::kOriginal) {
+            continue;
+        }
+        bool listed = false;
+        for (int k = 0; k < g_largerListCount && !listed; ++k) {
+            listed = g_largerList[k] == list[i];
+        }
+        if (listed) {
+            ++kept;
+            continue;
+        }
+        (*modes)[i] = Mode::kOriginal;
+        bool named = false;
+        if (reimpl) { // the name as one item of the variable's lists (mode:name,name;...)
+            const std::string &s = *reimpl;
+            const std::string n = list[i]->name;
+            for (std::size_t at = s.find(n); at != std::string::npos && !named; at = s.find(n, at + 1)) {
+                const char before = at ? s[at - 1] : ':', after = at + n.size() < s.size() ? s[at + n.size()] : ';';
+                named = (before == ':' || before == ',') && (after == ',' || after == ';' || after == ' ');
+            }
+        }
+        std::string &to = named ? byName : byAll;
+        if (to.size() < 600) {
+            to += (to.empty() ? "" : ", ") + std::string(list[i]->name);
+        }
+        ++left;
+    }
+    core_log("reimpl: the larger layout: %d asked for and on the list for it, %d left the game's own", kept, left);
+    if (!byName.empty()) {
+        core_log("reimpl: LARGER LAYOUT, NOT ON THE LIST, asked for by name (the game's own runs): %s", byName.c_str());
+    }
+    if (!byAll.empty()) {
+        core_log("reimpl: the larger layout, not on the list (\"all\" leaves them the game's own): %s", byAll.c_str());
+    }
+}
+
 // Installs what the environment asks for; on any refusal nothing stays installed.
 bool Install(const Replaced *const *list, int count, const std::string *reimpl, const std::wstring *countPath)
 {
     std::string why;
     std::vector<Mode> modes(count, Mode::kOriginal);
     std::vector<CountLine> lines;
-    if (reimpl && !ParseModes(*reimpl, list, count, &modes, &g_audit, &g_observe, &g_onceNotCompared, &why)) {
+    if (!g_envWhy.empty()) {
+        why = g_envWhy;
+    }
+    else if (reimpl && !ParseModes(*reimpl, list, count, &modes, &g_audit, &g_observe, &g_onceNotCompared, &why)) {
         why = "IMPRESSIONS_REIMPL: " + why;
     }
     else if ((reimpl || countPath) && !CheckList(list, count, &why)) {
@@ -2179,13 +2483,18 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
             g_countSha = core::diag::trace::FileSha256(countPath->c_str());
         }
     }
+    if (why.empty() && core::site::g_largerLayout) {
+        LargerOnly(list, count, reimpl, &modes);
+    }
     if (why.empty() && g_audit > 0) {
         if (g_dataSize == 0 || !CommittedGame(DataGameLow(), g_dataSize)) {
             why = "audit: the game's .data is not known";
         }
         else {
-            g_audit1 = static_cast<BYTE *>(VirtualAlloc(nullptr, g_dataSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
-            g_audit2 = static_cast<BYTE *>(VirtualAlloc(nullptr, g_dataSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            FindTails(); // the grown tables' room: audited after .data (nothing in it without the larger layout)
+            const std::size_t copy = g_dataSize + g_tailBytes;
+            g_audit1 = static_cast<BYTE *>(VirtualAlloc(nullptr, copy, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+            g_audit2 = static_cast<BYTE *>(VirtualAlloc(nullptr, copy, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
             if (!g_audit1 || !g_audit2) {
                 why = "audit: no memory for two copies of .data";
             }
@@ -2202,7 +2511,16 @@ bool Install(const Replaced *const *list, int count, const std::string *reimpl, 
         e->featureName = std::string("replaced function ") + list[i]->name + " (core/reimpl)";
         e->feature.name = e->featureName.c_str();
         e->c.branches.assign(list[i]->branches.count, 0);
-        for (int k = 0; k < list[i]->impl.writeCount; ++k) {
+        if (core::site::g_largerLayout) {
+            int grown = 0;
+            if (!PlaceRegions(*list[i], &e->spans, &grown, &why)) {
+                break;
+            }
+            if (grown > 0) {
+                core_log("reimpl: %s: %d region(s) grow with their table in the larger layout", list[i]->name, grown);
+            }
+        }
+        for (int k = 0; !core::site::g_largerLayout && k < list[i]->impl.writeCount; ++k) {
             const Region &g = list[i]->impl.writes[k];
             for (DWORD n = 0; n < g.count; ++n) {
                 e->spans.push_back({GamePtr(g.address + n * g.stride), g.size, k, n});
@@ -2390,6 +2708,12 @@ std::string Hex(const BYTE *b, int n)
     return s;
 }
 
+// The bits of edx compared, only for a registration that compares any (the others' report is unchanged).
+std::string EdxMaskJson(const Replaced &r)
+{
+    return r.compare.edxMask ? ",\"edx_mask\":" + Num(r.compare.edxMask) : std::string();
+}
+
 std::string RegsJson(const CoreReimplRegs &r)
 {
     return "[" + Num(r.eax) + "," + Num(r.edx) + "," + Num(r.ecx) + "," + Num(r.flags) + "]";
@@ -2450,7 +2774,9 @@ std::string OnceJson(const Entry &e)
     for (std::size_t k = 0; k < e.first.size(); ++k) {
         const FirstCall &c = e.first[k];
         b += (k ? "," : "") + std::string("{\"tick\":") + Num(c.tick) + ",\"args\":" + list(c.args) + ",\"eax\":" +
-             (c.returned ? Num(c.eax) : std::string("null")) + ",\"effects\":[";
+             (c.returned ? Num(c.eax) : std::string("null")) +
+             (e.r->compare.edxMask ? ",\"edx\":" + (c.returned ? Num(c.edx) : std::string("null")) : std::string()) +
+             ",\"effects\":[";
         for (std::size_t i = 0; i < c.effects.size(); ++i) {
             b += (i ? "," : "") + std::string("[") + Num(c.effects[i].use) + "," + list(c.effects[i].args) + "]";
         }
@@ -2529,7 +2855,7 @@ std::string BuildReport(bool final)
     for (std::size_t i = 0; i < g_entries.size(); ++i) {
         const Entry &e = *g_entries[i];
         h += (i ? "," : "") + std::string("{\"switch\":") + Json(e.r->name) + ",\"mode\":" + Json(ModeName(e.mode)) +
-             ",\"mask\":" + Num(e.r->compare.mask) + "}";
+             ",\"mask\":" + Num(e.r->compare.mask) + EdxMaskJson(*e.r) + "}";
     }
     h += "]}\n";
     std::string b = "{\"trace_ended\":" + std::string(g_traceEnded ? "true" : "false") + ",\"functions\":[";
@@ -2539,7 +2865,7 @@ std::string BuildReport(bool final)
         b += i ? "," : "";
         b += "{\"switch\":" + Json(e.r->name) + ",\"address\":" + Num(e.r->address) + ",\"mode\":" +
              Json(ModeName(e.mode)) + ",\"kind\":" + Json(KindName(e.r->impl.kind)) +
-             ",\"mask\":" + Num(e.r->compare.mask) + ",\"args\":" + Num(e.r->convention.args);
+             ",\"mask\":" + Num(e.r->compare.mask) + EdxMaskJson(*e.r) + ",\"args\":" + Num(e.r->convention.args);
         b += ",\"calls\":[" + Num(c.calls[0]) + "," + Num(c.calls[1]) + "],\"calls_at_trace_end\":" +
              (e.atEndSet ? "[" + Num(e.atEnd[0]) + "," + Num(e.atEnd[1]) + "]" : std::string("null"));
         b += ",\"compared\":" + Num(c.compared) + ",\"nested\":" + Num(c.nested) + ",\"other_thread\":" +
@@ -2594,7 +2920,10 @@ std::string BuildReport(bool final)
                 b += (a ? "," : "") + Num(static_cast<std::int32_t>(d.args[a]));
             }
             b += "],\"ours\":" + RegsJson(d.ours) + ",\"orig\":" + RegsJson(d.original) + ",\"eax_differs\":" +
-                 (d.eaxDiffers ? "true" : "false") + ",\"bytes\":" + Num(d.bytes) + ",\"segments\":[";
+                 (d.eaxDiffers ? "true" : "false") +
+                 (e.r->compare.edxMask ? std::string(",\"edx_differs\":") + (d.edxDiffers ? "true" : "false")
+                                       : std::string()) +
+                 ",\"bytes\":" + Num(d.bytes) + ",\"segments\":[";
             for (std::size_t s = 0; s < d.segments.size(); ++s) {
                 const Segment &g = d.segments[s];
                 b += (s ? "," : "") + std::string("{\"address\":") + Num(g.address) + ",\"region\":" + Num(g.region) +
@@ -2609,7 +2938,8 @@ std::string BuildReport(bool final)
         for (std::size_t k = 0; k < e.outside.size(); ++k) {
             const Outside &o = e.outside[k];
             b += (k ? "," : "") + std::string("{\"side\":") + Json(o.ours ? "ours" : "orig") + ",\"call\":" +
-                 Num(o.call) + ",\"address\":" + Num(o.address) + ",\"bytes\":" + Num(o.bytes) + "}";
+                 Num(o.call) + ",\"address\":" + Num(o.address) + ",\"bytes\":" + Num(o.bytes) +
+                 (o.table ? ",\"table\":" + Num(o.table) + ",\"offset\":" + Num(o.offset) : std::string()) + "}";
         }
         b += "],\"once\":" + OnceJson(e) + "}";
     }
@@ -2656,7 +2986,11 @@ std::string BuildReport(bool final)
             for (std::size_t a = 0; a < s.values.size(); ++a) {
                 b += (a ? "," : "") + Num(s.first[k].args[a]);
             }
-            b += "],\"ours\":" + Num(s.first[k].ours) + ",\"orig\":" + Num(s.first[k].original) + "}";
+            b += "],\"ours\":" + Num(s.first[k].ours) + ",\"orig\":" + Num(s.first[k].original) +
+                 (s.edx ? ",\"ours_edx\":" + Num(s.first[k].oursEdx) + ",\"orig_edx\":" +
+                                                Num(s.first[k].originalEdx)
+                                          : std::string()) +
+                 "}";
         }
         b += "]}";
     }
@@ -2818,19 +3152,30 @@ void ScanBody(void *p)
             f.args[a] = static_cast<std::uint32_t>(s.values[a][s.at[a]]);
         }
         f.ecx = s.thiscall ? s.selves[s.selfAt] : 0;
+        // eax and edx come in different on every call (the same in both sides), so that leaving one as it came is
+        // told apart from returning a constant.
+        f.eax = 0x9e3779b9u * static_cast<std::uint32_t>(s.done + 1);
+        f.edx = 0x85ebca6bu * static_cast<std::uint32_t>(s.done + 1);
         CoreReimplRegs ro{}, rg{};
+        const EntryRegs entry{f.eax, f.ecx, f.edx};
+        t_entry = &entry; // (put back by ScanStep, also after a fault)
         CallWith(e.r->impl.fn, &f, n, &ro);
+        t_entry = nullptr;
         CallWith(e.trampoline, &f, n, &rg);
         for (int k = 0; k < 4; ++k) {
             s.hash = (s.hash ^ ((rg.eax >> (8 * k)) & 0xff)) * 1099511628211ull;
         }
-        if ((ro.eax ^ rg.eax) & e.r->compare.mask) {
+        for (int k = 0; e.r->compare.edxMask && k < 4; ++k) {
+            s.hash = (s.hash ^ (((rg.edx & e.r->compare.edxMask) >> (8 * k)) & 0xff)) * 1099511628211ull;
+        }
+        if (((ro.eax ^ rg.eax) & e.r->compare.mask) || ((ro.edx ^ rg.edx) & e.r->compare.edxMask)) {
             if (s.diffs < kMaxDiffs) {
                 ScanDiff d{};
                 for (int a = 0; a < n; ++a) {
                     d.args[a] = static_cast<std::int32_t>(f.args[a]);
                 }
                 d.ours = ro.eax, d.original = rg.eax;
+                d.oursEdx = ro.edx, d.originalEdx = rg.edx;
                 d.self = f.ecx;
                 s.first.push_back(d);
             }
@@ -2879,6 +3224,41 @@ void FinishScan(const char *state, const std::string &why)
 
 } // namespace
 
+bool PlacedRegions(const Replaced &r, std::vector<Region> *out, std::string *why)
+{
+    std::vector<Span> spans;
+    int grown = 0;
+    out->clear();
+    if (!PlaceRegions(r, &spans, &grown, why)) {
+        return false;
+    }
+    const auto game = [](const BYTE *p) { return static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(p)) -
+                                                 core::site::g_imageShift; };
+    for (std::size_t i = 0; i < spans.size();) {
+        std::size_t j = i;
+        while (j + 1 < spans.size() && spans[j + 1].region == spans[i].region) {
+            ++j;
+        }
+        const DWORD n = static_cast<DWORD>(j - i + 1);
+        const DWORD stride = n > 1 ? game(spans[i + 1].p) - game(spans[i].p) : spans[i].size;
+        bool even = stride > 0;
+        for (std::size_t k = i; even && k <= j; ++k) {
+            even = game(spans[k].p) == game(spans[i].p) + static_cast<DWORD>(k - i) * stride &&
+                   spans[k].size == spans[i].size;
+        }
+        if (even) {
+            out->push_back(Region(game(spans[i].p), spans[i].size, stride, n));
+        }
+        else {
+            for (std::size_t k = i; k <= j; ++k) {
+                out->push_back(Region(game(spans[k].p), spans[k].size));
+            }
+        }
+        i = j + 1;
+    }
+    return true;
+}
+
 bool StartScan(const std::vector<std::string> &words, std::string *why)
 {
     if (g_scan) {
@@ -2917,6 +3297,7 @@ bool StartScan(const std::vector<std::string> &words, std::string *why)
     auto s = std::make_unique<Scan>();
     s->name = words[0];
     s->e = e;
+    s->edx = e->r->compare.edxMask != 0;
     s->total = 1;
     std::size_t first = 1;
     if (thiscall) {
@@ -2964,7 +3345,9 @@ void ScanStep(unsigned long budgetMs)
     QueryPerformanceFrequency(&freq);
     ScanCtx c{g_scan.get(), {}};
     c.until.QuadPart = t0.QuadPart + freq.QuadPart * static_cast<long long>(budgetMs) / 1000;
+    const EntryRegs *prevEntry = t_entry;
     const bool ok = Guarded(g_scanFeature, &ScanBody, &c);
+    t_entry = prevEntry;
     LARGE_INTEGER t1;
     QueryPerformanceCounter(&t1);
     g_scan->ms += 1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(freq.QuadPart);
@@ -2997,6 +3380,8 @@ bool AttachWith(const core::reimpl::Game &game, const char *reimpl, const wchar_
     g_gameTicks = game.gameTicks;
     g_notify = game.notify;
     g_settings = game.settings;
+    g_largerList = game.larger;
+    g_largerListCount = game.larger ? game.largerCount : 0;
     g_mainThread = GetCurrentThreadId();
     g_envReimplSet = reimpl != nullptr;
     g_envReimpl = reimpl ? reimpl : "";
@@ -3021,27 +3406,57 @@ bool AttachWith(const core::reimpl::Game &game, const char *reimpl, const wchar_
 
 } // namespace
 
-bool Attach(const core::reimpl::Game &game)
+namespace {
+
+// The three variables as Attach reads them. A variable that is set but cannot be read refuses the whole run (it is
+// never taken as not set): the log and the report say which one. An unreadable report path also refuses, and the
+// report then goes to the default place, where the refusal can be seen.
+bool AttachFromEnvironment(const core::reimpl::Game &game, const std::wstring &defaultReport, bool *asked)
 {
     std::wstring reimpl, count, report;
-    const bool hasReimpl = Env(L"IMPRESSIONS_REIMPL", &reimpl);
-    const bool hasCount = Env(L"IMPRESSIONS_REIMPL_COUNT", &count);
-    if (!hasReimpl && !hasCount) {
+    const EnvRead r = Env(L"IMPRESSIONS_REIMPL", &reimpl);
+    const EnvRead c = Env(L"IMPRESSIONS_REIMPL_COUNT", &count);
+    *asked = r != EnvRead::kUnset || c != EnvRead::kUnset;
+    if (!*asked) {
         return false;
     }
-    if (core::site::g_largerLayout) {
+    if (core::site::g_largerLayout && game.largerCount == 0) {
         // The replacements compute addresses from the game's own counts and places (core/hook/limit_table.h): past them
-        // they would read and write the wrong table. Nothing of them is installed, so such a run proves nothing.
-        core_log("reimpl: nothing installed: the game's tables lie in the larger layout (core/hook/relocate)");
+        // they would read and write the wrong table. None is on the game layer's list for the larger layout, so nothing
+        // of them is installed and such a run proves nothing.
+        core_log("reimpl: nothing installed: the game's tables lie in the larger layout (core/hook/relocate) and no "
+                 "replaced function is on the list for it");
+        *asked = false;
         return false;
     }
-    if (!Env(L"IMPRESSIONS_REIMPL_REPORT", &report) || report.empty()) {
-        report = core_files_folder();
-        report += L"reimpl_report.json";
+    const EnvRead p = Env(L"IMPRESSIONS_REIMPL_REPORT", &report);
+    g_envWhy.clear();
+    for (const auto &[state, name] : {std::pair{r, "IMPRESSIONS_REIMPL"}, std::pair{c, "IMPRESSIONS_REIMPL_COUNT"},
+                                      std::pair{p, "IMPRESSIONS_REIMPL_REPORT"}}) {
+        if (state == EnvRead::kUnreadable && g_envWhy.empty()) {
+            g_envWhy = std::string(name) + " is set but cannot be read";
+        }
+    }
+    if (!g_envWhy.empty()) {
+        core_log("reimpl: %s: nothing is installed", g_envWhy.c_str());
+    }
+    if (p != EnvRead::kSet || report.empty()) {
+        report = defaultReport;
     }
     const std::string text = Utf8(reimpl.c_str());
-    const bool on = AttachWith(game, hasReimpl ? text.c_str() : nullptr, hasCount ? count.c_str() : nullptr,
-                               report.c_str());
+    return AttachWith(game, r != EnvRead::kUnset ? text.c_str() : nullptr,
+                      c != EnvRead::kUnset ? count.c_str() : nullptr, report.c_str());
+}
+
+} // namespace
+
+bool Attach(const core::reimpl::Game &game)
+{
+    bool asked = false;
+    const bool on = AttachFromEnvironment(game, std::wstring(core_files_folder()) + L"reimpl_report.json", &asked);
+    if (!asked) {
+        return false;
+    }
     g_writerStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_writer = g_writerStop ? CreateThread(nullptr, 0, &Writer, nullptr, 0, nullptr) : nullptr;
     if (!g_writer) {
@@ -3216,6 +3631,13 @@ bool AttachForTest(const core::reimpl::Game &game, const char *reimpl, const wch
     return AttachWith(game, reimpl, countList, report);
 }
 
+bool AttachFromEnvironmentForTest(const core::reimpl::Game &game, const wchar_t *defaultReport)
+{
+    g_testing = true;
+    bool asked = false;
+    return AttachFromEnvironment(game, defaultReport ? defaultReport : L"", &asked);
+}
+
 bool WriteReportForTest(bool final)
 {
     return WriteReport(final);
@@ -3228,6 +3650,7 @@ void ResetForTest()
     g_scansDone.clear();
     g_scanFeature.off = false;
     g_invalid.clear();
+    g_envWhy.clear();
     g_switches.clear();
     g_countSha.clear();
     g_audit = 0;

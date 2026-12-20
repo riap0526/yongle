@@ -15,6 +15,7 @@ constexpr DWORD kHighest = 0x80000000; // the game compares loop pointers signed
 
 BYTE *g_base = nullptr;                  // the reserved span (one page of nothing before and after the tables)
 std::vector<core::site::MovedRange> g_ranges;
+std::vector<DWORD> g_room; // per range of g_ranges: the bytes it has room for now (core::site::g_rangeRoom)
 std::vector<Field> g_fields;       // the rewritten fields and what was added to them (site.h)
 std::vector<DWORD> g_adds;
 
@@ -257,6 +258,7 @@ void BuildFields(const Plan &p, const ModeInfo &m, const std::vector<Placed> &pl
 void BuildRanges(const Plan &p, const ModeInfo &m, const std::vector<Placed> &placed)
 {
     g_ranges.clear();
+    g_room.clear();
     for (int i = 0; i < p.tableCount; ++i) {
         const DWORD from = p.tables[i].from, size = p.tables[i].to - from;
         DWORD rows = 1, oldBytes = size, newBytes = size;
@@ -267,30 +269,50 @@ void BuildRanges(const Plan &p, const ModeInfo &m, const std::vector<Placed> &pl
                 newBytes = p.enlarge->rows[k].newBytes;
             }
         }
+        if (m.larger && rows == 1) {
+            newBytes = p.enlarge->newSizes[i];
+        }
         for (DWORD r = 0; r < rows; ++r) {
             g_ranges.push_back({from + r * oldBytes, from + (r + 1) * oldBytes,
                                 placed[i].from + r * newBytes - (from + r * oldBytes)});
+            g_room.push_back(m.counts ? newBytes : oldBytes);
         }
     }
 }
 
+void *(*g_reserveForTest)(DWORD) = nullptr;
+bool g_reservedForTest = false; // g_base came from g_reserveForTest: not this file's to release
+
 void Free()
 {
     if (g_base) {
-        VirtualFree(g_base, 0, MEM_RELEASE);
+        if (!g_reservedForTest) {
+            VirtualFree(g_base, 0, MEM_RELEASE);
+        }
         g_base = nullptr;
+        g_reservedForTest = false;
     }
+}
+
+// The span's old addresses: from the first table's page to the end of the last one's page, as if the first stayed.
+void Span(const Plan &p, bool larger, DWORD *low, DWORD *high)
+{
+    *low = p.tables[0].from & ~(kPage - 1);
+    const std::vector<Placed> old = Place(p, larger, p.tables[0].from);
+    *high = (old.back().from + old.back().size + kPage - 1) & ~(kPage - 1);
 }
 
 // Step 2: reserve the span and commit the tables' pages. Returns where each table goes (empty: failed).
 std::vector<Placed> Reserve(const Plan &p, bool larger, std::string *why)
 {
-    const DWORD low = p.tables[0].from & ~(kPage - 1);
-    const std::vector<Placed> old = Place(p, larger, p.tables[0].from); // as if the first table stayed
-    const DWORD high = (old.back().from + old.back().size + kPage - 1) & ~(kPage - 1);
+    DWORD low = 0, high = 0;
+    Span(p, larger, &low, &high);
     // Wherever the system puts it: a run that only reserves (Mode::kReserved) makes the same call at the same point,
     // so both start from the same allocations.
-    g_base = static_cast<BYTE *>(VirtualAlloc(nullptr, high - low + 2 * kPage, MEM_RESERVE, PAGE_NOACCESS));
+    g_reservedForTest = g_reserveForTest != nullptr;
+    g_base = static_cast<BYTE *>(g_reserveForTest ? g_reserveForTest(high - low + 2 * kPage)
+                                                  : VirtualAlloc(nullptr, high - low + 2 * kPage, MEM_RESERVE,
+                                                                 PAGE_NOACCESS));
     if (!g_base) {
         *why = "no address space for " + Hex(high - low) + " bytes";
         return {};
@@ -487,6 +509,7 @@ bool Run(const Plan &p, Mode mode, bool atEntry, bool tested)
     // Step 4.
     core::site::g_moved = g_ranges.data();
     core::site::g_movedCount = static_cast<int>(g_ranges.size());
+    core::site::g_rangeRoom = g_room.data();
     core::site::g_movedLow = low;
     core::site::g_movedHigh = high;
     core::site::g_movedNewLow = newLow;
@@ -542,10 +565,27 @@ void ResetForTest()
     core::site::g_largerMemory = false;
     core::site::g_enlarged = nullptr;
     core::site::g_enlargedCount = 0;
+    core::site::g_rangeRoom = nullptr;
     g_ranges.clear();
+    g_room.clear();
     g_fields.clear();
     g_adds.clear();
     Free();
+}
+
+DWORD SpanBytes(const Plan &p, bool larger)
+{
+    if (p.tableCount <= 0 || (larger && !p.enlarge)) {
+        return 0;
+    }
+    DWORD low = 0, high = 0;
+    Span(p, larger, &low, &high);
+    return high - low + 2 * kPage;
+}
+
+void SetReserveForTest(void *(*reserve)(DWORD bytes))
+{
+    g_reserveForTest = reserve;
 }
 
 } // namespace core::relocate
