@@ -563,7 +563,7 @@ void Record(int kind, std::uint32_t random, bool pages)
     }
 }
 
-std::wstring SnapPath(long tick)
+std::wstring SnapPath(long tick, const wchar_t *ext = L"snap")
 {
     std::wstring base = g_path;
     const std::size_t dot = base.rfind(L'.');
@@ -572,8 +572,136 @@ std::wstring SnapPath(long tick)
         base.resize(dot);
     }
     wchar_t num[24];
-    std::swprintf(num, 24, L".%ld.snap", tick);
+    std::swprintf(num, 24, L".%ld.%ls", tick, ext);
     return base + num;
+}
+
+// A dword of .data as this tick's copy has it (address as the exe has it; the caller checked the range).
+std::uint32_t CopyDword(unsigned long address)
+{
+    std::uint32_t v = 0;
+    std::memcpy(&v, g_copy + (address - (g_game->dataLow - core::site::g_imageShift)), 4);
+    return v;
+}
+
+// Whether n bytes from address are committed memory this process can read (the game's heap: an object a stale pointer
+// leads to may be gone).
+bool Readable(unsigned long address, unsigned long n)
+{
+    const unsigned long long end = static_cast<unsigned long long>(address) + n;
+    unsigned long long at = address;
+    while (at < end) {
+        MEMORY_BASIC_INFORMATION m{};
+        if (!VirtualQuery(reinterpret_cast<const void *>(static_cast<std::uintptr_t>(at)), &m, sizeof(m)) ||
+            m.State != MEM_COMMIT || (m.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
+            !(m.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+                           PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+            return false;
+        }
+        at = reinterpret_cast<std::uintptr_t>(m.BaseAddress) + m.RegionSize;
+    }
+    return true;
+}
+
+bool HexToBytes(const std::string &hex, unsigned char out[32])
+{
+    if (hex.size() != 64) {
+        return false;
+    }
+    for (int i = 0; i < 32; ++i) {
+        unsigned v = 0;
+        if (std::sscanf(hex.c_str() + 2 * i, "%2x", &v) != 1) {
+            return false;
+        }
+        out[i] = static_cast<unsigned char>(v);
+    }
+    return true;
+}
+
+// The game's memory outside .data that the snapshot of tick goes with (trace.h HeapRow): each row's cells and counts
+// from this tick's copy of .data (the snapshot's own values), each object's bytes from the memory itself. Written in
+// pieces (no buffer of its size), then hashed from the file and the hash appended.
+void WriteHeap(long tick, const std::wstring &snapPath)
+{
+    const std::vector<HeapRow> &rows = g_game->heap;
+    struct Piece {
+        std::uint32_t row, cell, address, length, flags;
+    };
+    std::vector<Piece> pieces;
+    unsigned long long bytes = 0;
+    long unreadable = 0;
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+        const HeapRow &h = rows[r];
+        for (long k = 0; k < h.cells; ++k) {
+            const std::uint32_t p = CopyDword(h.cell + h.cellStride * static_cast<unsigned long>(k));
+            if (!p) {
+                continue;
+            }
+            const std::uint32_t n = h.countAt ? CopyDword(h.countAt + h.countStride * static_cast<unsigned long>(k)) : 1;
+            const unsigned long long len = static_cast<unsigned long long>(n) * h.each;
+            Piece c{static_cast<std::uint32_t>(r), static_cast<std::uint32_t>(k), p, 0, 0};
+            if (n > h.maxCount || len > 0xffffffffull - p || !Readable(p, static_cast<unsigned long>(len))) {
+                c.flags = kHeapUnreadable;
+                ++unreadable;
+            }
+            else {
+                c.length = static_cast<std::uint32_t>(len);
+                bytes += len;
+            }
+            pieces.push_back(c);
+        }
+    }
+    const std::wstring path = SnapPath(tick, L"heap");
+    unsigned char snapSha[32];
+    if (!HexToBytes(FileSha(snapPath.c_str()), snapSha)) {
+        core_log("trace: the snapshot of tick %ld cannot be read back for its .heap", tick);
+        *static_cast<volatile int *>(nullptr) = 0;
+    }
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        core_log("trace: the .heap of tick %ld cannot be created (error %lu)", tick, GetLastError());
+        *static_cast<volatile int *>(nullptr) = 0;
+    }
+    bool ok = true;
+    const auto put = [&](const void *d, std::size_t n) {
+        DWORD w = 0;
+        ok = ok && (n == 0 || (WriteFile(f, d, static_cast<DWORD>(n), &w, nullptr) && w == n));
+    };
+    const std::uint32_t head[5] = {kHeapMagic, 1, static_cast<std::uint32_t>(tick),
+                                   static_cast<std::uint32_t>(rows.size()), static_cast<std::uint32_t>(pieces.size())};
+    put(head, sizeof(head));
+    put(snapSha, 32);
+    for (const HeapRow &h : rows) {
+        char kind[24] = {};
+        std::strncpy(kind, h.kind ? h.kind : "", 23);
+        put(kind, 24);
+        const std::uint32_t v[7] = {static_cast<std::uint32_t>(h.cell), static_cast<std::uint32_t>(h.cellStride),
+                                    static_cast<std::uint32_t>(h.cells), static_cast<std::uint32_t>(h.countAt),
+                                    static_cast<std::uint32_t>(h.countStride), static_cast<std::uint32_t>(h.each),
+                                    static_cast<std::uint32_t>(h.maxCount)};
+        put(v, sizeof(v));
+    }
+    for (const Piece &c : pieces) {
+        put(&c, sizeof(c));
+        put(reinterpret_cast<const void *>(static_cast<std::uintptr_t>(c.address)), c.length);
+    }
+    CloseHandle(f);
+    unsigned char own[32];
+    ok = ok && HexToBytes(FileSha(path.c_str()), own);
+    if (ok) {
+        f = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        ok = f != INVALID_HANDLE_VALUE;
+        if (ok) {
+            put(own, 32);
+            CloseHandle(f);
+        }
+    }
+    if (!ok) {
+        core_log("trace: the .heap of tick %ld cannot be written (error %lu)", tick, GetLastError());
+        *static_cast<volatile int *>(nullptr) = 0;
+    }
+    core_log("trace: .heap of tick %ld written: %zu objects, %llu bytes, %ld not kept (not readable or too many "
+             "elements)", tick, pieces.size(), bytes, unreadable);
 }
 
 void Snapshot(long tick)
@@ -597,6 +725,9 @@ void Snapshot(long tick)
         *static_cast<volatile int *>(nullptr) = 0;
     }
     core_log("trace: snapshot of tick %ld written (%lu bytes)", tick, g_game->dataSize);
+    if (!g_game->heap.empty()) {
+        WriteHeap(tick, path);
+    }
 }
 
 bool SnapshotWanted(long tick)
@@ -731,6 +862,22 @@ bool Start(const Game &g, const wchar_t *path)
     static Game game = g;
     game = g;
     g_game = &game;
+    // Every pointer and count of the heap rows in .data (as the exe has it: the copy of .data starts there).
+    const unsigned long exeLow = g.dataLow - core::site::g_imageShift;
+    const auto inData = [&](unsigned long a, unsigned long stride, long n) {
+        const unsigned long long last = static_cast<unsigned long long>(a) +
+                                        static_cast<unsigned long long>(stride) * static_cast<unsigned long long>(n - 1);
+        return n >= 1 && a >= exeLow && last + 4 <= static_cast<unsigned long long>(exeLow) + g.dataSize;
+    };
+    for (const HeapRow &h : g.heap) {
+        if (!h.kind || std::strlen(h.kind) > 23 || h.each == 0 || !inData(h.cell, h.cellStride, h.cells) ||
+            (h.countAt && !inData(h.countAt, h.countStride, h.cells))) {
+            core_log("trace: the heap row %s at 0x%lx is not in .data or not a row", h.kind ? h.kind : "(none)",
+                     h.cell);
+            Failed("a heap row is not in .data");
+            return false;
+        }
+    }
     for (const Poke &p : g_config.pokes) {
         if (p.address < g.dataLow || p.address - g.dataLow >= g.dataSize || p.tick >= g_config.ticks) {
             core_log("trace: poke at tick %ld, 0x%lx is not in .data (0x%lx + %lu) or not within the ticks", p.tick,

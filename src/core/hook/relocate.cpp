@@ -469,6 +469,8 @@ bool Run(const Plan &p, Mode mode, bool atEntry, bool tested)
     BuildRanges(p, *info, placed);
     BuildFields(p, *info, placed);
     core::site::g_largerMemory = info->larger;
+    core::site::g_largerCounts = info->larger ? p.enlarge->counts : nullptr;
+    core::site::g_largerCountsCount = info->larger ? p.enlarge->countCount : 0;
     if (!info->moves) {
         core_log("limit tables: %s: 0x%lx bytes at 0x%lx (the tables' %d ranges committed), nothing moved", name,
                  static_cast<unsigned long>(newHigh - newLow), static_cast<unsigned long>(newLow), p.tableCount);
@@ -487,6 +489,8 @@ bool Run(const Plan &p, Mode mode, bool atEntry, bool tested)
         Restore(undo);
         Free();
         core::site::g_largerMemory = false;
+        core::site::g_largerCounts = nullptr;
+        core::site::g_largerCountsCount = 0;
         core_log("limit tables: nothing moved: the code or the data cannot be made writable");
         return false;
     }
@@ -563,6 +567,8 @@ void ResetForTest()
     core::site::g_fieldAdds = nullptr;
     core::site::g_largerLayout = false;
     core::site::g_largerMemory = false;
+    core::site::g_largerCounts = nullptr;
+    core::site::g_largerCountsCount = 0;
     core::site::g_enlarged = nullptr;
     core::site::g_enlargedCount = 0;
     core::site::g_rangeRoom = nullptr;

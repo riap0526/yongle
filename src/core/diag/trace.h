@@ -103,6 +103,32 @@ struct View {
     void (*copyData)(unsigned char *out);
 };
 
+// A kind of the game's memory outside .data that a snapshot also keeps: objects the game allocates while it runs and
+// reaches through pointers kept in .data (a loader's table, a small object per map tile). A row is a list of pointers
+// in .data (cells); each non-zero cell leads to an object of count elements of each bytes, count read from .data (or
+// 1). With a snapshot the trace writes <file without .trace>.<tick>.heap: every such object's bytes as they are at that
+// moment, at their own address, so that the offline comparison can put them back where the pointers lead. The same
+// rows as the offline comparison's heap objects (core/reimpl/offline/offline.h HeapObjects), which it checks.
+struct HeapRow {
+    const char *kind;          // at most 23 characters
+    unsigned long cell;        // the first pointer, an address in .data as the exe has it
+    unsigned long cellStride;  // from one pointer to the next (0: one pointer, cells 1)
+    long cells;
+    unsigned long countAt;     // the first cell's element count, a dword in .data (0: every object one element)
+    unsigned long countStride; // from one count to the next (0 with countAt: one count for every cell)
+    unsigned long each;        // bytes of an element
+    unsigned long maxCount;    // the most elements an object may have (more: the object is not kept)
+};
+
+// The .heap file (all numbers little-endian dwords): magic kHeapMagic, version 1, the tick, the rows, the blocks, the
+// SHA-256 of the snapshot written with it (32 bytes); per row the kind (24 bytes, zero-padded) and cell, cellStride,
+// cells, countAt, countStride, each, maxCount; per block its row, its cell's number, the address, the length, flags
+// and the length's bytes; at the end the SHA-256 (32 bytes) of every byte before it. A cell whose pointer is not 0
+// has a block; flags kHeapUnreadable: its memory was not readable or its count above maxCount (length 0, nothing
+// kept).
+constexpr std::uint32_t kHeapMagic = 0x50454854; // "THEP"
+constexpr std::uint32_t kHeapUnreadable = 1;
+
 // What the trace needs from the game. Every field must be given (the constructor takes them all); view is optional.
 struct Game {
     const char *name;      // e.g. "zeus"
@@ -116,6 +142,7 @@ struct Game {
     std::wstring settings; // our settings file (full path): its SHA-256 in the header (the pace's settings matter)
     std::vector<Mask> masks; // fields not hashed (empty: none)
     const View *view = nullptr; // nullptr: the memory itself is hashed (View)
+    std::vector<HeapRow> heap;  // memory a snapshot also keeps in its .heap (empty: none, no .heap is written)
     Game(const char *name_, const char *options_, int (*blocks_)(Block *, int), unsigned long dataLow_,
          unsigned long dataSize_, long (*gameTicks_)(), int (*screen_)(), unsigned (*frame_)(), int (*speed_)(),
          std::wstring settings_, std::vector<Mask> masks_)

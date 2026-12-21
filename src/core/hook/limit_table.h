@@ -46,6 +46,11 @@ inline bool g_largerLayout = false;
 // pictures of the whole city: a compared run takes none).
 inline bool g_largerMemory = false;
 
+// The counts of the larger layout while g_largerMemory holds (in the larger run and in its baseline alike, unlike
+// g_enlarged): for what takes memory by the tables' size. nullptr otherwise.
+inline const EnlargedTable *g_largerCounts = nullptr;
+inline int g_largerCountsCount = 0;
+
 struct LimitTable {
     DWORD address; // record 0, the game's own address
     DWORD size;    // one record, bytes
@@ -69,6 +74,17 @@ struct LimitTable {
             }
         }
         return count;
+    }
+    // How many records the larger layout has room for, in the larger run and in its baseline alike (Count() in
+    // any other run).
+    DWORD LargerCount() const
+    {
+        for (int i = 0; g_largerMemory && i < g_largerCountsCount; ++i) {
+            if (g_largerCounts[i].start == address) {
+                return g_largerCounts[i].count;
+            }
+        }
+        return Count();
     }
     // The address after the last record.
     DWORD End() const

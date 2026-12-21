@@ -2468,6 +2468,135 @@ int SelfTest()
                 &t, none);
         Row("without heap objects the same function only faults (why they are made): INVALID (compared 0 times)",
             v.kind == Verdict::kInvalid && Has(v.line, "compared 0 times"), t);
+
+        // The game's own objects (a snapshot's .heap): the object of h_one, 16 elements, ending where a page ends in
+        // the memory the self-test's parent reserved for them.
+        constexpr DWORD kRealAt = kSelfTestRealHeap + 0x2000 - 128;
+        std::vector<std::uint8_t> realBytes(128);
+        for (size_t i = 0; i < realBytes.size(); ++i) {
+            realBytes[i] = static_cast<std::uint8_t>(i * 37 + 11);
+        }
+        const HeapFileRow realRow{"h_one", kHeapCell, 0, 1, kHeapCount, 0, 8, 64};
+        const auto heapFile = [&](HeapFileRow row, DWORD at, DWORD length, DWORD flags) {
+            return MakeHeapFileForTest({row}, {{0, 0, at, length, flags, 0}},
+                                       std::vector<std::uint8_t>(realBytes.begin(), realBytes.begin() + length),
+                                       std::string(64, 'a'), 1);
+        };
+        TestOptions real = o;
+        real.heapAsSnapshot = true;
+        real.imageDwords = {{kHeapCell, kRealAt}, {kHeapCount, 16}};
+        real.realHeap = heapFile(realRow, kRealAt, 128, 0);
+        const auto runReal = [&](const TestOptions &w, const char *name, u32 (__cdecl *orig)(int),
+                                 const void *ours) {
+            return Run({{Reg(name, orig, ours, Cdecl(1), Kind::kPure, {}, 0xffffffffu, 1), GenAB}}, &t, w);
+        };
+        v = runReal(real, "heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs));
+        Row("game's heap objects (.heap): both read the game's object at its own address: SAME, counted",
+            v.kind == Verdict::kSame && Column(t, "heap_read", 3) > 0 && Column(t, "heap_read", 7) == 0 &&
+                Has(t, "heap_read: heap objects (h_one, the game's own, from the snapshots' .heap) in 1 phases: 1 "
+                       "objects, 128 bytes on 1 pages (1 not wholly kept: their rest 0); pointers whose memory was "
+                       "not kept: 0"),
+            t);
+        TestOptions realWrong = real;
+        realWrong.heapUses = {{"heap_wrong_field", "h_one"}};
+        v = runReal(realWrong, "heap_wrong_field", &HRead, reinterpret_cast<const void *>(&HReadWrongField));
+        Row("game's heap objects: ours reads another field of the element: DIFFERENT",
+            v.kind == Verdict::kDifferent && Has(t, "the game's own"), t);
+        TestOptions realFlip = real;
+        realFlip.heapFlipAt = 8 * 3 + 4;
+        v = runReal(realFlip, "heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs));
+        Row("game's heap objects: a byte of the object changed while ours runs (a test switch): DIFFERENT",
+            v.kind == Verdict::kDifferent, t);
+        TestOptions realWrite = real;
+        realWrite.heapUses = {{"heap_write", "h_one"}};
+        v = Run({{Reg("heap_write", &HWrite, reinterpret_cast<const void *>(&HWriteOurs), Cdecl(1), Kind::kStateful,
+                      {}, 0xffffffffu, 1),
+                  GenAB}},
+                &t, realWrite);
+        Row("game's heap objects: both write into the object: INVALID (range)",
+            v.kind == Verdict::kInvalid && Has(v.line, "original wrote into the heap objects at 0x24") &&
+                Has(v.line, "(range)"),
+            t);
+        TestOptions realOursWrite = real;
+        realOursWrite.heapUses = {{"heap_ours_writes", "h_one"}};
+        v = Run({{Reg("heap_ours_writes", &HRead, reinterpret_cast<const void *>(&HWriteOurs), Cdecl(1),
+                      Kind::kStateful, {}, 0xffffffffu, 1),
+                  GenAB}},
+                &t, realOursWrite);
+        Row("game's heap objects: ours alone writes into the object: INVALID (range)",
+            v.kind == Verdict::kInvalid && Has(v.line, "ours wrote into the heap objects at 0x24"), t);
+        TestOptions realPast = real;
+        realPast.heapUses = {{"heap_past", "h_one"}};
+        v = runReal(realPast, "heap_past", &HReadPast, reinterpret_cast<const void *>(&HReadPastOurs));
+        Row("game's heap objects: a read past the object's last page faults in both, counted apart: SAME",
+            v.kind == Verdict::kSame && Column(t, "heap_past", 7) > 0 &&
+                Has(t, "calls on which both sides faulted in that memory: ") &&
+                !Has(t, "calls on which both sides faulted in that memory: 0\n"),
+            t);
+        TestOptions realOther = real;
+        realOther.imageDwords = {{kHeapCell, kRealAt + 8}, {kHeapCount, 16}};
+        v = runReal(realOther, "heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs));
+        Row("game's heap objects: the snapshot's pointer is not the .heap's address (another snapshot's): INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "is not the one in the snapshot's .heap"), t);
+        TestOptions realCount = real;
+        realCount.imageDwords = {{kHeapCell, kRealAt}, {kHeapCount, 15}};
+        v = runReal(realCount, "heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs));
+        Row("game's heap objects: the snapshot's count is not the .heap object's length: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "not the snapshot's count 15"), t);
+        TestOptions realShape = real;
+        HeapFileRow otherRow = realRow;
+        otherRow.each = 4;
+        realShape.realHeap = MakeHeapFileForTest({otherRow}, {{0, 0, kRealAt, 128, 0, 0}}, realBytes,
+                                                 std::string(64, 'a'), 1);
+        v = runReal(realShape, "heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs));
+        Row("game's heap objects: the .heap's row is not of the declared shape: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "has no row h_one"), t);
+        TestOptions realUnreserved = real;
+        realUnreserved.imageDwords = {{kHeapCell, 0x28000f80u}, {kHeapCount, 16}};
+        realUnreserved.realHeap = heapFile(realRow, 0x28000f80u, 128, 0);
+        v = runReal(realUnreserved, "heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs));
+        Row("game's heap objects: an object where nothing was reserved for them: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "are not reserved for them"), t);
+        TestOptions realOverlap = real;
+        const DWORD overArena = ArenaBase(kBase, kSize) + 0x10000;
+        realOverlap.imageDwords = {{kHeapCell, overArena}, {kHeapCount, 16}};
+        realOverlap.realHeap = heapFile(realRow, overArena, 128, 0);
+        v = runReal(realOverlap, "heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs));
+        Row("game's heap objects: an object over the arena: INVALID (refused)",
+            v.kind == Verdict::kInvalid && Has(v.line, "overlap the image"), t);
+        TestOptions realUnkept = real;
+        realUnkept.realHeap = heapFile(realRow, kRealAt, 0, 1);
+        v = runReal(realUnkept, "heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs));
+        Row("game's heap objects: an object the trace could not read: nothing there, both fault (compared 0 times)",
+            v.kind == Verdict::kInvalid && Has(v.line, "compared 0 times") && Column(t, "heap_read", 7) > 0, t);
+        TestOptions realLose = real;
+        realLose.heapLoseCell = true;
+        v = runReal(realLose, "heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs));
+        Row("game's heap objects: the pointer not leading to its object (a test switch): INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "does not lead to its heap object"), t);
+        // The file itself.
+        const std::string snapSha(64, 'a');
+        const std::vector<std::uint8_t> good = heapFile(realRow, kRealAt, 128, 0);
+        HeapFile hf;
+        std::string why;
+        const bool goodOk = ParseHeapFile(good, snapSha, &hf, &why) && hf.rows.size() == 1 &&
+                            hf.blocks.size() == 1 && hf.blocks[0].address == kRealAt && hf.blocks[0].length == 128 &&
+                            hf.tick == 1 && std::memcmp(hf.bytes.data() + hf.blocks[0].at, realBytes.data(), 128) == 0;
+        std::vector<std::uint8_t> changed = good;
+        changed[kRealAt % 7 + 120] ^= 1;
+        const bool changedRefused = !ParseHeapFile(changed, snapSha, &hf, &why) && Has(why, "SHA-256 is not the one");
+        const bool otherSnapRefused =
+            !ParseHeapFile(good, std::string(64, 'b'), &hf, &why) && Has(why, "written with another snapshot");
+        std::vector<std::uint8_t> cut(good.begin(), good.end() - 40);
+        const bool cutRefused = !ParseHeapFile(cut, snapSha, &hf, &why);
+        Row("a .heap is read with its own SHA-256 and its snapshot's; changed, another snapshot's or cut short: refused",
+            goodOk && changedRefused && otherSnapRefused && cutRefused, why);
+        HeapFile a, b;
+        ParseHeapFile(heapFile(realRow, 0x30001000u, 0x10, 0), "", &a, &why);
+        ParseHeapFile(heapFile(realRow, 0x3000fff8u, 0x10, 0), "", &b, &why);
+        const auto ranges = HeapFileRanges({&a, &b});
+        Row("a .heap's ranges: 64 KB aligned, two objects across a boundary merged into one range",
+            ranges.size() == 1 && ranges[0].first == 0x30000000u && ranges[0].second == 0x30020000u, "");
     }
     v = Run({{Reg("uncommitted", &PAdd, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2), Kind::kPure, {},
                   0xffffffffu, 2),

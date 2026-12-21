@@ -366,6 +366,48 @@ struct HeapUse {
 // game's own allocations lay in its snapshots (0x4000000 .. 0x16000000).
 constexpr DWORD kHeapBase = 0x20000000, kHeapSize = 0x2000000;
 
+// The game's own heap objects (core/diag/trace.h HeapRow): with a snapshot the trace writes a .heap (<name>.<tick>.heap
+// next to <name>.<tick>.snap) holding each object's bytes at the address it had in the game. A function given a kind
+// has, on a snapshot with a .heap, the game's objects of that kind put back at those addresses (the snapshot's own
+// pointers then lead to them; nothing made up), in place of the made-up ones; on the exe's own data and on a snapshot
+// without a .heap it gets the made-up ones as before. The parent reserves the pages of every snapshot's objects (64 KB
+// ranges, the reservation's granularity) before the child starts; one that cannot be reserved, or that overlaps the
+// tool's own memory, makes the run invalid (never moved: the pointers would then have to change). The objects are
+// read-only as the made-up ones. A page holds only what was kept: the rest of a page an object shares is 0, so a read
+// past such an object reads 0 rather than faulting (the report says how many pages are not wholly kept).
+struct HeapFileRow {
+    std::string kind;
+    DWORD cell, cellStride, cells, countAt, countStride, each, maxCount;
+};
+struct HeapFileBlock {
+    DWORD row, cell, address, length, flags; // flags 1: the memory was not readable (nothing kept)
+    std::size_t at;                          // where its bytes are in HeapFile::bytes
+};
+struct HeapFile {
+    DWORD tick = 0;
+    std::string sha; // the file's own SHA-256 (the one at its end)
+    std::vector<HeapFileRow> rows;
+    std::vector<HeapFileBlock> blocks;
+    std::vector<std::uint8_t> bytes; // the whole file (empty once read: path then has it)
+    std::wstring path;               // where it is read again from (each phase that needs its bytes)
+};
+// Reads a .heap: its own SHA-256 must be the one at its end and the snapshot's (snapshotSha, 64 hex digits; "": not
+// checked) the one in its head; every block inside the file and inside the 32-bit address space. The file is moved
+// into out (no second copy: the child's memory is mostly reserved). False with why.
+bool ParseHeapFile(std::vector<std::uint8_t> file, const std::string &snapshotSha, HeapFile *out,
+                   std::string *why);
+// The ranges a parent reserves for these files: the pages of every block kept, merged into 64 KB aligned ranges.
+std::vector<std::pair<DWORD, DWORD>> HeapFileRanges(const std::vector<const HeapFile *> &files);
+// A .heap as the trace writes it (for the self-test): rows, blocks (their bytes from contents, each block's length of
+// them in order; a block with flags 1 takes none), the snapshot's SHA-256 (64 hex digits) and the tick.
+std::vector<std::uint8_t> MakeHeapFileForTest(const std::vector<HeapFileRow> &rows,
+                                              const std::vector<HeapFileBlock> &blocks,
+                                              const std::vector<std::uint8_t> &contents,
+                                              const std::string &snapshotSha, DWORD tick);
+// The self-test's memory for the game's heap objects: reserved by its parent as a real run's parent reserves a .heap's
+// ranges.
+constexpr DWORD kSelfTestRealHeap = 0x24000000, kSelfTestRealHeapSize = 0x40000;
+
 // What the game layer gives.
 struct Game {
     const char *name;            // e.g. "zeus"
@@ -470,6 +512,9 @@ struct TestOptions {
     // dwords of the image set first (and put back after the run).
     bool heapAsSnapshot = false;
     std::vector<std::pair<DWORD, DWORD>> imageDwords;
+    // With heapAsSnapshot: a .heap (MakeHeapFileForTest) whose objects are put in place as on a snapshot with one
+    // (its snapshot's SHA-256 is not checked here); empty: the made-up objects.
+    std::vector<std::uint8_t> realHeap;
 };
 
 // Runs a comparison of the functions on the image at [base, base + size) (already loaded by the caller) and returns

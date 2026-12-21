@@ -5,6 +5,7 @@
 #include "core/diag/guard.h"
 #include "core/diag/trace.h"
 #include "core/log.h"
+#include "core/platform/exe_identity.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -836,6 +837,108 @@ void ViewTests()
 
 } // namespace
 
+// The memory outside .data a snapshot also keeps (trace.h HeapRow): pointers and counts in .data, the objects
+// elsewhere; the .heap file next to the snapshot.
+void HeapTests()
+{
+    tr::ResetForTest();
+    const unsigned long base = reinterpret_cast<unsigned long>(g_data);
+    unsigned char *obj = static_cast<unsigned char *>(VirtualAlloc(nullptr, 3 * 4096, MEM_COMMIT | MEM_RESERVE,
+                                                                   PAGE_READWRITE));
+    for (int i = 0; i < 3 * 4096; ++i) {
+        obj[i] = static_cast<unsigned char>(i * 13 + 1);
+    }
+    VirtualFree(obj + 2 * 4096, 4096, MEM_DECOMMIT); // a stale pointer leads there
+    const unsigned long o = reinterpret_cast<unsigned long>(obj);
+    // Row 0: 4 cells at .data + 0x2000 (stride 8), counts at .data + 0x2004 (stride 8), 12-byte elements, at most 5.
+    // Row 1: one cell at .data + 0x2100, every object one element of 16 bytes.
+    const auto put = [&](unsigned long off, std::uint32_t v) { std::memcpy(g_data + off, &v, 4); };
+    put(0x2000, o + 0x10), put(0x2004, 3);        // 36 bytes kept
+    put(0x2008, 0), put(0x200c, 2);               // no pointer: no block
+    put(0x2010, o + 2 * 4096), put(0x2014, 1);    // not readable: a block flagged, nothing kept
+    put(0x2018, o + 0x100), put(0x201c, 6);       // more than 5 elements: flagged
+    put(0x2100, o + 4096 + 0x20);                 // 16 bytes kept
+    tr::Game g = FakeGame();
+    g.heap = {{"rows_a", base + 0x2000, 8, 4, base + 0x2004, 8, 12, 5}, {"row_b", base + 0x2100, 0, 1, 0, 0, 16, 1}};
+    tr::Config c;
+    c.on = true;
+    c.ticks = 3;
+    c.snapshots = {1};
+    const wchar_t *path = L"test_trace_heap.trace";
+    Check(tr::AttachForTest(c, g, path), "heap rows: attached");
+    for (int i = 0; i < 3; ++i) {
+        Tick();
+    }
+    const std::string h = ReadAll(L"test_trace_heap.1.heap");
+    const std::string snapSha = tr::FileSha256(L"test_trace_heap.1.snap");
+    const auto u32 = [&](std::size_t at) {
+        std::uint32_t v = 0;
+        if (at + 4 <= h.size()) {
+            std::memcpy(&v, h.data() + at, 4);
+        }
+        return v;
+    };
+    const auto hex = [](const std::string &bytes) {
+        std::string s;
+        char b[3];
+        for (unsigned char ch : bytes) {
+            std::snprintf(b, sizeof(b), "%02x", ch);
+            s += b;
+        }
+        return s;
+    };
+    Check(h.size() > 52 && u32(0) == tr::kHeapMagic && u32(4) == 1 && u32(8) == 1 && u32(12) == 2 && u32(16) == 4 &&
+              hex(h.substr(20, 32)) == snapSha,
+          "heap: magic, version 1, tick 1, 2 rows, 4 blocks, the snapshot's SHA-256");
+    std::size_t at = 52;
+    const bool rowsOk = h.compare(at, 7, std::string("rows_a\0", 7)) == 0 && u32(at + 24) == base + 0x2000 &&
+                        u32(at + 28) == 8 && u32(at + 32) == 4 && u32(at + 36) == base + 0x2004 && u32(at + 40) == 8 &&
+                        u32(at + 44) == 12 && u32(at + 48) == 5 && h.compare(at + 52, 6, std::string("row_b\0", 6)) == 0 &&
+                        u32(at + 52 + 44) == 16 && u32(at + 52 + 48) == 1;
+    Check(rowsOk, "heap: each row's kind and shape as declared");
+    at += 2 * 52;
+    // Blocks: row 0 cell 0 (36 bytes), row 0 cell 2 (flagged), row 0 cell 3 (flagged), row 1 cell 0 (16 bytes).
+    bool blocks = true;
+    const std::uint32_t want[4][5] = {{0, 0, o + 0x10, 36, 0}, {0, 2, o + 2 * 4096, 0, tr::kHeapUnreadable},
+                                      {0, 3, o + 0x100, 0, tr::kHeapUnreadable}, {1, 0, o + 4096 + 0x20, 16, 0}};
+    for (const auto &w : want) {
+        for (int k = 0; k < 5; ++k) {
+            blocks = blocks && u32(at + 4 * k) == w[k];
+        }
+        blocks = blocks && h.compare(at + 20, w[3], reinterpret_cast<const char *>(w[2]), w[3]) == 0;
+        at += 20 + w[3];
+    }
+    Check(blocks, "heap: a block per non-zero pointer, the bytes of the readable ones, the rest flagged");
+    char own[65] = {};
+    if (h.size() == at + 32) {
+        core::exe::Sha256(h.data(), at, own);
+    }
+    Check(h.size() == at + 32 && hex(h.substr(at, 32)) == own, "heap: the file's own SHA-256 at the end");
+    DeleteFileW(path);
+    DeleteFileW(L"test_trace_heap.1.snap");
+    DeleteFileW(L"test_trace_heap.1.heap");
+
+    // A row outside .data: the trace does not start.
+    tr::ResetForTest();
+    tr::Game bad = FakeGame();
+    bad.heap = {{"outside", base + kDataSize, 4, 1, 0, 0, 4, 1}};
+    Check(!tr::AttachForTest(c, bad, path) && std::string(tr::State()) == "failed",
+          "heap: a row whose pointer is not in .data: refused");
+    DeleteFileW(path);
+    // Without heap rows no .heap is written (as before).
+    tr::ResetForTest();
+    Check(tr::AttachForTest(c, FakeGame(), path), "no heap rows: attached");
+    for (int i = 0; i < 3; ++i) {
+        Tick();
+    }
+    Check(GetFileAttributesW(L"test_trace_heap.1.snap") != INVALID_FILE_ATTRIBUTES &&
+              GetFileAttributesW(L"test_trace_heap.1.heap") == INVALID_FILE_ATTRIBUTES,
+          "no heap rows: the snapshot alone");
+    DeleteFileW(path);
+    DeleteFileW(L"test_trace_heap.1.snap");
+    VirtualFree(obj, 0, MEM_RELEASE);
+}
+
 int main()
 {
     core_log_open(nullptr, "test_trace.log");
@@ -847,6 +950,7 @@ int main()
     RunTests();
     PageTests();
     ViewTests();
+    HeapTests();
     std::printf("  RESULT: %s (%d failure(s))\n", g_failures ? "FAIL" : "PASS", g_failures);
     return g_failures ? 1 : 0;
 }

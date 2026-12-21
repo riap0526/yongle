@@ -592,6 +592,8 @@ void RunWatched(const std::function<void()> &work)
 
 u8 *g_stubCode = nullptr; // the import stubs, in executable memory of this program's own
 
+std::string Narrow(const std::wstring &w);
+
 bool ReadFileBytes(const std::wstring &path, std::vector<u8> *out)
 {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -1060,6 +1062,11 @@ struct Fn {
     std::vector<std::string> heapKinds;
     long heapObjects = 0, heapFaults = 0;
     unsigned long long heapBytes = 0;
+    // The phases it had the game's own objects in (a snapshot with a .heap): how many objects, bytes and pages, how
+    // many pages not wholly the objects', how many pointers whose memory was not kept, and in how many calls both
+    // sides faulted in that memory.
+    long realPhases = 0, realObjects = 0, realPages = 0, realPartial = 0, realUnkept = 0, realFaults = 0;
+    unsigned long long realBytes = 0;
 };
 
 struct GameRange {
@@ -1244,6 +1251,23 @@ public:
         DWORD at, size;
     };
     std::vector<HeapBlock> heapBlocks;
+    // The game's own heap objects (offline.h HeapFile): the snapshots' .heap files, given before Init; the ranges the
+    // parent reserved for them (found and checked by Init; realProblem: why not); their committed and loaded state
+    // after everything else (realOff, room for the snapshot with the most pages). While a function's objects of one
+    // are in place (heapReal): each run of pages and the offset of its state (realMaps, by address), and the reserved
+    // ranges that hold them (the ones watched). curHeap: the .heap of the phase being prepared (nullptr: none).
+    std::vector<const HeapFile *> realFiles;
+    std::vector<std::pair<DWORD, DWORD>> realRanges;
+    std::string realProblem;
+    DWORD realOff = 0, realRoom = 0;
+    struct RealMap {
+        DWORD lo, size, soff;
+    };
+    std::vector<RealMap> realMaps;
+    std::vector<std::pair<DWORD, DWORD>> realWatch;
+    const HeapFile *curHeap = nullptr;
+    const HeapFile *testHeap = nullptr; // the self-test's (as on a snapshot with heapAsSnapshot)
+    bool heapReal = false;
     long heapFlipAt = -1;
     bool heapLoseCell = false, heapAsSnapshot = false;
     void (*renumber)(unsigned char *(*at)(DWORD)) = nullptr;
@@ -1350,6 +1374,64 @@ public:
                 span = heapOff + kHeapSize;
             }
         }
+        // The game's own heap objects: the ranges of every .heap, each apart from the tool's memory and reserved by
+        // the parent for them (write watching, nothing committed, all of it one allocation).
+        realRanges.clear();
+        realProblem.clear();
+        size_t watchPages = 0;
+        if (!realFiles.empty()) {
+            const auto overlaps = [](DWORD lo, DWORD hi, unsigned long long a, unsigned long long b) {
+                return lo < b && hi > a;
+            };
+            const DWORD heapAtNow = heapAt ? heapAt : kHeapBase;
+            for (const auto &r : HeapFileRanges(realFiles)) {
+                const std::string what = "the snapshots' heap objects at " + Hex(r.first) + " .. " + Hex(r.second);
+                MEMORY_BASIC_INFORMATION lo{}, hi{};
+                std::vector<void *> one(1);
+                ULONG_PTR n1 = 1;
+                DWORD g1 = 0;
+                if (overlaps(r.first, r.second, base, static_cast<unsigned long long>(ArenaBase(base, size)) + kArenaSize) ||
+                    (largerSize && overlaps(r.first, r.second, LargerBase(base, size),
+                                            static_cast<unsigned long long>(LargerBase(base, size)) + largerSize)) ||
+                    (heapAsked && overlaps(r.first, r.second, heapAtNow, static_cast<unsigned long long>(heapAtNow) + kHeapSize)) ||
+                    overlaps(r.first, r.second, kNoThis - kNoThisReach, static_cast<unsigned long long>(kNoThis) + kNoThisReach) ||
+                    r.second > g_ownBase) {
+                    realProblem = what + " overlap the image, the memory after it, the larger tables', the made-up "
+                                         "objects', the range a this without objects faults in, or this program";
+                }
+                else if (!VirtualQuery(reinterpret_cast<void *>(static_cast<std::uintptr_t>(r.first)), &lo, sizeof(lo)) ||
+                         !VirtualQuery(reinterpret_cast<void *>(static_cast<std::uintptr_t>(r.second - 1)), &hi, sizeof(hi)) ||
+                         lo.State != MEM_RESERVE || hi.State != MEM_RESERVE || lo.Type != MEM_PRIVATE ||
+                         lo.AllocationProtect != PAGE_READWRITE || lo.AllocationBase != hi.AllocationBase ||
+                         GetWriteWatch(0, reinterpret_cast<void *>(static_cast<std::uintptr_t>(r.first)),
+                                       r.second - r.first, one.data(), &n1, &g1) != 0) {
+                    realProblem = what + " are not reserved for them (something else is there)";
+                }
+                if (!realProblem.empty()) {
+                    realRanges.clear();
+                    break;
+                }
+                realRanges.push_back(r);
+            }
+            if (realProblem.empty()) {
+                for (const HeapFile *f : realFiles) {
+                    std::vector<DWORD> pages;
+                    for (const HeapFileBlock &b : f->blocks) {
+                        for (unsigned long long p = b.address / kPage; b.length && p * kPage < static_cast<unsigned long long>(b.address) + b.length; ++p) {
+                            pages.push_back(static_cast<DWORD>(p));
+                        }
+                    }
+                    std::sort(pages.begin(), pages.end());
+                    const DWORD n = static_cast<DWORD>(std::unique(pages.begin(), pages.end()) - pages.begin());
+                    realRoom = std::max(realRoom, n * kPage);
+                }
+                realOff = (span + kPage - 1) / kPage * kPage;
+                span = realOff + realRoom;
+                for (const auto &r : realRanges) {
+                    watchPages = std::max<size_t>(watchPages, (r.second - r.first) / kPage);
+                }
+            }
+        }
         scratchNext = arena;
         shadowStore.assign(span + 2 * kGuard, 0xa5);
         shadow = shadowStore.data() + kGuard;
@@ -1358,7 +1440,7 @@ public:
             std::memcpy(shadow + soff, img + off, n);
             std::memcpy(initial.data() + soff, img + off, n);
         });
-        watchBuf.resize(span / kPage + 1);
+        watchBuf.resize(std::max<size_t>(span / kPage + 1, watchPages + 1));
         return true;
     }
 
@@ -1366,6 +1448,14 @@ public:
     // memory at their distance from the image's base; the heap objects' memory after them.
     DWORD Soff(DWORD address) const
     {
+        if (!realMaps.empty() && address >= realMaps.front().lo &&
+            static_cast<unsigned long long>(address) < static_cast<unsigned long long>(realMaps.back().lo) + realMaps.back().size) {
+            auto it = std::upper_bound(realMaps.begin(), realMaps.end(), address,
+                                       [](DWORD a, const RealMap &m) { return a < m.lo; });
+            if (it != realMaps.begin() && address - (it - 1)->lo < (it - 1)->size) {
+                return (it - 1)->soff + (address - (it - 1)->lo);
+            }
+        }
         return heapBase && address >= heapBase ? heapOff + (address - heapBase) : address - base;
     }
     // The committed state of a page (by its number from the image's base, as Pages gives it).
@@ -1453,6 +1543,11 @@ public:
     // An address in the heap objects' memory (in place or not).
     bool InHeap(DWORD address) const
     {
+        for (const auto &r : realRanges) {
+            if (address >= r.first && address < r.second) {
+                return true;
+            }
+        }
         return heapBase && address >= heapBase && address - heapBase < kHeapSize;
     }
 
@@ -1590,7 +1685,12 @@ public:
         if (extra) {
             f(extra - base, extraSize);
         }
-        if (!heapBlocks.empty()) {
+        if (heapReal) {
+            for (const auto &r : realWatch) {
+                f(r.first - base, r.second - r.first);
+            }
+        }
+        else if (!heapBlocks.empty()) {
             f(heapBase - base, heapEnd - heapBase);
         }
     }
@@ -1640,6 +1740,9 @@ public:
         heapCells.clear();
         heapEnd = 0;
         heapFirst = 0;
+        realMaps.clear();
+        realWatch.clear();
+        heapReal = false;
     }
 
     // Every pointer of the heap objects leads to its object, in the image and in the committed state.
@@ -1657,12 +1760,214 @@ public:
         }
     }
 
+    // Puts f's heap objects of the phase's .heap in place (offline.h HeapFile): each of f's rows is the .heap's row of
+    // the same shape, each cell's pointer in the snapshot must be the address of the .heap's block for it and its
+    // count that block's elements; the blocks' pages committed at their own addresses (the rest of each page 0), the
+    // bytes copied. The snapshot's pointers and counts stay as they are (kept through a generator's Reset as the
+    // made-up objects' are).
+    void PlaceRealHeap(Fn &f)
+    {
+        heapReal = true;
+        if (!realProblem.empty()) {
+            Fail(std::string(f.reg->name) + ": it is given heap objects, but " + realProblem);
+            return;
+        }
+        // A run keeps only each .heap's table (the child's memory is mostly reserved, and the snapshots fill much of
+        // the rest): its bytes are read again here, and must be the same file.
+        HeapFile again;
+        if (curHeap->bytes.empty()) {
+            std::vector<u8> b;
+            std::string why;
+            if (!ReadFileBytes(curHeap->path, &b) || !ParseHeapFile(std::move(b), "", &again, &why) ||
+                again.sha != curHeap->sha) {
+                Fail("the snapshot's heap objects " + Narrow(curHeap->path) + " cannot be read again or changed");
+                return;
+            }
+        }
+        const HeapFile &hf = curHeap->bytes.empty() ? again : *curHeap;
+        const auto read = [&](DWORD a) {
+            u32 v = 0;
+            std::memcpy(&v, img + (a - base), 4);
+            return v;
+        };
+        const auto keep = [&](DWORD a, u32 v) {
+            u8 b[4];
+            std::memcpy(b, &v, 4);
+            for (DWORD i = 0; i < 4; ++i) {
+                heapOverlay.push_back({a + i, b[i]});
+            }
+        };
+        std::vector<const HeapFileBlock *> use;
+        long unkept = 0;
+        for (const HeapObjects *h : f.heap) {
+            int fr = -1;
+            for (size_t r = 0; r < hf.rows.size(); ++r) {
+                const HeapFileRow &w = hf.rows[r];
+                if (w.kind == h->kind && w.cell == h->cell && w.cellStride == h->cellStride &&
+                    w.cells == static_cast<DWORD>(h->cells) && w.countAt == h->countAt &&
+                    w.countStride == h->countStride && w.each == h->each && w.maxCount == h->maxCount) {
+                    fr = static_cast<int>(r);
+                }
+            }
+            if (fr < 0) {
+                Fail(std::string(f.reg->name) + ": the snapshot's .heap has no row " + h->kind + " at " + Hex(h->cell) +
+                     " of the declared shape (it was written for other heap objects)");
+                return;
+            }
+            std::vector<const HeapFileBlock *> byCell(static_cast<size_t>(h->cells), nullptr);
+            for (const HeapFileBlock &b : hf.blocks) {
+                if (b.row == static_cast<DWORD>(fr)) {
+                    if (byCell[b.cell]) {
+                        Fail(std::string(f.reg->name) + ": the snapshot's .heap has two objects for one pointer");
+                        return;
+                    }
+                    byCell[b.cell] = &b;
+                }
+            }
+            for (int k = 0; k < h->cells; ++k) {
+                const DWORD cell = h->cell + h->cellStride * static_cast<DWORD>(k);
+                const DWORD countAt = h->countAt ? h->countAt + h->countStride * static_cast<DWORD>(k) : 0;
+                const u32 p = read(cell);
+                const HeapFileBlock *b = byCell[static_cast<size_t>(k)];
+                if (!p) {
+                    if (b) {
+                        Fail(std::string(f.reg->name) + ": the snapshot's .heap has an object for the pointer at " +
+                             Hex(cell) + ", which is 0 in the snapshot (it goes with another snapshot)");
+                        return;
+                    }
+                    continue;
+                }
+                if (!b || b->address != p) {
+                    Fail(std::string(f.reg->name) + ": the pointer at " + Hex(cell) + " is not the one in the " +
+                         "snapshot's .heap (it goes with another snapshot)");
+                    return;
+                }
+                heapCells.push_back({cell, p});
+                keep(cell, p);
+                if (b->flags & 1) {
+                    ++unkept; // nothing kept: a read there faults (or reads 0 on a page another object has)
+                    continue;
+                }
+                const u32 n = countAt ? read(countAt) : 1;
+                if (countAt) {
+                    keep(countAt, n);
+                }
+                if (n > h->maxCount || static_cast<unsigned long long>(n) * h->each != b->length) {
+                    Fail(std::string(f.reg->name) + ": the snapshot's .heap object at " + Hex(p) + " has " +
+                         std::to_string(b->length) + " bytes, not the snapshot's count " + std::to_string(n) +
+                         " times " + std::to_string(h->each));
+                    return;
+                }
+                use.push_back(b);
+            }
+        }
+        // Their pages, as runs of whole pages, each in a reserved range.
+        std::vector<DWORD> pages;
+        for (const HeapFileBlock *b : use) {
+            for (unsigned long long q = b->address / kPage; q * kPage < static_cast<unsigned long long>(b->address) + b->length; ++q) {
+                pages.push_back(static_cast<DWORD>(q));
+            }
+        }
+        std::sort(pages.begin(), pages.end());
+        pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+        DWORD soff = realOff;
+        for (size_t i = 0; i < pages.size();) {
+            size_t j = i + 1;
+            while (j < pages.size() && pages[j] == pages[j - 1] + 1) {
+                ++j;
+            }
+            const DWORD at = pages[i] * kPage, n = static_cast<DWORD>(j - i) * kPage;
+            const std::pair<DWORD, DWORD> *range = nullptr;
+            for (const auto &r : realRanges) {
+                if (at >= r.first && at + n <= r.second) {
+                    range = &r;
+                }
+            }
+            if (!range || soff + n - realOff > realRoom) {
+                Fail(std::string(f.reg->name) + ": the snapshot's heap objects at " + Hex(at) +
+                     " are not in the memory reserved for them");
+                return;
+            }
+            if (!VirtualAlloc(reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)), n, MEM_COMMIT, PAGE_READWRITE)) {
+                Fail("the snapshot's heap objects at " + Hex(at) + " cannot be committed");
+                return;
+            }
+            heapBlocks.push_back({at, n});
+            realMaps.push_back({at, n, soff});
+            soff += n;
+            if (std::find(realWatch.begin(), realWatch.end(), *range) == realWatch.end()) {
+                realWatch.push_back(*range);
+            }
+            i = j;
+        }
+        // The bytes, and how many pages are not wholly the objects' (the rest of such a page is 0, not the game's).
+        std::vector<std::pair<DWORD, DWORD>> spans;
+        for (const HeapFileBlock *b : use) {
+            std::memcpy(reinterpret_cast<void *>(static_cast<std::uintptr_t>(b->address)), hf.bytes.data() + b->at,
+                        b->length);
+            if (b->length) {
+                spans.push_back({b->address, b->address + b->length});
+            }
+            f.realBytes += b->length;
+        }
+        std::sort(spans.begin(), spans.end());
+        long partial = 0;
+        for (DWORD q : pages) {
+            const unsigned long long lo = static_cast<unsigned long long>(q) * kPage, hi = lo + kPage;
+            unsigned long long covered = 0, upTo = lo;
+            for (const auto &sp : spans) {
+                const unsigned long long a = std::max<unsigned long long>(sp.first, upTo), b = std::min<unsigned long long>(sp.second, hi);
+                if (b > a) {
+                    covered += b - a;
+                    upTo = b;
+                }
+            }
+            partial += covered < kPage;
+        }
+        for (const HeapFileBlock *b : use) {
+            if (b->length) {
+                heapFirst = b->address;
+                if (heapFlipAt >= 0 && static_cast<unsigned long long>(heapFlipAt) >= b->length) {
+                    Fail("the test switch's byte " + std::to_string(heapFlipAt) + " is not in the first heap object");
+                }
+                break;
+            }
+        }
+        ++f.realPhases;
+        f.realObjects += static_cast<long>(use.size());
+        f.realPages += static_cast<long>(pages.size());
+        f.realPartial += partial;
+        f.realUnkept += unkept;
+        for (const HeapBlock &b : heapBlocks) {
+            std::memcpy(shadow + Soff(b.at), img + (b.at - base), b.size);
+            std::memcpy(initial.data() + Soff(b.at), img + (b.at - base), b.size);
+        }
+        for (const OverlayByte &o : heapOverlay) {
+            shadow[o.address - base] = o.value;
+        }
+        if (heapLoseCell && !heapCells.empty()) {
+            // The test switch: the first pointer 0, in the image and the committed state alike.
+            const DWORD cell = heapCells[0].first;
+            u32 zero = 0;
+            std::memcpy(img + (cell - base), &zero, 4);
+            std::memcpy(shadow + (cell - base), &zero, 4);
+            heapOverlay.erase(std::remove_if(heapOverlay.begin(), heapOverlay.end(),
+                                             [&](const OverlayByte &o) { return o.address - cell < 4; }),
+                              heapOverlay.end());
+        }
+        CheckHeapCells(f, "when they were put in place");
+    }
+
     // Puts f's heap objects in place (offline.h HeapObjects) on the state as it is now: the exe's own data, or a
     // snapshot over it. What was in place before is taken away first.
     void PlaceHeap(Fn &f)
     {
         RemoveHeap();
         if (f.heap.empty()) {
+            return;
+        }
+        if (curHeap) {
+            PlaceRealHeap(f);
             return;
         }
         if (!heapBase) {
@@ -2895,7 +3200,7 @@ public:
         }
         else if (oo == kFault && on == kFault && !differs) {
             ++st.bothFault;
-            cur->heapFaults += !heapBlocks.empty() && InHeap(so.fault.address);
+            (heapReal ? cur->realFaults : cur->heapFaults) += !heapBlocks.empty() && InHeap(so.fault.address);
         }
         else if (oo == kImport && on == kImport && !differs) {
             ++st.truncated;
@@ -3240,7 +3545,18 @@ struct Snapshot {
     std::string sha;
     DWORD address = 0, size = 0, tick = 0;
     std::vector<u8> bytes;
+    std::shared_ptr<HeapFile> heap; // its .heap, read only for a run with heap objects (nullptr: none)
 };
+
+// A snapshot's .heap: <name>.<tick>.heap next to <name>.<tick>.snap.
+std::wstring HeapPathOf(const std::wstring &snap)
+{
+    const size_t n = snap.size();
+    if (n > 5 && snap.compare(n - 5, 5, L".snap") == 0) {
+        return snap.substr(0, n - 5) + L".heap";
+    }
+    return snap + L".heap";
+}
 
 std::string Narrow(const std::wstring &w)
 {
@@ -3534,10 +3850,22 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             for (const std::string &k : f.heapKinds) {
                 kinds += (kinds.empty() ? "" : ", ") + k;
             }
-            details.push_back(std::string("  ") + f.reg->name + ": heap objects (" + kinds + ", made up, also on the " +
-                              "snapshots): " + std::to_string(f.heapObjects) + " put in place over its phases, " +
+            details.push_back(std::string("  ") + f.reg->name + ": heap objects (" + kinds +
+                              (f.realPhases ? ", made up, on the exe's data and the snapshots without a .heap): "
+                                            : ", made up, also on the snapshots): ") +
+                              std::to_string(f.heapObjects) + " put in place over its phases, " +
                               std::to_string(f.heapBytes) + " bytes; calls on which both sides faulted in their " +
                               "memory (a read past an object): " + std::to_string(f.heapFaults));
+            if (f.realPhases) {
+                // The game's own objects (the snapshots' .heap): the state is the game's, but for the rest of a page.
+                details.push_back(std::string("  ") + f.reg->name + ": heap objects (" + kinds + ", the game's own, " +
+                                  "from the snapshots' .heap) in " + std::to_string(f.realPhases) + " phases: " +
+                                  std::to_string(f.realObjects) + " objects, " + std::to_string(f.realBytes) +
+                                  " bytes on " + std::to_string(f.realPages) + " pages (" +
+                                  std::to_string(f.realPartial) + " not wholly kept: their rest 0); pointers whose " +
+                                  "memory was not kept: " + std::to_string(f.realUnkept) + "; calls on which both " +
+                                  "sides faulted in that memory: " + std::to_string(f.realFaults));
+            }
         }
         if (st.voided || f.all.voided) {
             // An input the original was stuck on was not compared at all.
@@ -5210,10 +5538,12 @@ void RunFunctions(Session &s, const RunConfig &cfg)
         s.snapshot = phaseIndex > 0;
         s.trialSeen.clear();
         s.Reset();
+        s.curHeap = phaseIndex == 0 && s.heapAsSnapshot ? s.testHeap : nullptr;
         if (phaseIndex > 0) {
             const Snapshot &sn = cfg.snapshots[static_cast<size_t>(phaseIndex) - 1];
             std::memcpy(s.img + (sn.address - s.base), sn.bytes.data(), sn.size);
             s.Commit(sn.address, sn.size);
+            s.curHeap = sn.heap.get();
         }
         s.scratchNext = s.arena;
         s.PlaceHeap(f);
@@ -5413,6 +5743,18 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     s.heapFlipAt = o.heapFlipAt;
     s.heapLoseCell = o.heapLoseCell;
     s.heapAsSnapshot = o.heapAsSnapshot;
+    HeapFile testHeap;
+    if (!o.realHeap.empty()) {
+        std::string why;
+        if (!ParseHeapFile(o.realHeap, "", &testHeap, &why)) {
+            *text = "";
+            Verdict v;
+            v.line = "OFFLINE: INVALID (the test's heap objects cannot be used: " + why + ")";
+            return v;
+        }
+        s.testHeap = &testHeap;
+        s.realFiles.push_back(&testHeap);
+    }
     std::vector<std::pair<DWORD, DWORD>> keptDwords;
     for (const auto &d : o.imageDwords) {
         DWORD *p = reinterpret_cast<DWORD *>(static_cast<std::uintptr_t>(d.first));
@@ -5431,6 +5773,13 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     } putBack{keptDwords};
     s.Init(base, size);
     g_session = &s;
+    if (!s.realProblem.empty()) {
+        g_session = nullptr;
+        *text = "";
+        Verdict v;
+        v.line = "OFFLINE: INVALID (" + s.realProblem + ")";
+        return v;
+    }
     if (o.larger && !s.extra) {
         g_session = nullptr;
         *text = "";
@@ -5594,7 +5943,8 @@ bool HeapWanted(const Game &game, const std::vector<std::wstring> &args)
     return game.heapUseCount > 0 || std::find(args.begin(), args.end(), L"--trial-objects") != args.end();
 }
 
-int StartChild(DWORD base, DWORD size, bool quiet, DWORD largerBytes = 0, bool heap = false)
+int StartChild(DWORD base, DWORD size, bool quiet, DWORD largerBytes = 0, bool heap = false,
+               const std::vector<std::pair<DWORD, DWORD>> &real = {})
 {
     std::wstring cmd = GetCommandLineW();
     cmd += L" --offline-child";
@@ -5666,6 +6016,25 @@ int StartChild(DWORD base, DWORD size, bool quiet, DWORD largerBytes = 0, bool h
                 std::printf("OFFLINE: INVALID (the range 0x%lx + 0x%lx for the heap objects could not be reserved: "
                             "error %lu)\n",
                             kHeapBase, kHeapSize, e);
+            }
+            return 3;
+        }
+    }
+    // The game's own heap objects (the snapshots' .heap): their ranges at the addresses they had in the game, watched,
+    // nothing committed. One that cannot be reserved (something of the child's is there) is not moved: the run is
+    // invalid.
+    for (const auto &r : real) {
+        void *x = VirtualAllocEx(pi.hProcess, reinterpret_cast<void *>(static_cast<std::uintptr_t>(r.first)),
+                                 r.second - r.first, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE);
+        if (x != reinterpret_cast<void *>(static_cast<std::uintptr_t>(r.first))) {
+            const DWORD e = GetLastError();
+            TerminateProcess(pi.hProcess, 3);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            if (!quiet) {
+                std::printf("OFFLINE: INVALID (the range 0x%lx .. 0x%lx of the snapshots' heap objects could not be "
+                            "reserved: error %lu)\n",
+                            r.first, r.second, e);
             }
             return 3;
         }
@@ -6028,6 +6397,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         }
     }
     cfg.reserved = ReservedSummary();
+    const bool heapRun = HeapWanted(game, args);
     for (const std::wstring &p : snaps) {
         Snapshot sn;
         sn.path = p;
@@ -6050,6 +6420,25 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         sn.address = head[2];
         sn.size = head[3];
         sn.bytes.assign(b.begin() + 16, b.end());
+        const std::wstring hp = HeapPathOf(p);
+        if (heapRun && GetFileAttributesW(hp.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            std::vector<u8> hb;
+            std::string why;
+            auto hf = std::make_shared<HeapFile>();
+            if (!ReadFileBytes(hp, &hb) || !ParseHeapFile(std::move(hb), sn.sha, hf.get(), &why)) {
+                std::printf("OFFLINE: INVALID (the snapshot's heap objects %s cannot be used: %s)\n", Narrow(hp).c_str(),
+                            why.empty() ? "it cannot be read" : why.c_str());
+                return 3;
+            }
+            if (hf->tick != sn.tick) {
+                std::printf("OFFLINE: INVALID (the snapshot's heap objects %s are of tick %lu, the snapshot of %lu)\n",
+                            Narrow(hp).c_str(), hf->tick, sn.tick);
+                return 3;
+            }
+            hf->path = hp;
+            std::vector<u8>().swap(hf->bytes); // read again in each phase that puts its objects in place
+            sn.heap = std::move(hf);
+        }
         cfg.snapshots.push_back(std::move(sn));
     }
     for (const std::wstring &p : reports) {
@@ -6064,10 +6453,19 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     const auto owned = std::make_unique<Session>(); // on the heap (as in RunForTest)
     Session &s = *owned;
     s.largerSize = largerBytes;
-    s.heapAsked = HeapWanted(game, args);
+    s.heapAsked = heapRun;
+    for (const Snapshot &sn : cfg.snapshots) {
+        if (sn.heap) {
+            s.realFiles.push_back(sn.heap.get());
+        }
+    }
     s.Init(base, size);
     if (s.heapAsked && !s.heapBase) {
         std::printf("OFFLINE: INVALID (%s)\n", s.heapProblem.c_str());
+        return 3;
+    }
+    if (!s.realProblem.empty()) {
+        std::printf("OFFLINE: INVALID (%s)\n", s.realProblem.c_str());
         return 3;
     }
     if (largerRun) {
@@ -6233,6 +6631,16 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
                 seed, scale, cfg.snapshots.size(), cfg.gameReportFiles.size(), cfg.importNames.size());
     for (const Snapshot &sn : cfg.snapshots) {
         std::printf("snapshot %s (tick %lu): %s\n", Narrow(sn.path).c_str(), sn.tick, sn.sha.c_str());
+        if (sn.heap) {
+            long kept = 0, unkept = 0;
+            unsigned long long bytes = 0;
+            for (const HeapFileBlock &b : sn.heap->blocks) {
+                (b.flags & 1 ? unkept : kept) += 1;
+                bytes += b.length;
+            }
+            std::printf("  with its heap objects (the game's own): %ld objects, %llu bytes, %ld not kept; %s\n", kept,
+                        bytes, unkept, sn.heap->sha.c_str());
+        }
     }
     std::fflush(stdout);
     // How many imports have a byte count for their arguments (and from where), and which have a model.
@@ -6396,7 +6804,8 @@ int Main(const Game &game)
         return ok ? 0 : 1;
     }
     if (selfTest) {
-        return StartChild(kSelfTestBase, kSelfTestSize, false, kSelfTestLargerSize, true);
+        return StartChild(kSelfTestBase, kSelfTestSize, false, kSelfTestLargerSize, true,
+                          {{kSelfTestRealHeap, kSelfTestRealHeap + kSelfTestRealHeapSize}});
     }
     std::wstring exe;
     long launches = 0;
@@ -6436,7 +6845,198 @@ int Main(const Game &game)
         const DWORD bytes = (game.larger->bytes() + kGranularity - 1) / kGranularity * kGranularity;
         return StartChild(base, size, false, bytes, HeapWanted(game, args));
     }
-    return StartChild(base, size, false, 0, HeapWanted(game, args));
+    // The snapshots' .heap ranges, for a run with heap objects (the child reads and checks the files again).
+    std::vector<std::pair<DWORD, DWORD>> real;
+    if (HeapWanted(game, args)) {
+        std::vector<std::unique_ptr<HeapFile>> files;
+        std::vector<const HeapFile *> given;
+        for (size_t i = 0; i + 1 < args.size(); ++i) {
+            const std::wstring hp = args[i] == L"--snapshot" ? HeapPathOf(args[i + 1]) : std::wstring();
+            if (hp.empty() || GetFileAttributesW(hp.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                continue;
+            }
+            std::vector<u8> hb;
+            files.push_back(std::make_unique<HeapFile>());
+            if (!ReadFileBytes(hp, &hb) || !ParseHeapFile(std::move(hb), "", files.back().get(), &why)) {
+                std::printf("OFFLINE: INVALID (the snapshot's heap objects %s cannot be used: %s)\n", Narrow(hp).c_str(),
+                            why.empty() ? "it cannot be read" : why.c_str());
+                return 3;
+            }
+            given.push_back(files.back().get());
+        }
+        real = HeapFileRanges(given);
+    }
+    return StartChild(base, size, false, 0, HeapWanted(game, args), real);
+}
+
+namespace {
+
+std::string HexOf(const std::uint8_t *p, std::size_t n)
+{
+    static const char d[] = "0123456789abcdef";
+    std::string s;
+    for (std::size_t i = 0; i < n; ++i) {
+        s += d[p[i] >> 4];
+        s += d[p[i] & 15];
+    }
+    return s;
+}
+
+bool BytesOfHex(const std::string &hex, std::uint8_t out[32])
+{
+    if (hex.size() != 64) {
+        return false;
+    }
+    for (int i = 0; i < 32; ++i) {
+        unsigned v = 0;
+        if (std::sscanf(hex.c_str() + 2 * i, "%2x", &v) != 1) {
+            return false;
+        }
+        out[i] = static_cast<std::uint8_t>(v);
+    }
+    return true;
+}
+
+constexpr std::uint32_t kHeapFileMagic = 0x50454854; // "THEP" (core/diag/trace.h kHeapMagic)
+constexpr std::size_t kHeapHead = 20 + 32, kHeapRowBytes = 24 + 28, kHeapBlockHead = 20;
+
+} // namespace
+
+bool ParseHeapFile(std::vector<std::uint8_t> file, const std::string &snapshotSha, HeapFile *out,
+                   std::string *why)
+{
+    *out = HeapFile{};
+    const auto u32 = [&](std::size_t at) {
+        std::uint32_t v = 0;
+        std::memcpy(&v, file.data() + at, 4);
+        return v;
+    };
+    if (file.size() < kHeapHead + 32 || u32(0) != kHeapFileMagic || u32(4) != 1) {
+        *why = "not a .heap of version 1";
+        return false;
+    }
+    char own[65];
+    core::exe::Sha256(file.data(), file.size() - 32, own);
+    if (HexOf(file.data() + file.size() - 32, 32) != own) {
+        *why = "its SHA-256 is not the one at its end (cut short or changed)";
+        return false;
+    }
+    if (!snapshotSha.empty() && HexOf(file.data() + 20, 32) != snapshotSha) {
+        *why = "it was written with another snapshot (the snapshot's SHA-256 in it is " + HexOf(file.data() + 20, 32) +
+               ")";
+        return false;
+    }
+    const std::size_t end = file.size() - 32;
+    const std::uint32_t rows = u32(12), blocks = u32(16);
+    std::size_t at = kHeapHead;
+    if (rows > 64 || static_cast<unsigned long long>(rows) * kHeapRowBytes > end - at) {
+        *why = "its rows do not fit in it";
+        return false;
+    }
+    for (std::uint32_t r = 0; r < rows; ++r, at += kHeapRowBytes) {
+        HeapFileRow row;
+        const char *k = reinterpret_cast<const char *>(file.data() + at);
+        row.kind.assign(k, strnlen(k, 23));
+        row.cell = u32(at + 24);
+        row.cellStride = u32(at + 28);
+        row.cells = u32(at + 32);
+        row.countAt = u32(at + 36);
+        row.countStride = u32(at + 40);
+        row.each = u32(at + 44);
+        row.maxCount = u32(at + 48);
+        out->rows.push_back(row);
+    }
+    for (std::uint32_t b = 0; b < blocks; ++b) {
+        if (end - at < kHeapBlockHead) {
+            *why = "its blocks do not fit in it";
+            return false;
+        }
+        HeapFileBlock k{u32(at), u32(at + 4), u32(at + 8), u32(at + 12), u32(at + 16), at + kHeapBlockHead};
+        at += kHeapBlockHead;
+        if (k.row >= rows || k.cell >= out->rows[k.row].cells || k.length > end - at ||
+            static_cast<unsigned long long>(k.address) + k.length > 0x100000000ull || k.address == 0 ||
+            ((k.flags & 1) && k.length)) {
+            *why = "a block (row " + std::to_string(k.row) + ", cell " + std::to_string(k.cell) + ") is not one";
+            return false;
+        }
+        at += k.length;
+        out->blocks.push_back(k);
+    }
+    if (at != end) {
+        *why = "bytes after its last block";
+        return false;
+    }
+    out->tick = u32(8);
+    out->sha = own;
+    out->bytes = std::move(file);
+    return true;
+}
+
+std::vector<std::pair<DWORD, DWORD>> HeapFileRanges(const std::vector<const HeapFile *> &files)
+{
+    std::vector<std::pair<DWORD, DWORD>> spans;
+    for (const HeapFile *f : files) {
+        for (const HeapFileBlock &b : f->blocks) {
+            if (b.length) {
+                const unsigned long long hi = (static_cast<unsigned long long>(b.address) + b.length + 0xffff) / 0x10000 * 0x10000;
+                spans.push_back({b.address / 0x10000 * 0x10000, static_cast<DWORD>(hi > 0xffff0000ull ? 0xffff0000ull : hi)});
+            }
+        }
+    }
+    std::sort(spans.begin(), spans.end());
+    std::vector<std::pair<DWORD, DWORD>> merged;
+    for (const auto &s : spans) {
+        if (!merged.empty() && s.first <= merged.back().second) {
+            merged.back().second = std::max(merged.back().second, s.second);
+        }
+        else {
+            merged.push_back(s);
+        }
+    }
+    return merged;
+}
+
+std::vector<std::uint8_t> MakeHeapFileForTest(const std::vector<HeapFileRow> &rows,
+                                              const std::vector<HeapFileBlock> &blocks,
+                                              const std::vector<std::uint8_t> &contents,
+                                              const std::string &snapshotSha, DWORD tick)
+{
+    std::vector<std::uint8_t> f;
+    const auto put = [&](std::uint32_t v) {
+        const std::uint8_t *p = reinterpret_cast<const std::uint8_t *>(&v);
+        f.insert(f.end(), p, p + 4);
+    };
+    put(kHeapFileMagic);
+    put(1);
+    put(tick);
+    put(static_cast<std::uint32_t>(rows.size()));
+    put(static_cast<std::uint32_t>(blocks.size()));
+    std::uint8_t sha[32] = {};
+    BytesOfHex(snapshotSha, sha);
+    f.insert(f.end(), sha, sha + 32);
+    for (const HeapFileRow &r : rows) {
+        char k[24] = {};
+        std::strncpy(k, r.kind.c_str(), 23);
+        f.insert(f.end(), k, k + 24);
+        for (DWORD v : {r.cell, r.cellStride, r.cells, r.countAt, r.countStride, r.each, r.maxCount}) {
+            put(v);
+        }
+    }
+    std::size_t from = 0;
+    for (const HeapFileBlock &b : blocks) {
+        for (DWORD v : {b.row, b.cell, b.address, b.length, b.flags}) {
+            put(v);
+        }
+        f.insert(f.end(), contents.begin() + static_cast<std::ptrdiff_t>(from),
+                 contents.begin() + static_cast<std::ptrdiff_t>(from + b.length));
+        from += b.length;
+    }
+    char own[65];
+    core::exe::Sha256(f.data(), f.size(), own);
+    std::uint8_t tail[32];
+    BytesOfHex(own, tail);
+    f.insert(f.end(), tail, tail + 32);
+    return f;
 }
 
 std::vector<std::vector<std::int32_t>> PairwiseEnds(const std::vector<std::vector<std::int32_t>> &values,
