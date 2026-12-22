@@ -71,6 +71,12 @@ macro(game_add_tests)
     target_include_directories(test_save_preview PRIVATE src)
     target_link_libraries(test_save_preview PRIVATE zlib_inflate)
     target_link_options(test_save_preview PRIVATE -static)
+    # games/emperor/fullscreen: when the loading screens' status line is cleared, with a fake framing (no game, no DLL).
+    # Fixed at the game's image base: a buffer in the test takes the place of the game's code there.
+    add_executable(test_loading_status src/games/emperor/test_loading_status.cpp src/games/emperor/fullscreen.cpp
+        src/core/assets/sg3.cpp src/core/log.cpp)
+    target_include_directories(test_loading_status PRIVATE src)
+    target_link_options(test_loading_status PRIVATE -static -Wl,--image-base=0x400000 -Wl,--disable-dynamicbase)
     # games/emperor/relocation and larger_tables: the larger tables' list and hooks on a copy of your own Emperor.exe's
     # image (--exe; no game, no DLL).
     add_executable(test_relocation src/games/emperor/test_relocation.cpp

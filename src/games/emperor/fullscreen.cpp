@@ -12,7 +12,8 @@
 //   screen_text_gdi 0x52b460 (cdecl, one string): the loader's status line, drawn by the game with GDI straight on the
 //      screen at the centre + 250 px. Replaced: the line goes to the core, which draws it in the status block under
 //      the framed picture in the game's font (below), or has the output draw it; it is cleared by the next picture
-//      that is not a loading one.
+//      that is not a loading one, or by the main loop on the city: a start with a saved game or a map on the command
+//      line (/sg=, /map=, /custom=) goes from the loader to the city without another picture.
 //   panel_draw_tiles 0x5bed30: the dialog panel of group 0x20b, entry 348 of China_Interface.sg3 on; the inset panel
 //      (inset_panel_draw_tiles 0x5bf080) group 0x20c, entry 492 on. Read by the core from the player's own
 //      DATA\China_Interface.sg3/.555, in memory only, independent of the game's loading order and drawing state (the
@@ -24,6 +25,7 @@
 #include "core/assets/sg3.h"
 #include "core/config.h"
 #include "core/display/framed_screens.h"
+#include "core/display/resolution_switch.h"
 #include "core/log.h"
 #include "core/settings/settings.h"
 #include "games/emperor/scroll.h"
@@ -171,6 +173,7 @@ int g_stageLines = 0;       // ... and how many status lines it has drawn (the l
                             // presenting the stage)
 bool g_pending = false;     // a loading picture whose real area is still to be found ...
 int g_pendingX = 0, g_pendingY = 0, g_pendingIndex = 0; // ... drawn at (x, y)
+bool g_statusKept = false;  // the core holds a status line, and no picture after the loading ones has cleared it
 
 int Luminance(WORD p)
 {
@@ -238,6 +241,7 @@ void StatusLine(void *p)
     if (g_pending) { // the loader draws the line right after the picture, before presenting
         framed::SetLoadingArea(DetectPending("at its status line"));
     }
+    g_statusKept = true;
     framed::SetStatus(game, utf8); // framed: composes the status block with the line in the game's font
     static long logs = 0;
     if (++logs <= 12) {
@@ -283,8 +287,19 @@ void ArtLoadedBody(void *p)
     else {
         g_pending = false;
         g_stageStart = 0;
+        g_statusKept = false;
         framed::PictureShown(nullptr);
     }
+}
+
+// The main loop runs on a city screen and the loader's line is still held: no picture came after the loading ones, so
+// the output would keep drawing it over the city. The same step as for a picture that is not a loading one.
+void LoadingOver(void *)
+{
+    g_pending = false;
+    g_stageStart = 0;
+    framed::PictureShown(nullptr);
+    core_log("fullscreen: the city without a menu picture first: the loading status line cleared");
 }
 
 // [display] fullscreen_pictures (framed | black) became loading_screen and menu_screens. Only black, a
@@ -339,6 +354,12 @@ void OnPresent()
 
 void OnLoop()
 {
+    // Only here, not at a present: the loader presents between its status lines, before the main loop runs, and
+    // FrontEnd() is also false when resolution switching is not installed.
+    if (g_statusKept && !core::display::resolution::FrontEnd()) {
+        g_statusKept = false;
+        framed::Guarded(&LoadingOver, nullptr);
+    }
     framed::OnLoop();
 }
 

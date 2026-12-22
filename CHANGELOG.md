@@ -23,6 +23,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 - A bug in the original game: accented letters such as à, ä, è and ê showed as other letters. Fonts without a capital È or Ò show É or Ó.
 - A bug in the original game: accented letters and signs such as ß stood higher or lower than the letters around them. They now line up.
+- Starting the game with a saved game on the command line (`/sg=`) left loading text, such as "Loading the crossbows...", over the city. It now disappears when the city opens.
 ### Upgrade notes
 
 - New setting: `save_window_sort` in `[ui]`. It takes its default when it is missing; no setting was renamed.
