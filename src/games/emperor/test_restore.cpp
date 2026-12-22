@@ -40,6 +40,7 @@
 #include "games/emperor/options_original.h"
 #include "games/emperor/options_text.h"
 #include "games/emperor/options_window.h"
+#include "games/emperor/people_room.h"
 #include "games/emperor/player_city.h"
 #include "games/emperor/resolution.h"
 #include "games/emperor/scroll.h"
@@ -3805,6 +3806,208 @@ void PlayerCityFault()
     Check(Marked() == 10, "after the fault the fix is off: the game's marking");
 }
 
+// --- The held figure records freed when a city is loaded (games/emperor/people_room): the figure list's vector (begin
+// and end at 0x10315d8 + 8, + 0xc) points at figures of our own; the game's rebuild 0x4e9fe0 is a fake that, as the
+// game's, walks 1,999 down to 1 and puts every state-0 number in the queue (here a vector), skipping state 2.
+constexpr DWORD aFigureListR = 0x10315d8, fRebuildR = 0x4e9fe0;
+constexpr int kFigureBytesR = 0x19c;
+std::vector<BYTE *> g_figuresR;  // slot n's figure (nullptr: an empty slot)
+std::vector<DWORD> g_slotsR;     // the vector the list points at
+std::vector<int> g_queueR;       // what the fake rebuild put in the queue, in order
+BYTE *g_figurePageR = nullptr;   // the page of the figures (one figure per 0x200 bytes)
+
+void __cdecl FakeRebuildR()
+{
+    g_queueR.clear();
+    for (int n = 1999; n >= 1; --n) {
+        const BYTE *f = reinterpret_cast<const BYTE *>(g_slotsR[n]);
+        if (f && f[0x16] == 0) {
+            g_queueR.push_back(n);
+        }
+    }
+}
+
+using Rebuild_fnR = void(__cdecl *)();
+
+Rebuild_fnR RebuildDetourR()
+{
+    int n;
+    return reinterpret_cast<Rebuild_fnR>(emperor::people_room::Detours(&n)[0].detour);
+}
+
+// slots figures, all empty (state 0, kind 0, the other fields a stale value as the game's empty figures have), slot
+// 1,500 without a figure; then: 5 and 1,999 held (state 2, kind 0); 6 state 2 of kind 9; 7 state 1 of kind 9;
+// 8 state 1, kind 0 (not yet held: left as it is); 0 state 2, kind 0 (slot 0 is never looked at).
+void SetupFiguresR(int slots)
+{
+    if (!g_figurePageR) {
+        g_figurePageR = static_cast<BYTE *>(VirtualAlloc(nullptr, 8000 * 0x200, MEM_COMMIT | MEM_RESERVE,
+                                                         PAGE_READWRITE));
+    }
+    DWORD old;
+    VirtualProtect(g_figurePageR, 8000 * 0x200, PAGE_READWRITE, &old);
+    g_figuresR.assign(slots, nullptr);
+    g_slotsR.assign(slots, 0);
+    for (int n = 0; n < slots; ++n) {
+        if (n == 1500) {
+            continue;
+        }
+        BYTE *f = g_figurePageR + n * 0x200;
+        std::memset(f, 0, kFigureBytesR);
+        std::memset(f + 0x17c, 0x5a, 0x14); // stale bytes the game's figure_clear leaves
+        g_figuresR[n] = f;
+        g_slotsR[n] = reinterpret_cast<DWORD>(f);
+    }
+    auto set = [](int n, BYTE state, BYTE kind) {
+        g_figuresR[n][0x16] = state;
+        g_figuresR[n][0x12] = kind;
+    };
+    set(0, 2, 0);
+    set(5, 2, 0);
+    set(1999, 2, 0);
+    set(6, 2, 9);
+    set(7, 1, 9);
+    set(8, 1, 0);
+    At<DWORD>(aFigureListR + 8) = reinterpret_cast<DWORD>(g_slotsR.data());
+    At<DWORD>(aFigureListR + 0xc) = reinterpret_cast<DWORD>(g_slotsR.data() + slots);
+    At<int>(aMultiplayer) = 0;
+    Thunk(fRebuildR, reinterpret_cast<const void *>(&FakeRebuildR));
+}
+
+// The queue for the same figures with 5 and 1,999 never held.
+std::vector<int> QueueWithoutHeldR()
+{
+    std::vector<int> q;
+    for (int n = 1999; n >= 1; --n) {
+        if (n != 1500 && n != 6 && n != 7 && n != 8) {
+            q.push_back(n);
+        }
+    }
+    return q;
+}
+
+void PeopleRoomFree()
+{
+    SetupFiguresR(2000);
+    Check(emperor::people_room::FreeHeld(g_slotsR.data(), 2000, false) == 2, "counting: 5 and 1,999 held");
+    Check(g_figuresR[5][0x16] == 2, "counting writes nothing");
+    SetEnvironmentVariableW(L"IMPRESSIONS_PEOPLE_ROOM", nullptr);
+    Check(emperor::people_room::ChooseForTest(false), "a game started by hand: reclaim");
+    RebuildDetourR()();
+    Check(g_figuresR[5][0x16] == 0 && g_figuresR[1999][0x16] == 0, "the rebuild: 5 and 1,999 freed");
+    Check(g_figuresR[5][0x17c] == 0x5a && g_figuresR[5][0x12] == 0, "... only the state byte written");
+    Check(g_figuresR[0][0x16] == 2, "slot 0 not looked at");
+    Check(g_figuresR[6][0x16] == 2 && g_figuresR[7][0x16] == 1 && g_figuresR[8][0x16] == 1,
+          "a state-2 figure of a kind, one in use, and one in use with no kind yet: untouched");
+    Check(g_queueR == QueueWithoutHeldR(), "the game's queue: as for figures that were never held");
+    // a second load: nothing more to free, the same queue
+    RebuildDetourR()();
+    Check(g_queueR == QueueWithoutHeldR(), "a second load: the same queue");
+    // the larger list (8,000 slots): a held figure past 2,000 freed as well (the game's walk stops at 1,999)
+    SetupFiguresR(8000);
+    g_figuresR[5000][0x16] = 2;
+    RebuildDetourR()();
+    Check(g_figuresR[5000][0x16] == 0 && g_figuresR[5][0x16] == 0, "a list of 8,000: 5 and 5,000 freed");
+    // multiplayer: counted, nothing written
+    SetupFiguresR(2000);
+    At<int>(aMultiplayer) = 3;
+    RebuildDetourR()();
+    Check(g_figuresR[5][0x16] == 2 && g_figuresR[1999][0x16] == 2, "multiplayer: the held figures kept");
+    std::vector<int> game = QueueWithoutHeldR();
+    game.erase(std::remove(game.begin(), game.end(), 1999), game.end());
+    game.erase(std::remove(game.begin(), game.end(), 5), game.end());
+    Check(g_queueR == game, "multiplayer: the game's own queue");
+    // an empty list (not loaded yet): nothing, no fault
+    At<DWORD>(aFigureListR + 8) = 0;
+    At<DWORD>(aFigureListR + 0xc) = 0;
+    At<int>(aMultiplayer) = 0;
+    RebuildDetourR()();
+    Check(emperor::people_room::Reclaims(), "an empty list: nothing to free, no fault, still on");
+}
+
+// The multiplayer game's start 0x4fb530 (__thiscall, one argument, ret 4): a fake that loads, as the game's does, by
+// way of the rebuild (here the rebuild's detour, which calls the fake rebuild).
+constexpr DWORD fMultiplayerStartR = 0x4fb530;
+int g_startArgR = -1;
+char g_startResultR = 1; // what the game's function returns in al (0 or 1)
+
+char __fastcall FakeMultiplayerStartR(void *, void *, int a)
+{
+    g_startArgR = a;
+    RebuildDetourR()();
+    return g_startResultR;
+}
+
+using Start_fnR = char(__fastcall *)(void *, void *, int);
+
+void PeopleRoomMultiplayer()
+{
+    SetEnvironmentVariableW(L"IMPRESSIONS_PEOPLE_ROOM", nullptr);
+    emperor::people_room::ChooseForTest(false);
+    Thunk(fMultiplayerStartR, reinterpret_cast<const void *>(&FakeMultiplayerStartR));
+    int n;
+    const Start_fnR start = reinterpret_cast<Start_fnR>(emperor::people_room::Detours(&n)[1].detour);
+    // a single player's load: freed
+    SetupFiguresR(2000);
+    RebuildDetourR()();
+    Check(g_figuresR[5][0x16] == 0 && g_figuresR[1999][0x16] == 0, "a single player's load: freed");
+    // a load inside the multiplayer game's start (the flags 0 there): only counted
+    SetupFiguresR(2000);
+    g_startResultR = 1;
+    const char started = start(reinterpret_cast<void *>(0x10bc348 + g_imageShift), nullptr, 7);
+    Check(g_startArgR == 7, "the multiplayer start: the game's function called with its argument");
+    Check(g_figuresR[5][0x16] == 2 && g_figuresR[1999][0x16] == 2, "a load inside the multiplayer start: kept");
+    g_startResultR = 0;
+    const char refused = start(reinterpret_cast<void *>(0x10bc348 + g_imageShift), nullptr, 7);
+    Check(started == 1 && refused == 0, "the multiplayer start: the game's result (1, then 0) handed on");
+    // the flags not 0 (outside the start): only counted
+    SetupFiguresR(2000);
+    At<int>(aMultiplayer) = 1;
+    RebuildDetourR()();
+    Check(g_figuresR[5][0x16] == 2 && g_figuresR[1999][0x16] == 2, "the multiplayer flags not 0: kept");
+    // after the start returned and with the flags 0: freed again
+    SetupFiguresR(2000);
+    RebuildDetourR()();
+    Check(g_figuresR[5][0x16] == 0 && g_figuresR[1999][0x16] == 0, "after the multiplayer start: freed again");
+    Check(emperor::people_room::Reclaims(), "still on");
+}
+
+void PeopleRoomOriginal()
+{
+    SetupFiguresR(2000);
+    SetEnvironmentVariableW(L"IMPRESSIONS_PEOPLE_ROOM", nullptr);
+    Check(!emperor::people_room::ChooseForTest(true), "an automatic run without the variable: original");
+    RebuildDetourR()();
+    Check(g_figuresR[5][0x16] == 2 && g_figuresR[1999][0x16] == 2, "original: the held figures kept");
+    SetEnvironmentVariableW(L"IMPRESSIONS_PEOPLE_ROOM", L"reclaim   ");
+    Check(emperor::people_room::ChooseForTest(true), "an automatic run that asks (padded with spaces): reclaim");
+    SetEnvironmentVariableW(L"IMPRESSIONS_PEOPLE_ROOM", L"reclaimx");
+    Check(!emperor::people_room::ChooseForTest(true), "a value that only starts with reclaim: original");
+    Check(emperor::people_room::ChooseForTest(false), "by hand with another value: reclaim");
+    SetEnvironmentVariableW(L"IMPRESSIONS_PEOPLE_ROOM", L"original");
+    Check(!emperor::people_room::ChooseForTest(false), "by hand asking for the original: original");
+    SetEnvironmentVariableW(L"IMPRESSIONS_PEOPLE_ROOM", nullptr);
+}
+
+void PeopleRoomFault()
+{
+    SetupFiguresR(2000);
+    SetEnvironmentVariableW(L"IMPRESSIONS_PEOPLE_ROOM", nullptr);
+    emperor::people_room::ChooseForTest(false);
+    DWORD old;
+    VirtualProtect(g_figuresR[1999], 1, PAGE_READONLY, &old); // the walk goes up: 5 is freed first
+    RebuildDetourR()();
+    VirtualProtect(g_figuresR[1999], 1, PAGE_READWRITE, &old);
+    Check(g_figuresR[5][0x16] == 0 && g_figuresR[1999][0x16] == 2, "a fault at 1,999: 5 stays freed, 1,999 held");
+    std::vector<int> game = QueueWithoutHeldR();
+    game.erase(std::remove(game.begin(), game.end(), 1999), game.end());
+    Check(g_queueR == game, "the game's rebuild ran after the fault");
+    Check(!emperor::people_room::Reclaims(), "the fix is off after the fault");
+    g_figuresR[5][0x16] = 2;
+    RebuildDetourR()();
+    Check(g_figuresR[5][0x16] == 2, "after the fault: nothing freed, the game's own rebuild");
+}
+
 struct Scenario {
     const char *name;
     void (*run)();
@@ -4123,6 +4326,8 @@ const Scenario kScenarios[] = {
     {"side_extras", &SideExtras}, {"side_panel_frame", &SidePanelFrame},
     {"player_city_kept", &PlayerCityKept}, {"player_city_game_marks", &PlayerCityGameMarks},
     {"player_city_fault", &PlayerCityFault},
+    {"people_room_free", &PeopleRoomFree}, {"people_room_original", &PeopleRoomOriginal},
+    {"people_room_fault", &PeopleRoomFault}, {"people_room_multiplayer", &PeopleRoomMultiplayer},
 };
 
 } // namespace

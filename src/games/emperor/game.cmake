@@ -34,6 +34,7 @@ set(GAME_SOURCES
     src/games/emperor/options_text.cpp
     src/games/emperor/options_original.cpp
     src/games/emperor/message_list.cpp
+    src/games/emperor/people_room.cpp
     src/games/emperor/autosave.cpp
     src/games/emperor/save_at.cpp
     src/games/emperor/deterministic.cpp
@@ -113,6 +114,7 @@ macro(game_add_tests)
         src/core/sound/ambient_rate.cpp src/core/sound/layer1.cpp
         src/games/emperor/intro.cpp src/core/settings/intro_movie.cpp src/games/emperor/smoke.cpp
         src/games/emperor/message_list.cpp src/core/sim/message_list.cpp
+        src/games/emperor/people_room.cpp src/core/sim/people_room.cpp
         src/games/emperor/autosave.cpp src/games/emperor/save_at.cpp src/games/emperor/deterministic.cpp
         src/games/emperor/deterministic_trace.cpp src/games/emperor/larger_tables.cpp
         src/core/save/autosave.cpp

@@ -95,7 +95,9 @@ constexpr DWORD kCreateFull = 0x42d768;
 // (0x4ebbd0) and the count of effects (0x417340), then walks the figures from 1,999 down to 1 (0x4e9ff5 mov esi, 0x7cf;
 // 0x4ea049 test esi, esi; jg): state +0x16 0 goes back into the ring (figure_free_push), state 2 is left as it is,
 // any other is counted (0x4ebb40, __cdecl(number, 1), the caller pops 8: 0x4ea020) and, when its kind +0x12 is 1 (an
-// effect), 0x417350 (no arguments) adds one to the effects. __cdecl, no arguments, ret.
+// effect), 0x417350 (no arguments) adds one to the effects. __cdecl, no arguments, ret. The hook on it belongs to
+// games/emperor/people_room (a site can be hooked once; the held figures are freed there in every game), which calls
+// AfterRebuild after the game's function; the site is checked here with the others the larger tables need.
 const Site kRebuild{"figure_free_queue_rebuild", 0x4e9fe0, {0x56, 0xb9, 0x78, 0x26, 0x03, 0x01, 0xe8, 0x05}};
 constexpr DWORD kCountKind = 0x4ebb40, kEffectAdd = 0x417350, kRingClear = 0x4ebbf0;
 constexpr DWORD kFigureKind = 0x12;
@@ -186,8 +188,6 @@ Shift g_shift;            // the shift test (ShiftNow)
 bool g_shiftSaveLogged = false;
 bool g_breakCounts = false; // a test that the comparison sees the figures past 2,000 left uncounted after a load
 
-using Rebuild_fn = void(__cdecl *)();
-Rebuild_fn o_Rebuild;
 Count_fn g_count = nullptr;
 EffectAdd_fn g_effectAdd = nullptr;
 RingClear_fn g_ringClear = nullptr;
@@ -515,12 +515,6 @@ void RebuildBody(void *)
     }
 }
 
-void __cdecl Rebuild_detour()
-{
-    Original(o_Rebuild, kRebuild)();
-    AfterRebuild();
-}
-
 bool ImmediateMatches(const Immediate &i, DWORD now)
 {
     const BYTE *p = At<const BYTE>(i.address);
@@ -827,7 +821,6 @@ void Attach(bool capped)
     ok = Install(kSaveGame, &SaveGame_detour, o_SaveGame) && ok;
     ok = Install(kFigureTickAll, &TickAll_detour, o_TickAll) && ok;
     ok = Install(kFigureStates, &States_detour, o_States) && ok;
-    ok = Install(kRebuild, &Rebuild_detour, o_Rebuild) && ok;
     ok = PutBufferLengths() && ok;
     g_attached = true;
     if (!ok) {
@@ -872,6 +865,18 @@ void AfterRebuild()
     if (g_attached && core::diag::Enabled(g_rebuildFeature)) {
         core::diag::Guarded(g_rebuildFeature, &RebuildBody, nullptr);
     }
+}
+
+void RebuildNotHooked()
+{
+    if (!g_attached) {
+        return;
+    }
+    // The figures past 2,000 would not be counted after a load: as when a hook of Attach could not be installed.
+    const BYTE never[] = {0xb8, 1, 0, 0, 0, 0xc3}; // mov eax, 1; ret
+    const bool patched = PatchCode(kSaveGame.address + g_imageShift, never, sizeof(never));
+    core_log("larger tables: the rebuild after a load is not hooked: this run %s",
+             patched ? "never saves a game" : "must not be used to save a game");
 }
 
 void SetShiftForTest(Shift k)

@@ -79,6 +79,7 @@ set(CORE_SOURCES
     src/core/diag/rate_log.cpp
     src/core/sim/pace.cpp
     src/core/sim/message_list.cpp
+    src/core/sim/people_room.cpp
     src/core/save/autosave.cpp
     src/core/display/virtual_display.cpp
     src/core/display/logical_size.cpp

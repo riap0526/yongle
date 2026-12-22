@@ -31,7 +31,7 @@ Back to the [README](../README.md).
 
 ### Is there a macOS or Linux version?
 
-Not for now. Yongle works inside the original Windows `Emperor.exe`, so it runs where that runs. Native macOS and Linux versions are a long-term goal, for after the reimplementation that no longer needs the original executable (subject to change: this is a goal, not a promise).
+Not for now. Yongle works inside the original Windows `Emperor.exe`, so it runs where that runs. Native macOS and Linux versions are a long-term goal, for after we have rewritten enough of the game that Yongle no longer needs the original `Emperor.exe`. This is a goal, not a promise.
 
 - **Linux:** a player reports that the game with Yongle works through **Proton** (for example by adding the GOG game to Steam as a non-Steam game, or with a launcher such as Heroic that uses Proton or Wine).
 - **macOS:** no reports yet. Tools that run Windows games on a Mac in the same way as Proton, such as **CrossOver** (Wine-based), may work. If you try one, please tell us how it went.
@@ -40,7 +40,7 @@ Not for now. Yongle works inside the original Windows `Emperor.exe`, so it runs 
 
 Yongle is made and tested with the **English GOG release**, version 1.0.1.0 (the `Emperor.exe` SHA256 is in the [README](../README.md#requirements)). GOG only sells the English edition. Other languages were only sold on the original retail CDs; those editions, and other releases, have not been tested: Yongle may work with them, but it may have problems, or some of its features may not work.
 
-With any `Emperor.exe` other than the tested one, Yongle shows "Untested Emperor.exe" at the top of the screen for 20 seconds at the start, and the log says which exe it is. Before changing the game, Yongle also checks that the parts of `Emperor.exe` it changes are the ones it knows; if they are not, none of its game changes are made, and the game runs as the original at its own 1024×768, only shown in Yongle's window (the log says so at the start). If you have another version, please tell us how it went, with the log.
+With any `Emperor.exe` other than the tested one, Yongle shows "Untested Emperor.exe" at the top of the screen for 20 seconds at the start, and the log says which exe it is. Before changing the game, Yongle also checks that it knows the parts of `Emperor.exe` it is about to change. If it doesn't, it makes none of its game changes: you get the original game at its own 1024×768, shown in Yongle's window, and the log says so at the start. If you have another version, please tell us how it went, with the log.
 
 **Use an unmodified `Emperor.exe`.** An exe changed by another tool, such as a widescreen patch, may stop Yongle from working, or cause problems: Yongle only checks the parts it changes itself, not everything such a tool may have changed. If you have used one, restore the original exe (for example by reinstalling or verifying the game in GOG Galaxy) before installing Yongle.
 
@@ -58,7 +58,7 @@ You are welcome to try. We may not be able to help if Yongle does not start on t
 
 Yes. Yongle does not change the game's files or its formats: saved games, maps and campaigns (including custom ones) are the original game's, saves made with Yongle open in the game without it, and the other way round. To go back, delete `ddraw.dll`.
 
-This may change in the future: options that change the game's rules or limits may need a save format of Yongle's own, as in Augustus. They would be optional, and the original saves, maps and campaigns would still load.
+This may change in the future: options that change the game's rules or limits may need a save format of Yongle's own, as in Augustus, a similar project for *Caesar III*. They would be optional, and the original saves, maps and campaigns would still load.
 
 ### Does Yongle change how the game plays?
 
@@ -70,7 +70,7 @@ Multiplayer is currently not supported. On the main menu, Multiplayer Scenarios 
 
 ### Can I use Yongle together with cnc-ddraw, dgVoodoo or another `ddraw.dll`?
 
-No: they are all a `ddraw.dll` in the game folder, and only one can be used. Yongle already does what they are usually used for with this game (a borderless full screen or a window at any resolution, with sharp scaling). Keep a backup of the other `ddraw.dll` if you want to switch back.
+No. Each of them is a file called `ddraw.dll` in the game folder, and there can only be one. Yongle already does what they are usually used for with this game (a borderless full screen or a window at any resolution, with sharp scaling). Keep a backup of the other `ddraw.dll` if you want to switch back.
 
 ### Is there a version for the other Impressions city builders?
 
@@ -83,7 +83,7 @@ Yes, for *Zeus + Poseidon*: [Pericles](https://github.com/riap0526/pericles) is 
 
 ### The text is too small on my screen. Can it be larger?
 
-Yes: raise the **Display scale** (Options > Video), or choose *Auto* (1080 pixels high on taller screens). The whole game is drawn larger, text included, and every screen follows it. Sharper, scalable fonts may be looked at later, together with localization.
+Yes: raise the **Display scale** (Options > Video), or choose *Auto*. On a screen more than 1080 pixels high, *Auto* enlarges the game as if the screen were 1080 pixels high. The whole game is drawn larger, text included, and every screen follows it. Sharper, scalable fonts may be looked at later, together with localization.
 
 ### The screen looks wrong after I changed a setting. How do I undo it?
 
@@ -117,16 +117,16 @@ It depends on whether Windows lets a standard user (not an administrator) write 
 - **Yes** (most installs outside Program Files, e.g. `D:\Games\Emperor`): in the **game folder**, next to `ddraw.dll`. This includes games installed by GOG Galaxy in its default folder, `C:\Program Files (x86)\GOG Galaxy\Games` or `C:\Program Files\GOG Galaxy\Games`: GOG Galaxy lets standard users write there, even though it is under Program Files.
 - **No** (e.g. a game copied or installed elsewhere under `C:\Program Files (x86)`): in **`Documents\My Games\Yongle`** (your Documents folder, wherever Windows keeps it). If Yongle cannot write there either, for example because Windows Security's *Controlled folder access* blocks `Emperor.exe`, they are in `%LOCALAPPDATA%\Yongle` instead.
 
-The answer is the same whether or not the game runs as administrator, so there is always one set of files. The debug panel (Insert) shows the folder at the bottom, with an **Open folder** button; the log's `files:` lines say why it was chosen.
+Running the game as administrator doesn't change which folder is used, so there is always one set of files. The debug panel (Insert) shows the folder at the bottom, with an **Open folder** button; the log's `files:` lines say why it was chosen.
 
 The files:
 
-- `ddraw_proxy.log`: the log. Over 4 MB it is renamed to `ddraw_proxy.old.log` at the next start; it can be deleted at any time.
-- `emperor_engine.ini`: the settings. When a new version of Yongle first starts, it brings the file's descriptions up to date (your values are kept) and keeps the file as it was in `emperor_engine.ini.bak`; the same backup is written when old settings are cleaned up. If the file is missing, it is made again, with the values of `emperor_engine.ini.bak` when there is one, otherwise at the defaults.
+- `ddraw_proxy.log`: the log. If it is over 4 MB, it is renamed to `ddraw_proxy.old.log` at the next start. You can delete it at any time.
+- `emperor_engine.ini`: the settings. When a new version of Yongle first starts, it brings the file's descriptions up to date (your values are kept) and keeps the file as it was in `emperor_engine.ini.bak`; the same backup is written when old settings are cleaned up. If the file is missing, Yongle makes a new one. It takes your values from `emperor_engine.ini.bak` if that file exists, and otherwise uses the defaults.
 - `menu_background_auto.png`: the last city you played, for the menu backdrop.
 - `shots\`: screenshots (F11), full city and minimap screenshots (F10, Shift+F10) and problem reports (F12).
 
-To uninstall, delete `ddraw.dll`, and if you like `ddraw.syms` and these files (or the whole `Documents\My Games\Yongle` folder) too. Nothing else was changed.
+To uninstall, delete `ddraw.dll`. You can also delete `ddraw.syms` and the files above, or the whole `Documents\My Games\Yongle` folder. Nothing else was changed.
 
 ### What is the log for, and what is in it?
 
@@ -135,7 +135,7 @@ To uninstall, delete `ddraw.dll`, and if you like `ddraw.syms` and these files (
 - **Nothing is sent anywhere.** Yongle has no network code. The log stays on your computer, and only you decide whether to share it.
 - **What it contains:** Yongle's settings, your screen resolution and refresh rate, the number of processors, the renderer and display driver, programs that load into the game (for example the Steam overlay), timings, and error details.
 - **What it does not contain:** your name, email, accounts, computer name, IP address or saved games.
-- **File paths:** the log shows where the game and Yongle's files are, for example `Documents\My Games\Yongle` inside your Windows user folder, whose name is usually your Windows user name, so the log can include it. If you'd rather not share it, replace it with something else before posting the log publicly; that does not affect what we can learn from it.
+- **File paths:** the log shows where the game and Yongle's files are, for example `Documents\My Games\Yongle` inside your Windows user folder. That folder usually has your Windows user name, so the name can appear in the log. If you'd rather not share your user name, replace it with something else before posting the log publicly; the log is just as useful to us.
 - You can delete the log at any time; Yongle starts a new one at the next start.
 
 ### I updated from 0.1.3 or earlier and my game is under Program Files

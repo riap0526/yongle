@@ -93,8 +93,11 @@ void LogStaleGets();
 
 // After loading (figure_free_queue_rebuild 0x4e9fe0, after the game's function), with the larger counts: the figures
 // from 2,000 on are counted the way the game counts those below 2,000 (0x4ebb40 and, for an effect, 0x417350); in the
-// shift test the ring and the counts are made again from K + 1,999 down to K + 1.
+// shift test the ring and the counts are made again from K + 1,999 down to K + 1. Called by the hook of
+// games/emperor/people_room, which owns that site; nothing unless Attach ran.
 void AfterRebuild();
+// That hook could not be installed: with the larger counts, no game is saved from this run (nothing otherwise).
+void RebuildNotHooked();
 
 // ---- The offline tests ----
 void SetShiftForTest(Shift k);
