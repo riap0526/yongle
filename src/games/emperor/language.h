@@ -1,0 +1,27 @@
+// The language folder (core/lang): Emperor's text files read from languages\<code>\ when a usable language is there.
+#pragma once
+
+#include "core/lang/glyphs.h"
+#include "core/lang/pack.h"
+#include "games/emperor/site.h"
+
+namespace emperor::language {
+
+// At the exe's entry point, before the C runtime's start (it loads the event messages): chooses the language and,
+// when there is one, hooks lang_load and keyed_text_load.
+void Attach();
+
+// Late in emperor_attach (after every module that checks the first bytes of text_get_width or text_char_width): each
+// font's own images for the accented letters (core/lang/glyphs.h), with or without a language, when the
+// letter table and the font files are the English edition's.
+void AttachGlyphs();
+
+// The offline tests (src/games/emperor/test_restore.cpp): the two detours (lang_load's, keyed_text_load's), and the
+// game's files as the core is told them; the four detours of the letters (core/lang/glyphs.h Detours).
+const Detour *Detours(int *count);
+const Detour *GlyphDetours(int *count);
+// The English edition the letters are made for (core/lang/glyphs.h English, CheckEdition).
+const core::lang::glyphs::English &GlyphEnglish();
+const core::lang::GameFiles &Files();
+
+} // namespace emperor::language

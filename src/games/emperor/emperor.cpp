@@ -65,8 +65,10 @@
 #include "core/sound/master_volume.h"
 #include "core/sound/sound.h"
 #include "games/emperor/keys.h"
+#include "games/emperor/language.h"
 #include "games/emperor/autosave.h"
 #include "games/emperor/message_list.h"
+#include "games/emperor/mp_entry.h"
 #include "games/emperor/notice.h"
 #include "games/emperor/options_entry.h"
 #include "games/emperor/options_original.h"
@@ -592,6 +594,8 @@ extern "C" void emperor_attach(void)
     Install(kLoopStep, &LoopStep_detour, o_LoopStep);
     Install(kSimTick, &SimTick_detour, o_SimTick);
     Install(kSimDue, &SimDue_detour, o_SimDue);
+    // Before the C runtime's start, which loads the event messages.
+    emperor::language::Attach(); // languages\<code>\: the game's texts in another language
     if (!Matches(kAfterTick)) {
         core_log("emperor: %s at 0x%lx does not match: the game's own simulation pace", kAfterTick.name,
                  kAfterTick.address);
@@ -651,11 +655,15 @@ extern "C" void emperor_attach(void)
     emperor::save_window::Attach();      // our Load / Save / Delete window (after the options window: its painter)
     emperor::save_preview_host::Attach(); // its preview of the selected save
     emperor::game_menu::Attach();        // Esc and the pause menu (after the window; before the File menu)
+    emperor::mp_entry::Attach();         // the main menu's Multiplayer: red, a notice box (game_menu's box)
     emperor::options_entry::Attach();    // after the window and options_original: the menus open the window
     emperor::keys::Attach();             // 0.2.0 item 7: the key bindings (F6 opens the options window)
     emperor::intro::Attach(); // 0.2.0: [ui] intro_movie (Emperor.ini is not changed)
     emperor::message_list::Attach(); // [gameplay] message_list_full: the oldest message removed when the list is full
     emperor::preview_colors::Attach(); // [video] colorblind_mode
+    // After every module that checks the first bytes of text_get_width or text_char_width (game_menu, notice,
+    // options_window, message_box).
+    emperor::language::AttachGlyphs(); // each font's own images for the accented letters
     // Settings this layer applies when they change in our panel (core/settings/settings.h).
     if (scroll) {
         core::settings::OnChange(core::settings::Find("gameplay", "smooth_scroll"), &ApplySmooth);

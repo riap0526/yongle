@@ -13,6 +13,14 @@ param(
     [switch]$Matched
 )
 $ErrorActionPreference = 'Stop'
+# The build runs at below normal priority (the compilers inherit it): a parallel build takes every processor, and the
+# user's own programs and a running game should keep the time they need. It is as fast when nothing else runs, and the
+# output does not depend on it. IMPRESSIONS_TOOL_PRIORITY=normal keeps the normal priority.
+# Put back when the script ends (also on exit or an error): run with & from another script or a terminal, it shares
+# that PowerShell process, whose later commands must not stay lowered.
+$priorityWas = (Get-Process -Id $PID).PriorityClass
+if ($env:IMPRESSIONS_TOOL_PRIORITY -ne 'normal') { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' }
+try {
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 if (-not (Test-Path (Join-Path $root "src\games\$Game\game.cmake"))) { throw "No game '$Game' (src\games\$Game\game.cmake)" }
 $gameOptions = @()
@@ -56,3 +64,4 @@ if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 # Show machine type, exports and imports so the export table can be checked.
 & (Join-Path $Toolchain 'bin\llvm-objdump.exe') -p (Join-Path $out 'ddraw.dll') |
     Select-String -Pattern 'file format|Export Table|^\s+\d+\s+0x|DLL Name'
+} finally { (Get-Process -Id $PID).PriorityClass = $priorityWas }

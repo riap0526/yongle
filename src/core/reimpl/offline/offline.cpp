@@ -1029,6 +1029,8 @@ struct Fn {
     const PairedArgs *paired = nullptr;
     // Each stack argument given as an entry of a table (ArgEntries; null: a plain number).
     const ArgEntries *entries[kMaxArgs] = {};
+    // Each stack argument with a declared range (ArgRange; null: none).
+    const ArgRange *ranges[kMaxArgs] = {};
     std::vector<char> endPaired, endFaultUnpaired;
     unsigned long long pairedTooMany = 0;
     bool pairedPairwise = false;
@@ -1126,6 +1128,21 @@ s32 EntryNumber(const ArgEntries &e, s32 v)
 s32 EntryValue(const ArgEntries &e, s32 k)
 {
     return k < 0 ? 0 : static_cast<s32>(e.base + e.stride * static_cast<DWORD>(k));
+}
+
+// An input with an argument outside its declared range (ArgRange): what to say (in a buffer of its own), else null.
+const char *OutsideDeclaredRange(const Fn &f, const Input &in)
+{
+    static char line[200];
+    for (int a = 0; a < f.reg->convention.args && a < kMaxArgs; ++a) {
+        const ArgRange *r = f.ranges[a];
+        if (r && (in.args[a] < r->lo || in.args[a] > r->hi)) {
+            std::snprintf(line, sizeof(line), "an input gives argument %d %ld, outside its declared range %ld .. %ld",
+                          a + 1, static_cast<long>(in.args[a]), static_cast<long>(r->lo), static_cast<long>(r->hi));
+            return line;
+        }
+    }
+    return nullptr;
 }
 
 // The value of slot k of an input: an argument (an entry's number for one given as an entry), or this's object
@@ -1380,22 +1397,13 @@ public:
         realProblem.clear();
         size_t watchPages = 0;
         if (!realFiles.empty()) {
-            const auto overlaps = [](DWORD lo, DWORD hi, unsigned long long a, unsigned long long b) {
-                return lo < b && hi > a;
-            };
-            const DWORD heapAtNow = heapAt ? heapAt : kHeapBase;
             for (const auto &r : HeapFileRanges(realFiles)) {
                 const std::string what = "the snapshots' heap objects at " + Hex(r.first) + " .. " + Hex(r.second);
                 MEMORY_BASIC_INFORMATION lo{}, hi{};
                 std::vector<void *> one(1);
                 ULONG_PTR n1 = 1;
                 DWORD g1 = 0;
-                if (overlaps(r.first, r.second, base, static_cast<unsigned long long>(ArenaBase(base, size)) + kArenaSize) ||
-                    (largerSize && overlaps(r.first, r.second, LargerBase(base, size),
-                                            static_cast<unsigned long long>(LargerBase(base, size)) + largerSize)) ||
-                    (heapAsked && overlaps(r.first, r.second, heapAtNow, static_cast<unsigned long long>(heapAtNow) + kHeapSize)) ||
-                    overlaps(r.first, r.second, kNoThis - kNoThisReach, static_cast<unsigned long long>(kNoThis) + kNoThisReach) ||
-                    r.second > g_ownBase) {
+                if (OverOwnMemory(r.first, r.second)) {
                     realProblem = what + " overlap the image, the memory after it, the larger tables', the made-up "
                                          "objects', the range a this without objects faults in, or this program";
                 }
@@ -1597,6 +1605,20 @@ public:
                 return;
             }
         }
+    }
+
+    // Whether [lo, hi) overlaps this tool's own memory: the image and the memory after it, the larger tables', the
+    // made-up objects', the range a this without objects faults in, or this program.
+    bool OverOwnMemory(DWORD lo, DWORD hi) const
+    {
+        const auto overlaps = [lo, hi](unsigned long long a, unsigned long long b) { return lo < b && hi > a; };
+        const DWORD heapAtNow = heapAt ? heapAt : kHeapBase;
+        return overlaps(base, static_cast<unsigned long long>(ArenaBase(base, size)) + kArenaSize) ||
+               (largerSize && overlaps(LargerBase(base, size),
+                                       static_cast<unsigned long long>(LargerBase(base, size)) + largerSize)) ||
+               (heapAsked && overlaps(heapAtNow, static_cast<unsigned long long>(heapAtNow) + kHeapSize)) ||
+               overlaps(kNoThis - kNoThisReach, static_cast<unsigned long long>(kNoThis) + kNoThisReach) ||
+               hi > g_ownBase;
     }
 
     void Fail(const std::string &why)
@@ -1886,6 +1908,13 @@ public:
             if (!range || soff + n - realOff > realRoom) {
                 Fail(std::string(f.reg->name) + ": the snapshot's heap objects at " + Hex(at) +
                      " are not in the memory reserved for them");
+                return;
+            }
+            // The ranges were checked against the tool's memory when they were reserved; checked again here, before
+            // anything is committed or copied: copying over the tool's own memory would break the tool itself.
+            if (OverOwnMemory(at, at + n)) {
+                Fail(std::string(f.reg->name) + ": the snapshot's heap objects at " + Hex(at) +
+                     " would be copied over this tool's own memory");
                 return;
             }
             if (!VirtualAlloc(reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)), n, MEM_COMMIT, PAGE_READWRITE)) {
@@ -2776,6 +2805,12 @@ public:
                 return false;
             }
         }
+        // An argument with a declared range: inside it, in the domain or not (the declaration says the game gives
+        // nothing else, so a generator that does disagrees with it).
+        if (const char *why = OutsideDeclaredRange(*cur, in)) {
+            Fail(std::string(cur->reg->name) + ": " + why);
+            return false;
+        }
         for (size_t i = 0; i < cur->buffers.size(); ++i) {
             const BufferArg &b = cur->buffers[i];
             const DWORD at = cur->bufferAt[i];
@@ -3286,6 +3321,16 @@ DWORD Feed::Object(int k) const
 {
     return ObjectAddress(*s_->cur, k);
 }
+void Feed::KeepDeclaredRanges(Input &in) const
+{
+    for (int a = 0; a < s_->cur->reg->convention.args && a < kMaxArgs; ++a) {
+        if (const ArgRange *r = s_->cur->ranges[a]) {
+            const std::uint32_t span = static_cast<std::uint32_t>(r->hi) - static_cast<std::uint32_t>(r->lo) + 1u;
+            const std::uint32_t off = static_cast<std::uint32_t>(in.args[a]) - static_cast<std::uint32_t>(r->lo);
+            in.args[a] = static_cast<s32>(static_cast<std::uint32_t>(r->lo) + (span ? off % span : off));
+        }
+    }
+}
 void Feed::Buffers(Input &in)
 {
     Fn &f = *s_->cur;
@@ -3428,6 +3473,7 @@ void Generic(Feed &f)
         }
         TrialPointers(f, in);
         GenericThis(f, in);
+        f.KeepDeclaredRanges(in);
         in.inDomain = false; // a generic input is not known to be in any domain
         if (!f.Compare(in)) {
             return;
@@ -3526,6 +3572,7 @@ void FromCode(Feed &f)
         }
         TrialPointers(f, in);
         GenericThis(f, in);
+        f.KeepDeclaredRanges(in);
         in.inDomain = false;
         const bool go = f.Compare(in);
         if (!f.NewMarks() && f.Rnd(0, 9)) {
@@ -3661,6 +3708,7 @@ struct RunConfig {
     std::vector<EndsDomain> endsDomain;
     std::vector<PairedArgs> pairedArgs;
     std::vector<ArgEntries> argEntries;
+    std::vector<ArgRange> argRanges;
     std::vector<UnreachedMark> unreachedMarks;
     std::vector<const Replaced *> registrations; // every registration of the build (also those not compared now)
     bool kindRules = true; // the registrations' kinds judged as the game's install judges them
@@ -3991,6 +4039,22 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                                   " is " + (e->zero ? "0 (number -1) or " : "") + "one of " +
                                   std::to_string(e->count) + " entries from " + Hex(e->base) + " (stride " +
                                   std::to_string(e->stride) + " bytes): its ranges, buckets and end values are of the entry's number");
+            }
+        }
+        // Arguments with a declared range: the declaration, its call sites, the game's range against it.
+        for (int a = 0; a < f.reg->convention.args && a < kMaxArgs; ++a) {
+            if (const ArgRange *r = f.ranges[a]) {
+                std::string sites;
+                for (int i = 0; i < r->siteCount; ++i) {
+                    sites += (i ? ", " : "") + Hex(r->sites[i].address);
+                }
+                details.push_back(std::string("  ") + f.reg->name + ": argument " + std::to_string(a + 1) +
+                                  " declared " + std::to_string(r->lo) + " .. " + std::to_string(r->hi) + " (" +
+                                  std::to_string(r->siteCount) + " call site(s): " + sites + "); " +
+                                  (f.gameRange ? "the game's " + std::to_string(f.gameMin[a]) + " .. " +
+                                                     std::to_string(f.gameMax[a]) + " inside it"
+                                               : std::string("no report of the game's gives it")) +
+                                  "; end values kept inside it");
             }
         }
         // The game's end values: every combination compared at least once (in the first pass).
@@ -4872,12 +4936,15 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
                 // allowed.)
                 const bool self = a >= f.reg->convention.args;
                 const ArgEntries *e = !self && a < kMaxArgs ? f.entries[a] : nullptr;
+                // (An argument with a declared range: kept inside it.)
+                const ArgRange *ranged = !self && a < kMaxArgs ? f.ranges[a] : nullptr;
                 for (long long base : {static_cast<long long>(glo[a]), static_cast<long long>(ghi[a])}) {
                     for (long long d = -1; d <= 1; ++d) {
                         const long long v = base + d;
-                        if (self ? (v >= 0 && v < f.objectTotal)
-                            : e  ? (v >= (e->zero ? -1 : 0) && v < e->count)
-                                 : (v >= -2147483648ll && v <= 2147483647ll)) {
+                        if (self     ? (v >= 0 && v < f.objectTotal)
+                            : e      ? (v >= (e->zero ? -1 : 0) && v < e->count)
+                            : ranged ? (v >= ranged->lo && v <= ranged->hi)
+                                     : (v >= -2147483648ll && v <= 2147483647ll)) {
                             values[static_cast<size_t>(a)].push_back(static_cast<s32>(v));
                         }
                     }
@@ -5353,6 +5420,136 @@ void CheckNoThisRange(Session &s)
     }
 }
 
+// Where the exe as loaded (before any patch) reaches target: each direct call or jump (E8 or E9 with a rel32 that
+// lands on it) in its executable sections, and each place in any section that holds it as a 32-bit value. Every byte
+// is tried as an instruction's start, as a disassembler that keeps to instruction boundaries would miss nothing that
+// this finds; a site that is no real instruction only makes the list refuse more.
+void ExeReferences(const Session &s, DWORD target, std::vector<DWORD> *calls, std::vector<DWORD> *values)
+{
+    const std::vector<u8> &m = s.initial;
+    const auto get32 = [&](size_t at) {
+        u32 v = 0;
+        if (at + 4 <= m.size() && at + 4 <= s.size) {
+            std::memcpy(&v, m.data() + at, 4);
+        }
+        return v;
+    };
+    const u32 pe = get32(0x3c);
+    const u32 nsec = get32(pe + 6) & 0xffffu, opt = get32(pe + 20) & 0xffffu;
+    for (u32 i = 0, h = pe + 24 + opt; i < nsec && h + 40 <= s.size; ++i, h += 40) {
+        const u32 vsize = get32(h + 8), va = get32(h + 12), rsize = get32(h + 16), ch = get32(h + 36);
+        const u32 n = std::min<u32>(vsize ? vsize : rsize, va < s.size ? s.size - va : 0);
+        for (u32 k = 0; k + 4 <= n; ++k) {
+            if (get32(va + k) == target) {
+                values->push_back(s.base + va + k);
+            }
+            if ((ch & 0x20000000u) && k >= 1 && (m[va + k - 1] == 0xe8 || m[va + k - 1] == 0xe9) &&
+                s.base + va + k + 4 + get32(va + k) == target) {
+                calls->push_back(s.base + va + k - 1);
+            }
+        }
+    }
+}
+
+// The declared argument ranges (ArgRange), each checked against the exe and the game's reports, onto the functions.
+void DeclareRanges(Session &s, const RunConfig &cfg)
+{
+    for (const ArgRange &r : cfg.argRanges) {
+        bool known = false;
+        for (const Replaced *reg : cfg.registrations) {
+            known = known || std::strcmp(reg->name, r.name) == 0;
+        }
+        if (!known) {
+            s.Fail(std::string("an argument range is declared for ") + r.name + ", which is no registration of the build");
+        }
+        for (Fn &f : s.fns) {
+            if (std::strcmp(f.reg->name, r.name) != 0) {
+                continue;
+            }
+            const std::string arg = "argument " + std::to_string(r.arg + 1);
+            bool otherWay = false;
+            for (const PairedArgs &p : cfg.pairedArgs) {
+                for (int i = 0; std::strcmp(p.name, r.name) == 0 && i < p.argCount && i < kMaxArgs; ++i) {
+                    otherWay = otherWay || p.args[i] == r.arg;
+                }
+            }
+            for (const LargerArg &l : cfg.largerArgs) {
+                otherWay = otherWay || (std::strcmp(l.name, r.name) == 0 && l.arg == r.arg);
+            }
+            std::string why;
+            std::vector<DWORD> calls, values;
+            if (r.arg < 0 || r.arg >= f.reg->convention.args || r.arg >= kMaxArgs) {
+                why = "argument number " + std::to_string(r.arg) + " (from 0), of " +
+                      std::to_string(f.reg->convention.args);
+            }
+            else if (f.ranges[r.arg]) {
+                why = arg + " declared twice";
+            }
+            else if (otherWay || f.bufferSlot[r.arg] || f.entries[r.arg]) {
+                why = arg + " is also declared another way (a caller buffer, entries, paired or a record number)";
+            }
+            else if (r.lo > r.hi) {
+                why = std::to_string(r.lo) + " .. " + std::to_string(r.hi) + " holds no value";
+            }
+            else if (!r.sites || r.siteCount <= 0) {
+                why = "no call sites (each call site of the function must be listed with how it was read)";
+            }
+            else {
+                ExeReferences(s, f.reg->address, &calls, &values);
+            }
+            for (int i = 0; why.empty() && i < r.siteCount; ++i) {
+                const CallSite &c = r.sites[i];
+                bool twice = false;
+                for (int j = 0; j < i; ++j) {
+                    twice = twice || r.sites[j].address == c.address;
+                }
+                if (!c.reading || !*c.reading) {
+                    why = "the call site " + Hex(c.address) + " is listed without how it was read";
+                }
+                else if (twice) {
+                    why = "the call site " + Hex(c.address) + " is listed twice";
+                }
+                else if (std::find(calls.begin(), calls.end(), c.address) == calls.end()) {
+                    why = "the listed call site " + Hex(c.address) + " is no direct call or jump to " +
+                          Hex(f.reg->address) + " in the exe";
+                }
+            }
+            for (size_t i = 0; why.empty() && i < calls.size(); ++i) {
+                bool listed = false;
+                for (int j = 0; j < r.siteCount; ++j) {
+                    listed = listed || r.sites[j].address == calls[i];
+                }
+                if (!listed) {
+                    why = "the exe calls " + Hex(f.reg->address) + " at " + Hex(calls[i]) +
+                          " too, which the list of call sites leaves out";
+                }
+            }
+            if (why.empty() && !values.empty()) {
+                why = "the exe holds " + Hex(f.reg->address) + " as a value at " + Hex(values[0]) +
+                      " (a call through a pointer, which a list of call sites cannot show)";
+            }
+            if (!why.empty()) {
+                s.Fail(std::string("the argument range of ") + r.name + ": " + why);
+                continue;
+            }
+            f.ranges[r.arg] = &r;
+            // The game's reports: inside the declared range, else the declaration is too narrow.
+            for (const auto &g : cfg.gameRanges) {
+                const GameRange &gr = g.second;
+                if (g.first != r.name || !gr.argSeen || gr.args != f.reg->convention.args) {
+                    continue;
+                }
+                if (gr.argMin[r.arg] < r.lo || gr.argMax[r.arg] > r.hi) {
+                    s.Fail(std::string("the argument range of ") + r.name + ": the game gave " + arg + " " +
+                           std::to_string(gr.argMin[r.arg]) + " .. " + std::to_string(gr.argMax[r.arg]) + " (" +
+                           gr.file + "), outside the declared " + std::to_string(r.lo) + " .. " +
+                           std::to_string(r.hi));
+                }
+            }
+        }
+    }
+}
+
 void RunFunctions(Session &s, const RunConfig &cfg)
 {
     Declare(s, cfg);
@@ -5419,6 +5616,7 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             }
         }
     }
+    DeclareRanges(s, cfg);
     // The paired arguments, onto the functions: as for the judgements, a name no registration has is a mistake; so is
     // a list without rows (nothing would be in the domain) or arguments the function does not take as stack values.
     for (const PairedArgs &p : cfg.pairedArgs) {
@@ -5819,6 +6017,7 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     cfg.endsDomain = o.endsDomain;
     cfg.pairedArgs = o.pairedArgs;
     cfg.argEntries = o.argEntries;
+    cfg.argRanges = o.argRanges;
     cfg.unreachedMarks = o.unreachedMarks;
     cfg.kindRules = o.kindRules;
     cfg.largerArgs = o.largerArgs;
@@ -6515,6 +6714,9 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     }
     for (int i = 0; i < game.argEntryCount && !g_trial.on; ++i) {
         cfg.argEntries.push_back(game.argEntries[i]);
+    }
+    for (int i = 0; i < game.argRangeCount && !g_trial.on; ++i) {
+        cfg.argRanges.push_back(game.argRanges[i]);
     }
     for (int i = 0; i < game.unreachedMarkCount && !g_trial.on; ++i) {
         cfg.unreachedMarks.push_back(game.unreachedMarks[i]);

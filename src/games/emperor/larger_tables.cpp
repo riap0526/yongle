@@ -32,6 +32,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <initializer_list>
 
 namespace emperor::larger_tables {
@@ -89,12 +90,66 @@ constexpr DWORD kRouteBoundGame = 1000;
 const Site kRowOfNumbers{"building_create: several in a row", 0x42d628, {0x83, 0x7c, 0x24, 0x34, 0x01, 0x0f, 0x8e, 0x91}};
 constexpr DWORD kCreateFull = 0x42d768;
 
+// After a load (save_load_rebuild 0x534bf0 calls it at 0x534d08; no pointer to it in .data or .rdata), the game
+// empties the ring of free figure numbers (0x4ebbf0, __thiscall on the ring), resets two counts by figure kind
+// (0x4ebbd0) and the count of effects (0x417340), then walks the figures from 1,999 down to 1 (0x4e9ff5 mov esi, 0x7cf;
+// 0x4ea049 test esi, esi; jg): state +0x16 0 goes back into the ring (figure_free_push), state 2 is left as it is,
+// any other is counted (0x4ebb40, __cdecl(number, 1), the caller pops 8: 0x4ea020) and, when its kind +0x12 is 1 (an
+// effect), 0x417350 (no arguments) adds one to the effects. __cdecl, no arguments, ret.
+const Site kRebuild{"figure_free_queue_rebuild", 0x4e9fe0, {0x56, 0xb9, 0x78, 0x26, 0x03, 0x01, 0xe8, 0x05}};
+constexpr DWORD kCountKind = 0x4ebb40, kEffectAdd = 0x417350, kRingClear = 0x4ebbf0;
+constexpr DWORD kFigureKind = 0x12;
+
+// The shift test's places, each checked before any is written (the instruction's bytes up to its 32-bit value, then
+// the value the code has now):
+// - building_create's search starts at 1 (0x42d5d2 mov ebx, 1);
+// - route_find_free's search starts at 1 (0x4e262f mov dword ptr [edi], 1) and ends at the bound kRouteBound;
+// - the route save items: the bytes CArchive::Write (store, 0x52ffd0 / 0x52ffe1) and CArchive::Read (0x5307d0 /
+//   0x5307e1: the read branch of the save version 0x13, the one game_serialize 0x52fda0 takes through its table at
+//   0x533eb0 for the saves of this game) are given for route_figures (2,000) and route_paths (500,000).
+struct Immediate {
+    const char *name;
+    DWORD address;
+    BYTE code[2];
+    int codeBytes;
+    DWORD game;
+};
+const Immediate kBuildingStart{"building_create: first number", 0x42d5d2, {0xbb}, 1, 1};
+const Immediate kRouteStart{"route_find_free: first number", 0x4e262f, {0xc7, 0x07}, 2, 1};
+const Immediate kRouteFiguresStored{"game_serialize: route_figures stored", 0x52ffd0, {0x68}, 1, 2000};
+const Immediate kRoutePathsStored{"game_serialize: route_paths stored", 0x52ffe1, {0x68}, 1, 500000};
+const Immediate kRouteFiguresRead{"game_serialize: route_figures read", 0x5307d0, {0x68}, 1, 2000};
+const Immediate kRoutePathsRead{"game_serialize: route_paths read", 0x5307e1, {0x68}, 1, 500000};
+constexpr int kLargerRoutes = 4000;
+// The test that a walk over every figure left at the game's end is seen: 0x54cc60 recounts the soldiers of each
+// formation (it clears the formations' counts at 0x11a2b08, then walks figures 1 .. the end and adds each soldier to
+// the formation at its +0x6a, writing the soldier's place at +0x6c) and runs twice in the game's 51-step cycle
+// (0x4f1583, 0x54c6fe), so with the figures moved up its end at 2,000 leaves every soldier out. A city with soldiers.
+const Immediate kSoldierWalkEnd{"0x54cc60: the figure walk's end", 0x54ce9f, {0x81, 0xfd}, 2, 8000};
+
+// The getter of a list's slot (__thiscall: this the vector, the number on the stack, ret 4; the building list's
+// vector at 0x8c7634, the figure list's at 0x10315dc): in the shift test, a number 1..K given to it is one the save
+// tool did not move (no slot of the city is below K + 1), so where it was called from is logged.
+const Site kListGet{"building_get", 0x47f1b0, {0xe8, 0x5b, 0x90, 0x07, 0x00, 0x8b, 0x4c, 0x24}};
+
+// The animals' search for a figure near them (vtable +0x168 of the nine animal classes; __thiscall, five arguments,
+// ret 0x14, the last one where the result goes): it walks the game's list of animals (0x13129a0, the animal figures
+// in number order) and writes the place in that list, from 0, where the figure number belongs; its two callers
+// (0x59e75d, 0x59e896) keep that place at the animal's +0xbc and give it to the figure getter as a figure number. A
+// city whose numbers are not moved reads the same figures the game reads; in the shift test figures 1..K are empty,
+// so there the place is moved up by K like every other figure number, and the animal reads what the game reads.
+const Site kAnimalNear{"animal_figure_near", 0x59dbd0, {0x83, 0xec, 0x08, 0x8b, 0x44, 0x24, 0x1c, 0x53}};
+
 using Create_fn = int(__fastcall *)(void *, void *, int, int, int, int, int);
 using Serialize_fn2 = void(__fastcall *)(void *, void *, void *);
 using Pop_fn = int(__fastcall *)(void *, void *);
 using Push_fn = void(__fastcall *)(void *, void *, int);
 using RouteFind_fn = int(__cdecl *)(int, int *);
 using SaveGame_fn2 = int(__cdecl *)(const char *);
+using ListGet_fn = void *(__fastcall *)(void *, void *, int);
+ListGet_fn o_ListGet;
+using AnimalNear_fn = char(__fastcall *)(void *, void *, int, int, int, int, int *);
+AnimalNear_fn o_AnimalNear;
 using TickAll_fn = void(__cdecl *)();
 using States_fn = void(__cdecl *)(int);
 TickAll_fn o_TickAll;
@@ -127,6 +182,17 @@ bool g_inUseLogged = false;
 int g_fullLines[3] = {};
 bool g_cutLogged = false;
 bool g_fillShort = false; // a figure list could not be filled to the larger count
+Shift g_shift;            // the shift test (ShiftNow)
+bool g_shiftSaveLogged = false;
+bool g_breakCounts = false; // a test that the comparison sees the figures past 2,000 left uncounted after a load
+
+using Rebuild_fn = void(__cdecl *)();
+Rebuild_fn o_Rebuild;
+Count_fn g_count = nullptr;
+EffectAdd_fn g_effectAdd = nullptr;
+RingClear_fn g_ringClear = nullptr;
+core::diag::Feature g_rebuildFeature{"larger tables: the figures past the game's count counted after a load "
+                                     "(games/emperor/larger_tables)"};
 
 DWORD Read(DWORD gameAddress)
 {
@@ -167,6 +233,18 @@ int RoutesInUseFrom(int first)
     return n;
 }
 
+// In use outside the game's numbers: with the shift test, below K + 1 as well as from K + the game's count on.
+int InUseOutside(DWORD list, int k, int count, DWORD inUse)
+{
+    const int below = InUseFrom(list, 1, inUse) - InUseFrom(list, k + 1, inUse);
+    return below + InUseFrom(list, k + count, inUse);
+}
+
+int RoutesInUseOutside(int k)
+{
+    return RoutesInUseFrom(1) - RoutesInUseFrom(k + 1) + RoutesInUseFrom(k + kRoutes);
+}
+
 const char *const kKinds[3] = {"buildings", "figures", "routes"};
 
 // The "full" record: the game's own search found no free number.
@@ -186,13 +264,15 @@ void TooLargeBody(void *p)
 void CheckBody(void *why)
 {
     const Extra e = Count();
+    const char *shifted = g_shift.Any() ? " (shift test: outside K + 1 .. K + the game's count)" : "";
     if (e.Any() && !g_inUseLogged) {
         g_inUseLogged = true;
-        core_log("larger tables: extra records in use %s: buildings %d, figures %d, routes %d",
-                 static_cast<const char *>(why), e.buildings, e.figures, e.routes);
+        core_log("larger tables: extra records in use %s: buildings %d, figures %d, routes %d%s",
+                 static_cast<const char *>(why), e.buildings, e.figures, e.routes, shifted);
     }
     else if (!e.Any()) {
-        core_log("larger tables: checked %s: no slot past the game's counts in use", static_cast<const char *>(why));
+        core_log("larger tables: checked %s: no slot past the game's counts in use%s", static_cast<const char *>(why),
+                 shifted);
     }
 }
 
@@ -288,11 +368,12 @@ int __fastcall Create_detour(void *self, void *, int kind, int x, int y, int inA
 {
     const bool capped = g_capped && self == At<void>(kBuildingList);
     DWORD end = 0;
-    if (capped) { // the list's end at the game's last slot while the game searches
+    if (capped) { // the list's end at the game's last slot (shifted: K + 4,000) while the game searches
         const Slots s = SlotsOf(kBuildingList);
+        const int last = kBuildings + g_shift.building;
         end = Read(kBuildingList + kEnd);
-        if (s.Length() > kBuildings) {
-            *At<volatile DWORD>(kBuildingList + kEnd) = reinterpret_cast<DWORD>(s.begin + kBuildings);
+        if (s.Length() > last) {
+            *At<volatile DWORD>(kBuildingList + kEnd) = reinterpret_cast<DWORD>(s.begin + last);
         }
     }
     const int made = Original(o_Create, kBuildingCreate)(self, nullptr, kind, x, y, inARow, number);
@@ -364,6 +445,201 @@ int __cdecl RouteFind_detour(int figure, int *out)
 int __cdecl SaveGame_detour(const char *path)
 {
     return SaveGameForTest(Original(o_SaveGame, kSaveGame), path);
+}
+
+char __fastcall AnimalNear_detour(void *self, void *, int a, int b, int c, int d, int *out)
+{
+    const char r = Original(o_AnimalNear, kAnimalNear)(self, nullptr, a, b, c, d, out);
+    ShiftAnimalPlace(out);
+    return r;
+}
+
+void *__fastcall ListGet_detour(void *self, void *, int number)
+{
+    void *const r = Original(o_ListGet, kListGet)(self, nullptr, number);
+    NoteStaleGet(self, number, __builtin_return_address(0));
+    return r;
+}
+
+// After the game's figure_free_queue_rebuild: what it does for 1..1,999, for the figures it does not walk.
+void CountFigure(int number, const BYTE *figure, Count_fn count, EffectAdd_fn effectAdd)
+{
+    count(number, 1);
+    if (figure[kFigureKind] == 1) {
+        effectAdd();
+    }
+}
+
+void RebuildBody(void *)
+{
+    const auto count = g_count ? g_count : reinterpret_cast<Count_fn>(kCountKind + g_imageShift);
+    const auto effectAdd = g_effectAdd ? g_effectAdd : reinterpret_cast<EffectAdd_fn>(kEffectAdd + g_imageShift);
+    const auto clear = g_ringClear ? g_ringClear : reinterpret_cast<RingClear_fn>(kRingClear + g_imageShift);
+    const Slots s = SlotsOf(kFigureList);
+    const int k = g_shift.figure;
+    const int first = k + 1, last = k + kFigures - 1; // the game's walk, shifted
+    if (k && s.Length() > last) {
+        // The game walked 1,999..1: all empty here, so its ring holds those numbers and nothing was counted. The same
+        // walk again on K + 1,999 .. K + 1, in the same order, after emptying the ring.
+        clear(At<void>(kFreeRing), nullptr);
+        for (int n = last; n >= first; --n) {
+            const BYTE *figure = reinterpret_cast<const BYTE *>(s.begin[n]);
+            if (!figure) {
+                continue;
+            }
+            if (figure[kFigureInUse] == 0) {
+                Original(o_Push, kFreePush)(At<void>(kFreeRing), nullptr, n);
+            }
+            else if (figure[kFigureInUse] != 2 && !g_breakCounts) {
+                CountFigure(n, figure, count, effectAdd);
+            }
+        }
+    }
+    else if (k) { // the list not filled past K + 1,999: the ring keeps the game's 1 .. 1,999, the run will differ
+        core_log("limit shift: after a load the figure list has %d slots, not past %d: the ring not rebuilt",
+                 s.Length(), last);
+    }
+    if (g_breakCounts) { // the test that the comparison sees uncounted figures: only the game's own walk counts
+        return;
+    }
+    // The figures the game's walk never reaches (from 2,000 on; shifted: below K + 1 and from K + 2,000 on): in use
+    // ones counted as the game counts its own. None in a city within the game's counts.
+    for (int n = s.Length() - 1; n >= 1; --n) {
+        if (k ? n >= first && n <= last : n < kFigures) {
+            continue;
+        }
+        const BYTE *figure = reinterpret_cast<const BYTE *>(s.begin[n]);
+        if (figure && figure[kFigureInUse] != 0 && figure[kFigureInUse] != 2) {
+            CountFigure(n, figure, count, effectAdd);
+        }
+    }
+}
+
+void __cdecl Rebuild_detour()
+{
+    Original(o_Rebuild, kRebuild)();
+    AfterRebuild();
+}
+
+bool ImmediateMatches(const Immediate &i, DWORD now)
+{
+    const BYTE *p = At<const BYTE>(i.address);
+    DWORD value;
+    std::memcpy(&value, p + i.codeBytes, 4);
+    return std::memcmp(p, i.code, i.codeBytes) == 0 && value == now;
+}
+
+bool SetImmediate(const Immediate &i, DWORD value)
+{
+    return PatchCode(i.address + i.codeBytes + g_imageShift, reinterpret_cast<const BYTE *>(&value), 4);
+}
+
+// A test variable's value without the trailing spaces the test runner pads it with (every run gets the same
+// environment, set or not, so that the game's memory is laid out alike); 0 when missing, -1 when too long.
+constexpr DWORD kShiftVarChars = 1024;
+int ShiftVar(const wchar_t *name, wchar_t (&v)[kShiftVarChars])
+{
+    DWORD n = GetEnvironmentVariableW(name, v, kShiftVarChars);
+    if (n >= kShiftVarChars) {
+        return -1;
+    }
+    while (n > 0 && v[n - 1] == L' ') {
+        --n;
+    }
+    v[n] = 0;
+    return static_cast<int>(n);
+}
+
+// The environment's "<buildings K>,<figures K>,<routes K>"; false when not asked for (missing or only spaces).
+bool ShiftAsked(Shift *k, bool *valid)
+{
+    *valid = false;
+    static wchar_t v[kShiftVarChars];
+    const int n = ShiftVar(L"IMPRESSIONS_LIMIT_SHIFT", v);
+    if (n <= 0) {
+        return n != 0;
+    }
+    int b = 0, f = 0, r = 0;
+    wchar_t tail[2];
+    if (std::swscanf(v, L"%d,%d,%d%1ls", &b, &f, &r, tail) != 3) {
+        return true;
+    }
+    k->building = b, k->figure = f, k->route = r;
+    // Each K 0 (that kind not moved) or at least the game's count, so that the moved numbers never meet the game's own
+    // (the walk after a load counts 1 .. 1,999 itself); K + the game's count - 1 within the larger counts (16,000,
+    // 8,000, 4,000).
+    const auto apart = [](int kk, int count) { return kk == 0 || kk >= count; };
+    *valid = apart(b, kBuildings) && apart(f, kFigures) && apart(r, kRoutes) && b + kBuildings <= 16000 &&
+             f + kFigures <= kMoreFigures && r + kRoutes <= kLargerRoutes && k->Any();
+    return true;
+}
+
+bool BreakAsked(const wchar_t *what)
+{
+    static wchar_t v[kShiftVarChars];
+    return ShiftVar(L"IMPRESSIONS_LIMIT_SHIFT_BREAK", v) > 0 && std::wcscmp(v, what) == 0;
+}
+
+// The shift test on, after the hooks (capped only). Every place checked first; nothing written when one differs.
+void StartShift()
+{
+    Shift k;
+    bool valid = false;
+    if (!ShiftAsked(&k, &valid)) {
+        return;
+    }
+    if (!g_capped || !valid) {
+        core_log("limit shift: off: IMPRESSIONS_LIMIT_SHIFT needs IMPRESSIONS_LIMIT_TABLES=enlarged_capped and "
+                 "\"<buildings K>,<figures K>,<routes K>\" within the larger counts");
+        return;
+    }
+    const DWORD routeBoundNow = kRouteBoundGame; // the capped variant put it back
+    const Immediate *places[] = {&kBuildingStart,      &kRouteStart,        &kRouteFiguresStored,
+                                 &kRoutePathsStored,    &kRouteFiguresRead,  &kRoutePathsRead};
+    for (const Immediate *i : places) {
+        if (!ImmediateMatches(*i, i->game)) {
+            core_log("limit shift: off: %s at 0x%lx is not the known code", i->name,
+                     static_cast<unsigned long>(i->address));
+            return;
+        }
+    }
+    DWORD bound;
+    std::memcpy(&bound, At<const BYTE>(kRouteBound), 4);
+    if (bound != routeBoundNow) {
+        core_log("limit shift: off: the route search's bound is not the game's");
+        return;
+    }
+    const bool breakWalk = BreakAsked(L"walk");
+    if (breakWalk && !ImmediateMatches(kSoldierWalkEnd, kSoldierWalkEnd.game)) {
+        core_log("limit shift: off: %s at 0x%lx is not the known code", kSoldierWalkEnd.name,
+                 static_cast<unsigned long>(kSoldierWalkEnd.address));
+        return;
+    }
+    bool ok = SetImmediate(kBuildingStart, k.building + 1);
+    ok = SetImmediate(kRouteStart, k.route + 1) && ok;
+    const DWORD shiftedBound = k.route + kRouteBoundGame;
+    ok = PatchCode(kRouteBound + g_imageShift, reinterpret_cast<const BYTE *>(&shiftedBound), 4) && ok;
+    ok = SetImmediate(kRouteFiguresStored, kLargerRoutes * 2) && ok;
+    ok = SetImmediate(kRoutePathsStored, kLargerRoutes * 500) && ok;
+    ok = SetImmediate(kRouteFiguresRead, kLargerRoutes * 2) && ok;
+    ok = SetImmediate(kRoutePathsRead, kLargerRoutes * 500) && ok;
+    if (breakWalk) {
+        ok = SetImmediate(kSoldierWalkEnd, kFigures) && ok;
+    }
+    if (!ok) {
+        const BYTE never[] = {0xb8, 1, 0, 0, 0, 0xc3}; // mov eax, 1; ret
+        PatchCode(kSaveGame.address + g_imageShift, never, sizeof(never));
+        core_log("limit shift: a place could not be written: this run never saves a game");
+        return;
+    }
+    g_shift = k;
+    g_breakCounts = BreakAsked(L"counts");
+    core_log("limit shift: on (buildings %d, figures %d, routes %d): numbers from K + 1, the route save items %d "
+             "records%s",
+             k.building, k.figure, k.route, kLargerRoutes,
+             g_breakCounts ? "; broken on purpose: after a load only the game's own walk (1..1,999) counts figures"
+             : breakWalk   ? "; broken on purpose: the walk of 0x54cc60 ends at the game's 2,000"
+                           : "");
 }
 
 void TickIndexBack()
@@ -461,7 +737,7 @@ bool SitesMatch()
 {
     for (const Site *s : {&kBuildingCreate, &kBuildingSerialize, &kFigureSerialize, &kFiguresRead, &kFreePop,
                           &kFreePush, &kRouteFindFree, &kSaveGame, &kFigureTickAll, &kFigureStates,
-                          &kRowOfNumbers}) {
+                          &kRowOfNumbers, &kRebuild}) {
         if (!Matches(*s)) {
             core_log("larger tables: %s at 0x%lx does not match the known Emperor.exe", s->name,
                      static_cast<unsigned long>(s->address));
@@ -551,6 +827,7 @@ void Attach(bool capped)
     ok = Install(kSaveGame, &SaveGame_detour, o_SaveGame) && ok;
     ok = Install(kFigureTickAll, &TickAll_detour, o_TickAll) && ok;
     ok = Install(kFigureStates, &States_detour, o_States) && ok;
+    ok = Install(kRebuild, &Rebuild_detour, o_Rebuild) && ok;
     ok = PutBufferLengths() && ok;
     g_attached = true;
     if (!ok) {
@@ -564,6 +841,71 @@ void Attach(bool capped)
              "the figure list to %d, figure numbers from %d only when the game's ring is empty%s, a larger city is "
              "not saved",
              kBuildings, kFigures, kMoreFigures, kFigures, capped ? " (capped: never; the game's counts only)" : "");
+    StartShift();
+    if (g_shift.Any()) {
+        // The getter's calls with an old number, logged before the test save: only when asked, since the hook on so
+        // common a function changes how the shifted run goes (the comparison run must differ from the base run in
+        // nothing but the numbers).
+        static wchar_t watch[kShiftVarChars];
+        if (ShiftVar(L"IMPRESSIONS_LIMIT_SHIFT_WATCH", watch) > 0) {
+            const bool in = Matches(kListGet) && Install(kListGet, &ListGet_detour, o_ListGet);
+            core_log("limit shift: the list getter %s (this run is not one to compare)",
+                     in ? "watched for numbers 1..K" : "not watched (no hook)");
+        }
+        const bool animals = Matches(kAnimalNear) && Install(kAnimalNear, &AnimalNear_detour, o_AnimalNear);
+        if (!animals) { // the animals would read empty figures: no test save from this run
+            const BYTE never[] = {0xb8, 1, 0, 0, 0, 0xc3}; // mov eax, 1; ret
+            PatchCode(kSaveGame.address + g_imageShift, never, sizeof(never));
+        }
+        core_log("limit shift: %s", animals ? "the animals' place in their list moved up by K as a figure number"
+                                            : "the animals' search could not be hooked: this run never saves a game");
+    }
+}
+
+Shift ShiftNow()
+{
+    return g_shift;
+}
+
+void AfterRebuild()
+{
+    if (g_attached && core::diag::Enabled(g_rebuildFeature)) {
+        core::diag::Guarded(g_rebuildFeature, &RebuildBody, nullptr);
+    }
+}
+
+void SetShiftForTest(Shift k)
+{
+    g_shift = k;
+}
+
+bool UncutForTest()
+{
+    return g_uncut;
+}
+
+bool ShiftAskedForTest(Shift *k, bool *valid)
+{
+    return ShiftAsked(k, valid);
+}
+
+bool BreakAskedForTest(const wchar_t *what)
+{
+    return BreakAsked(what);
+}
+
+#ifdef LARGER_TABLES_TEST_ENTRIES
+void StartShiftForTest()
+{
+    StartShift();
+}
+#endif
+
+void SetRebuildForTest(Count_fn count, EffectAdd_fn effectAdd, RingClear_fn clear)
+{
+    g_count = count;
+    g_effectAdd = effectAdd;
+    g_ringClear = clear;
 }
 
 void AttachFullRecord()
@@ -592,8 +934,9 @@ void TickCheck()
 
 Extra Count()
 {
-    return {InUseFrom(kBuildingList, kBuildings, kBuildingInUse), InUseFrom(kFigureList, kFigures, kFigureInUse),
-            RoutesInUseFrom(kRoutes)};
+    const Shift k = g_shift;
+    return {InUseOutside(kBuildingList, k.building, kBuildings, kBuildingInUse),
+            InUseOutside(kFigureList, k.figure, kFigures, kFigureInUse), RoutesInUseOutside(k.route)};
 }
 
 bool TooLargeToSave()
@@ -633,7 +976,11 @@ int FreeFigureNumber(int ringAnswer)
 
 bool KeepsFigureNumber(int number)
 {
-    return number < kFigures;
+    const int k = g_shift.figure;
+    if (k == 0) {
+        return number < kFigures;
+    }
+    return number > k && number < k + kFigures; // the shift test: the game's 1..1,999 as K + 1 .. K + 1,999
 }
 
 void FillFigureList(DWORD listObject)
@@ -663,7 +1010,8 @@ void NoteRoute(int number)
 void ForgetForTest(bool capped)
 {
     g_everBuilding = g_everFigure = g_everRoute = false;
-    g_refused = g_uncut = g_cutLogged = g_inUseLogged = g_fillShort = false;
+    g_refused = g_uncut = g_cutLogged = g_inUseLogged = g_fillShort = g_shiftSaveLogged = g_breakCounts = false;
+    g_shift = Shift{};
     g_attached = true;
     g_capped = capped;
     g_fullLines[0] = g_fullLines[1] = g_fullLines[2] = 0;
@@ -707,12 +1055,141 @@ void __fastcall FigureSerializeForTest(void *list, void *, void *archive)
     FigureSerialize_detour(list, nullptr, archive);
 }
 
+namespace {
+struct StaleGet {
+    DWORD at; // the return address, as an Emperor.exe address
+    int list; // 0 buildings, 1 figures
+    long count;
+    int first, last;
+};
+constexpr int kStaleGets = 128;
+StaleGet g_staleGets[kStaleGets];
+int g_staleUsed = 0;
+long g_staleLost = 0;
+} // namespace
+
+void NoteStaleGet(const void *list, int number, const void *at)
+{
+    if (!g_shift.Any() || number < 1) {
+        return;
+    }
+    int which;
+    if (list == At<const void>(kBuildingList + 4) && number <= g_shift.building) {
+        which = 0;
+    }
+    else if (list == At<const void>(kFigureList + 4) && number <= g_shift.figure) {
+        which = 1;
+    }
+    else {
+        return;
+    }
+    const DWORD where = reinterpret_cast<DWORD>(at) - g_imageShift;
+    for (int i = 0; i < g_staleUsed; ++i) {
+        StaleGet &s = g_staleGets[i];
+        if (s.at == where && s.list == which) {
+            ++s.count;
+            s.last = number;
+            return;
+        }
+    }
+    if (g_staleUsed < kStaleGets) {
+        g_staleGets[g_staleUsed++] = {where, which, 1, number, number};
+    }
+    else {
+        ++g_staleLost;
+    }
+}
+
+void LogStaleGets()
+{
+    if (!g_shift.Any() || (!o_ListGet && !g_staleUsed)) { // not watched
+        return;
+    }
+    if (g_staleUsed == 0) {
+        core_log("limit shift: no number 1..K was given to the list getter");
+    }
+    for (int i = 0; i < g_staleUsed; ++i) {
+        const StaleGet &s = g_staleGets[i];
+        core_log("limit shift: a number 1..K given to the %s getter from 0x%lx: %ld time(s), first %d, last %d",
+                 s.list ? "figure" : "building", static_cast<unsigned long>(s.at), s.count, s.first, s.last);
+    }
+    if (g_staleLost) {
+        core_log("limit shift: %ld more from places past the first %d not kept", g_staleLost, kStaleGets);
+    }
+}
+
+void ShiftAnimalPlace(int *out)
+{
+    if (g_shift.Any() && out && *out > 0) {
+        *out += g_shift.figure;
+    }
+}
+
+int StaleGetPlacesForTest(long *calls)
+{
+    long n = 0;
+    for (int i = 0; i < g_staleUsed; ++i) {
+        n += g_staleGets[i].count;
+    }
+    *calls = n;
+    return g_staleUsed;
+}
+
+void ForgetStaleGetsForTest()
+{
+    g_staleUsed = 0;
+    g_staleLost = 0;
+}
+
 int SaveGameForTest(SaveGame_fn game, const char *path)
 {
     g_refused = false;
+    if (g_shift.Any() && g_uncut) { // the shift test's own save: numbers past the game's counts on purpose
+        if (!g_shiftSaveLogged) {
+            g_shiftSaveLogged = true;
+            core_log("limit shift: the test save is written whole, past the game's counts");
+        }
+        LogStaleGets();
+        if (core::diag::Enabled(g_checkFeature)) {
+            core::diag::Guarded(g_checkFeature, &CheckBody, const_cast<char *>("before a save"));
+        }
+        return game(path);
+    }
+    if (g_shift.Any()) {
+        // Any other save of the shift test (an autosave, the player's): its numbers are past the game's counts, so
+        // it goes whole to a scratch file in the same folder, never to the name asked for. The game's save still
+        // runs, because storing changes the city too (it clears a hero whose figure is gone, for one) and the run
+        // it is compared with saves at that point; no notice, which that run does not post either. Logged, to be
+        // counted against that run's saves.
+        char scratch[MAX_PATH] = {};
+        const char *name = path ? path : "";
+        size_t dir = 0;
+        for (size_t i = 0; name[i]; ++i) {
+            if (name[i] == '\\' || name[i] == '/') {
+                dir = i + 1;
+            }
+        }
+        static const char kScratch[] = "limit_shift_scratch.sav";
+        if (dir + sizeof(kScratch) > sizeof(scratch)) {
+            core_log("limit shift: \"%s\" was not saved: the path is too long for the scratch file", name);
+            return 1;
+        }
+        std::memcpy(scratch, name, dir);
+        std::memcpy(scratch + dir, kScratch, sizeof(kScratch));
+        core_log("limit shift: \"%s\" written to \"%s\" instead: the shift test keeps only its test save", name,
+                 scratch);
+        const bool uncut = g_uncut;
+        g_uncut = true;
+        const int r = game(scratch);
+        g_uncut = uncut;
+        return r;
+    }
     if (!TooLargeToSave()) {
         if (core::diag::Enabled(g_checkFeature)) {
             core::diag::Guarded(g_checkFeature, &CheckBody, const_cast<char *>("before a save"));
+        }
+        if (g_capped && !g_uncut) { // the shift test's baseline: its saves counted against the refusals above
+            core_log("larger tables: \"%s\" saved", path ? path : "");
         }
         return game(path);
     }

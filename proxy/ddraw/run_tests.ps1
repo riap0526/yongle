@@ -34,6 +34,8 @@
 #   test_display_dialog core/options/display_dialog: the Display options dialog on a fake game layer (scale steps,
 #               what it draws, its buttons, Cancel / OK / closed without OK) (no DLL; writes and removes engine.ini)
 #   test_ini   core/settings/ini_text: changing values in the ini, keeping everything else (no DLL)
+#   test_lang  core/lang: the language folder's file checks, pack.ini, the choice of a folder, the redirection (no
+#              DLL; makes and removes test_lang_tmp\)
 #   test_settings the settings model: load, requests, callbacks, saving (no DLL; rewrites the ini next to it,
 #               which is put back to the default at the end)
 #   test_scroll core/scroll: cruise speed, easing, stop (no DLL; ~4 s)
@@ -177,6 +179,7 @@ Run 'test_save_host' 'emulated' @()
 Run 'test_save_minimap' 'emulated' @()
 Run 'test_display_dialog' 'emulated' @()
 Run 'test_ini' 'emulated' @()
+Run 'test_lang' 'emulated' @()
 Run 'test_settings' 'emulated' @()
 Run 'test_scroll' 'emulated' @()
 Run 'test_camera' 'emulated' @()

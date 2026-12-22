@@ -26,6 +26,8 @@ namespace pm = core::options::pause_menu;
 const Site kModalDialog{"modal_dialog_run", 0x5bfe60, {0x83, 0xec, 0x20, 0x53, 0x33, 0xc0, 0xa0, 0x45}};
 using ModalDialog_fn = int(__cdecl *)(const char *title, const char *text, int buttons);
 constexpr int kYesNo = 4, kYes = 6;
+// Buttons 0: one OK (modal_dialog_draw 0x5bfa00 takes 0 as its single-button layout, the game's text 18 / 3).
+constexpr int kOkOnly = 0;
 // What file_menu_leave_game 0x4493c0 calls after Yes: back to the main menu (or the campaign menu) / replay.
 const Site kLeaveToMenu{"leave_to_main_menu", 0x401260, {0x53, 0xe8, 0x5a, 0x78, 0x00, 0x00, 0x8b, 0xc8}};
 const Site kReplay{"replay_map", 0x42f500, {0x68, 0xea, 0xe2, 0x0d, 0x01, 0xe8, 0x36, 0x0a}};
@@ -47,6 +49,7 @@ const Site kTextWidth{"text_get_width", 0x527a80, {0x51, 0x53, 0x55, 0x56, 0x57,
 using TextWidth_fn = int(__cdecl *)(const char *text, int font);
 using ImageGetId_fn = int(__thiscall *)(void *, int);
 const DWORD kImageGetId = 0x408170, kImages = 0x1c42130;
+const Site kImageGetIdSite{"image_get_id", 0x408170, {0x56, 0x57, 0x8b, 0x7c, 0x24, 0x0c, 0x8b, 0xc7}};
 constexpr int kTitleFont = 0x1e1c, kTextFont = 0x1e14;
 // lang_get_string 0x5278b0 (__cdecl(group, index); hooked by options_entry, which passes the game's texts on).
 const DWORD kLangString = 0x5278b0;
@@ -357,6 +360,19 @@ bool Attach()
              "asks before quitting on the main menu and opens the pause menu on the city screen; confirmations take "
              "Esc as No");
     return true;
+}
+
+bool OkBoxMatches()
+{
+    return MatchesInCopy(kModalDialog) && MatchesInCopy(kTextWidth) && MatchesInCopy(kImageGetIdSite);
+}
+
+void OkBox(const char *title0, const char *text0)
+{
+    std::string title = title0, text = text0;
+    pm::LayOutConfirm(Box(), &title, &text, 0);
+    Function<ModalDialog_fn>(kModalDialog)(title.c_str(), text.c_str(), kOkOnly);
+    *kModalSeen = 0; // the mouse buttons' state, cleared as the game's own callers do after a box
 }
 
 bool Available()

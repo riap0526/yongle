@@ -13,6 +13,12 @@ namespace emperor::game_menu {
 bool Attach();    // after options_window, before options_entry (its File menu asks Available)
 bool Available(); // the confirmations and the game's functions are there (bytes checked)
 
+// The game's own box (modal_dialog_run) with one OK button, laid out as our confirmations; whatever the state of Esc
+// and the pause menu above (games/emperor/mp_entry). OkBoxMatches: the box's and the measuring functions' bytes are
+// the expected ones. OkBox returns when OK (or Esc) is pressed.
+bool OkBoxMatches();
+void OkBox(const char *title, const char *text);
+
 // The keys translator's Esc (a WM_KEYDOWN of VK_ESCAPE): true when handled here (the game does not get it).
 bool Escape(LPARAM lparam);
 

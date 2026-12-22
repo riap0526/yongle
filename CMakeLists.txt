@@ -165,6 +165,10 @@ set(CORE_SOURCES
     src/core/settings/settings.cpp
     src/core/settings/ini_text.cpp
     src/core/settings/intro_movie.cpp
+    src/core/lang/eng_check.cpp
+    src/core/lang/pack.cpp
+    src/core/lang/hooks.cpp
+    src/core/lang/glyphs.cpp
 )
 # core/options/save_host and what it needs, for the offline tests that build it (with a game layer or a fake one).
 set(SAVE_HOST_SOURCES src/core/options/save_host.cpp src/core/options/save_window.cpp src/core/options/save_files.cpp
@@ -607,6 +611,13 @@ target_link_options(test_files PRIVATE -static)
 add_executable(test_ini proxy/ddraw/test_ini.cpp src/core/settings/ini_text.cpp)
 target_include_directories(test_ini PRIVATE src)
 target_link_options(test_ini PRIVATE -static)
+
+# Offline test of core/lang (the language folder: the file checks, pack.ini, the choice, the redirection).
+add_executable(test_lang proxy/ddraw/test_lang.cpp src/core/lang/eng_check.cpp src/core/lang/pack.cpp src/core/lang/glyphs.cpp src/core/diag/guard.cpp src/core/hook/hook.cpp
+    src/core/settings/ini_text.cpp src/core/log.cpp)
+target_include_directories(test_lang PRIVATE src)
+target_link_options(test_lang PRIVATE -static)
+target_link_libraries(test_lang PRIVATE minhook)
 
 # Offline test of the settings model (core/settings + core/config): load, requests, callbacks, saving.
 add_executable(test_settings proxy/ddraw/test_settings.cpp src/core/config.cpp src/core/log.cpp src/core/diag/guard.cpp

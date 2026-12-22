@@ -20,4 +20,13 @@ using core::site::PatchCode;
 using core::site::Site;
 using core::site::Var;
 
+// Matches for code that is only called or patched by hand (no MinHook): the same byte check, made
+// where g_imageShift puts the game, so the offline tests' copy of the game is checked too (0 in the game).
+inline bool MatchesInCopy(const Site &s)
+{
+    BYTE expect[sizeof(s.expect)];
+    core::site::Expected(s.address, s.expect, expect, sizeof(expect));
+    return std::memcmp(reinterpret_cast<const void *>(s.address + g_imageShift), expect, sizeof(expect)) == 0;
+}
+
 } // namespace emperor

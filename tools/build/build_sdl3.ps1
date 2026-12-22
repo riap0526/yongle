@@ -8,6 +8,13 @@ param(
     [string]$CMake = 'C:\tools\cmake-4.4.4-windows-x86_64\bin\cmake.exe'
 )
 $ErrorActionPreference = 'Stop'
+# A parallel build (-j 8) at below normal priority, so that the machine's user and a game run keep the CPU they
+# need; the compilers started from here inherit it. The output does not depend on it.
+# Put back when the script ends (also on exit or an error): run with & from another script or a terminal, it shares
+# that PowerShell process, whose later commands must not stay lowered.
+$priorityWas = (Get-Process -Id $PID).PriorityClass
+if ($env:IMPRESSIONS_TOOL_PRIORITY -ne 'normal') { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' }
+try {
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..') # this script is in tools\build\
 $build = Join-Path $root 'build\sdl3-i686'
 $install = Join-Path $root 'build\sdl3-i686-install'
@@ -23,3 +30,4 @@ if ($LASTEXITCODE -ne 0) { throw "configure failed ($LASTEXITCODE)" }
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 & $CMake --install $build
 if ($LASTEXITCODE -ne 0) { throw "install failed ($LASTEXITCODE)" }
+} finally { (Get-Process -Id $PID).PriorityClass = $priorityWas }

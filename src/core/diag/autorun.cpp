@@ -476,6 +476,11 @@ void TraceMessages()
             g_leftX = g_script.traceClickX;
             g_leftY = g_script.traceClickY;
         }
+        else if (tracing && g_script.traceClickGame && g_game.messageClick) {
+            // The game layer reads the button from the game's memory at this frame: the same state gives the same
+            // point in two runs. None for this screen: the right clicks go on.
+            left = g_game.messageClick(&g_leftX, &g_leftY);
+        }
         else if (!tracing && g_game.messageClick) {
             left = g_game.messageClick(&g_leftX, &g_leftY);
         }
@@ -491,10 +496,14 @@ void TraceMessages()
         return;
     }
     if (g_traceClicks <= 20 || g_traceClicks % 100 == 0) {
-        char what[160];
+        char what[200];
+        char at[64] = "";
+        if (left) {
+            std::snprintf(at, sizeof(at), " at the %s point (%ld, %ld)",
+                          tracing && g_script.traceClick ? "script's" : "game's", g_leftX, g_leftY);
+        }
         std::snprintf(what, sizeof(what), "%s: %s click%s (screen 0x%02x for %ld frames)", tracing ? "trace" : "wait game",
-                      left ? "left" : "right", left ? (tracing ? " at the script's point" : " at the game's point") : "",
-                      g_game.screen(), g_offCity);
+                      left ? "left" : "right", at, g_game.screen(), g_offCity);
         LogGameState(what);
     }
     if (tracing) {
@@ -591,6 +600,7 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
     out->trace = core::diag::trace::Config{};
     out->traceClick = false;
     out->traceClickX = out->traceClickY = 0;
+    out->traceClickGame = false;
     int lineNo = 0;
     const char *p = text;
     while (*p) {
@@ -681,9 +691,14 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
                 s.name += (k > 2 ? " " : "") + w[k];
             }
         }
-        else if (w[0] == "trace" && w.size() == 4 && w[1] == "click" && !out->traceClick &&
+        else if (w[0] == "trace" && w.size() == 4 && w[1] == "click" && !out->traceClick && !out->traceClickGame &&
                  Number(w[2], &out->traceClickX) && Number(w[3], &out->traceClickY)) {
             out->traceClick = true;
+            continue;
+        }
+        else if (w[0] == "trace" && w.size() == 3 && w[1] == "click" && w[2] == "game" && !out->traceClick &&
+                 !out->traceClickGame) {
+            out->traceClickGame = true;
             continue;
         }
         else if (w[0] == "trace" && w.size() == 5 && w[1] == "poke") {
@@ -719,7 +734,7 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
         *error = "no steps";
         return false;
     }
-    if ((!out->trace.pokes.empty() || out->traceClick) && !out->trace.on) {
+    if ((!out->trace.pokes.empty() || out->traceClick || out->traceClickGame) && !out->trace.on) {
         *error = "trace poke or trace click without a trace line";
         return false;
     }
@@ -760,6 +775,13 @@ bool StartWith(const Game &game, const char *scriptText, const Hooks &hooks)
         g_on = false;
         g_state = "error";
         core_log("AUTORUN: error: the script: %s; the game runs as without it", error.c_str());
+        return false;
+    }
+    if (g_script.traceClickGame && !game.messageClick) {
+        g_on = false;
+        g_state = "error";
+        core_log("AUTORUN: error: the script: trace click game, but the game layer gives no message point; the game "
+                 "runs as without it");
         return false;
     }
     g_on = true;

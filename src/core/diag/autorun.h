@@ -46,6 +46,10 @@
 //   trace click <x> <y>  while the trace records: a message that two right clicks did not close (one with buttons)
 //                        gets a left click at that point of the display mode (its button), the mouse moved back after
 //                        it; also an event in the trace
+//   trace click game     the same, at the point the game layer gives at that frame (Game::messageClick; its own
+//                        choice of button, read from the game's memory, so it follows the message and the display
+//                        mode). When the game layer gives none for the screen open, the right clicks go on. One of
+//                        the two forms, once; with "trace click game" a game layer without messageClick is an error
 // While the script runs the game sees no real mouse: its cursor stays where the script last put it (the middle of the
 // screen at first) and the real mouse messages do not reach it (core/display HoldMouse), so a player's mouse cannot
 // disturb a run, nor the cursor at a screen edge scroll the city and stop its ticks.
@@ -79,9 +83,10 @@ struct Game {
     // (why for the log).
     const char *waits = nullptr;
     int (*wait)(const char *name, char *why, int size) = nullptr;
-    // Optional: while a "wait game" step waits, the point on the display mode to left-click when two right clicks
-    // did not close a screen other than the city (e.g. a message with buttons): false when the game layer knows
-    // none. Called on the game thread after the game's frame.
+    // Optional: while a "wait game" step waits, or a trace records with "trace click game", the point on the display
+    // mode to left-click when two right clicks did not close a screen other than the city (e.g. a message with
+    // buttons): false when the game layer knows none. Called on the game thread after the game's frame; it only
+    // reads the game's memory.
     bool (*messageClick)(long *x, long *y) = nullptr;
 };
 
@@ -103,6 +108,7 @@ struct Script {
     core::diag::trace::Config trace; // trace.on: the script has a "trace" line
     bool traceClick = false;         // "trace click <x> <y>": where a message that two right clicks did not close is
     long traceClickX = 0, traceClickY = 0; // clicked (mode pixels)
+    bool traceClickGame = false;     // "trace click game": there, at the game layer's point (traceClick false)
 };
 
 // Reads the script text; the main menu and city names become the game's screen numbers; "game <action>" must name

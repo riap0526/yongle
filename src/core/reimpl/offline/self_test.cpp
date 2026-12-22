@@ -29,6 +29,7 @@ constexpr DWORD kCode = kBase + 0x1000, kImports = kBase + 0x2000, kData = kBase
 // its name), then KERNEL32.dll!HeapAlloc and HeapFree (their sizes from the build's table).
 constexpr DWORD kIat = kImports + 0x100, kIatGamma = kIat + 8, kIatAlloc = kImports + 0x110;
 constexpr DWORD kImageBranch = kCode + 0x30; // image_branch (below)
+constexpr DWORD kImageIndex = kCode + 0x60;  // image_index (below)
 constexpr DWORD kOtherPage = kData + 0x4000; // a page with nothing declared in it
 
 volatile u32 *D()
@@ -101,6 +102,22 @@ std::vector<u8> FakeExe(bool conflicting = false)
     const u8 branch[] = {0x8b, 0x44, 0x24, 0x04, 0x83, 0xf8, 0x64, 0x7c, 0x06, 0xb8, 0x01, 0x00, 0x00, 0x00,
                          0xc3, 0x85, 0xc0, 0x75, 0x03, 0x8b, 0x00, 0xc3, 0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3};
     std::memcpy(&f[0x230], branch, sizeof(branch));
+    // +0x1060 image_index (__cdecl, 1): mov eax, [esp+4]; lea eax, [eax+eax*2+1]; ret (3 x index + 1, any index).
+    const u8 index[] = {0x8b, 0x44, 0x24, 0x04, 0x8d, 0x44, 0x40, 0x01, 0xc3};
+    std::memcpy(&f[0x260], index, sizeof(index));
+    // Its two call sites, never run: +0x1100 push 0; call image_index (the call at +0x1102); +0x1110 push 3; call
+    // image_index (at +0x1112). +0x1120: call image_branch, whose address .rdata also holds (+0x21f0).
+    const auto callAt = [&f](size_t at, DWORD target) {
+        f[at] = 0xe8;
+        Put32(f, at + 1, target - (kBase + static_cast<DWORD>(at) + 0x1000 - 0x200 + 5));
+    };
+    f[0x300] = 0x6a;
+    f[0x301] = 0x00;
+    callAt(0x302, kImageIndex);
+    f[0x310] = 0x6a;
+    f[0x311] = 0x03;
+    callAt(0x312, kImageIndex);
+    callAt(0x320, kImageBranch);
     // .rdata: two descriptors (fake.dll: lookup +0x80, name +0x60, slots +0x100; KERNEL32.dll: lookup +0x90, name
     // +0x70, slots +0x110), then the names.
     const size_t r = 0x400;
@@ -125,6 +142,7 @@ std::vector<u8> FakeExe(bool conflicting = false)
     std::memcpy(&f[r + 0xb2], "beta", 4);
     std::memcpy(&f[r + 0xc2], "_gamma@8", 8);
     std::memcpy(&f[r + 0xd2], "HeapAlloc", 9);
+    Put32(f, r + 0x1f0, kImageBranch); // (image_branch's address as a value: a call through a pointer)
     if (conflicting) {
         std::memcpy(&f[r + 0xe2], "_HeapFree@8", 11);
     }
@@ -1545,6 +1563,30 @@ void GenEntry(Feed &f)
         }
     }
 }
+// image_index's ours: right for 0 .. 3 only (a table of four, 0 outside it, where the original goes on counting); and
+// one wrong at 2.
+int __cdecl IndexOurs(int i)
+{
+    static const int kTable[4] = {1, 4, 7, 10};
+    return i < 0 || i > 3 ? 0 : kTable[i];
+}
+int __cdecl IndexWrongAt2(int i)
+{
+    return i == 2 ? 0 : IndexOurs(i);
+}
+// image_index's inputs: 0 .. 3; with g_indexOut, one input of 4 as well.
+bool g_indexOut = false;
+void GenIndex(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = g_indexOut && i == 7 ? 4 : f.Rnd(0, 3);
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+
 // Judgements of the state: the slot in range; never; one that writes the memory (refused).
 bool SlotInRange(Feed &f, const Input &)
 {
@@ -3992,6 +4034,219 @@ int SelfTest()
         v = Run({entry("entries_typo")}, &t, o);
         Row("entries for a name no registration has: INVALID",
             v.kind == Verdict::kInvalid && Has(v.line, "entries_typ0, which is no registration of the build"), t);
+    }
+    // ---- an argument the game only gives as lo .. hi, each call site read (ArgRange): the end values kept inside it
+    {
+        const auto report = [](const char *name, int lo, int hi) {
+            return std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"") + name +
+                   "\",\"calls\":[9,0],\"arg_min\":[" + std::to_string(lo) + "],\"arg_max\":[" + std::to_string(hi) +
+                   "]}]}\n";
+        };
+        const auto index = [](const char *name, int (*ours)(int) = &IndexOurs) {
+            return TestFunction{RegAt(name, kImageIndex, reinterpret_cast<const void *>(ours), Cdecl(1), Kind::kPure, 0),
+                                GenIndex};
+        };
+        const DWORD site1 = kCode + 0x102, site2 = kCode + 0x112;
+        static const CallSite kSites[] = {{kCode + 0x102, "pushes 0"}, {kCode + 0x112, "pushes 3"}};
+        static const CallSite kOneSite[] = {{kCode + 0x102, "pushes 0"}};
+        static const CallSite kNotACall[] = {
+            {kCode + 0x102, "pushes 0"}, {kCode + 0x112, "pushes 3"}, {kCode + 0x104, "not a call"}};
+        static const CallSite kNoReading[] = {{kCode + 0x102, "pushes 0"}, {kCode + 0x112, ""}};
+        static const CallSite kTwice[] = {{kCode + 0x102, "pushes 0"}, {kCode + 0x112, "pushes 3"}, {kCode + 0x102, "again"}};
+        static const CallSite kBranchSite[] = {{kCode + 0x120, "a call of image_branch"}};
+        g_count = 200;
+        TestOptions o;
+        o.gameRanges = report("range_declared", 0, 3);
+        o.argRanges = {{"range_declared", 0, 0, 3, kSites, 2}};
+        v = Run({index("range_declared")}, &t, o);
+        Row("an argument range declared 0 .. 3, the game 0 .. 3: SAME, the end values kept inside it",
+            v.kind == Verdict::kSame &&
+                Has(t, ("range_declared: argument 1 declared 0 .. 3 (2 call site(s): " + HexOf(site1) + ", " +
+                        HexOf(site2) + "); the game's 0 .. 3 inside it; end values kept inside it")
+                           .c_str()) &&
+                Has(t, "range_declared: the game's end values: 4 combination(s) from 1 report(s), 4 compared, 0 "
+                       "differences"),
+            t);
+        o.gameRanges = report("range_none", 0, 3);
+        o.argRanges.clear();
+        v = Run({index("range_none")}, &t, o);
+        Row("... the same function without the declaration: DIFFERENT (the end values -1 and 4, where ours stops)",
+            v.kind == Verdict::kDifferent && Has(t, "range_none: the game's end values: 6 combination(s)"), t);
+        o.gameRanges = report("range_game_wider", 0, 4);
+        o.argRanges = {{"range_game_wider", 0, 0, 3, kSites, 2}};
+        v = Run({index("range_game_wider")}, &t, o);
+        Row("... the game's report gives 0 .. 4: INVALID (the declaration too narrow)",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the argument range of range_game_wider: the game gave argument 1 0 .. 4 (test report), "
+                            "outside the declared 0 .. 3"),
+            t);
+        g_indexOut = true;
+        o.gameRanges = report("range_gen_out", 0, 3);
+        o.argRanges = {{"range_gen_out", 0, 0, 3, kSites, 2}};
+        v = Run({index("range_gen_out")}, &t, o);
+        g_indexOut = false;
+        Row("... a generator gives 4: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "range_gen_out: an input gives argument 1 4, outside its declared range 0 .. 3"),
+            t);
+        o.gameRanges = report("range_wrong_at_2", 0, 3);
+        o.argRanges = {{"range_wrong_at_2", 0, 0, 3, kSites, 2}};
+        v = Run({index("range_wrong_at_2", &IndexWrongAt2)}, &t, o);
+        Row("... ours wrong at 2, inside the declared range: DIFFERENT (the declaration hides nothing inside it)",
+            v.kind == Verdict::kDifferent && Has(v.line, "range_wrong_at_2"), t);
+        o.gameRanges = report("range_no_sites", 0, 3);
+        o.argRanges = {{"range_no_sites", 0, 0, 3, nullptr, 0}};
+        v = Run({index("range_no_sites")}, &t, o);
+        Row("... no call sites: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the argument range of range_no_sites: no call sites"), t);
+        o.gameRanges = report("range_one_site", 0, 3);
+        o.argRanges = {{"range_one_site", 0, 0, 3, kOneSite, 1}};
+        v = Run({index("range_one_site")}, &t, o);
+        Row("... one of the exe's two call sites left out: INVALID, the site named",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, ("the argument range of range_one_site: the exe calls " + HexOf(kImageIndex) + " at " +
+                             HexOf(site2) + " too, which the list of call sites leaves out")
+                                .c_str()),
+            t);
+        o.gameRanges = report("range_not_a_call", 0, 3);
+        o.argRanges = {{"range_not_a_call", 0, 0, 3, kNotACall, 3}};
+        v = Run({index("range_not_a_call")}, &t, o);
+        Row("... a listed call site that is no call of the function: INVALID, the site named",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, ("the argument range of range_not_a_call: the listed call site " + HexOf(kCode + 0x104) +
+                             " is no direct call or jump to " + HexOf(kImageIndex) + " in the exe")
+                                .c_str()),
+            t);
+        o.gameRanges = "";
+        o.argRanges = {{"range_pointer", 0, 0, 3, kBranchSite, 1}};
+        v = Run({{RegAt("range_pointer", kImageBranch, reinterpret_cast<const void *>(&IndexOurs), Cdecl(1), Kind::kPure,
+                        0),
+                  GenIndex}},
+                &t, o);
+        Row("... a function whose address the exe holds as a value: INVALID (a call through a pointer)",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, ("the argument range of range_pointer: the exe holds " + HexOf(kImageBranch) +
+                             " as a value at " + HexOf(kImports + 0x1f0))
+                                .c_str()),
+            t);
+        o.gameRanges = report("range_no_reading", 0, 3);
+        o.argRanges = {{"range_no_reading", 0, 0, 3, kNoReading, 2}};
+        v = Run({index("range_no_reading")}, &t, o);
+        Row("... a call site listed without how it was read: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, ("the argument range of range_no_reading: the call site " + HexOf(site2) +
+                             " is listed without how it was read")
+                                .c_str()),
+            t);
+        o.gameRanges = report("range_site_twice", 0, 3);
+        o.argRanges = {{"range_site_twice", 0, 0, 3, kTwice, 3}};
+        v = Run({index("range_site_twice")}, &t, o);
+        Row("... a call site listed twice: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, ("the argument range of range_site_twice: the call site " + HexOf(site1) +
+                             " is listed twice")
+                                .c_str()),
+            t);
+        o.gameRanges = report("range_empty", 0, 3);
+        o.argRanges = {{"range_empty", 0, 3, 0, kSites, 2}};
+        v = Run({index("range_empty")}, &t, o);
+        Row("... a range that holds no value (3 .. 0): INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the argument range of range_empty: 3 .. 0 holds no value"), t);
+        o.gameRanges = report("range_arg", 0, 3);
+        o.argRanges = {{"range_arg", 1, 0, 3, kSites, 2}};
+        v = Run({index("range_arg")}, &t, o);
+        Row("... a range for an argument the function does not have: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the argument range of range_arg: argument number 1 (from 0), of 1"),
+            t);
+        o.gameRanges = report("range_twice", 0, 3);
+        o.argRanges = {{"range_twice", 0, 0, 3, kSites, 2}, {"range_twice", 0, 0, 3, kSites, 2}};
+        v = Run({index("range_twice")}, &t, o);
+        Row("... two ranges for one argument: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the argument range of range_twice: argument 1 declared twice"),
+            t);
+        o.gameRanges = report("range_entries", 0, 3);
+        o.argRanges = {{"range_entries", 0, 0, 3, kSites, 2}};
+        o.argEntries = {{"range_entries", 0, kEntries, 8, 6, true}};
+        v = Run({index("range_entries")}, &t, o);
+        o.argEntries.clear();
+        Row("... a range for an argument also given as entries: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the argument range of range_entries: argument 1 is also declared another way"),
+            t);
+        o.gameRanges = report("range_buffer", 0, 3);
+        o.argRanges = {{"range_buffer", 0, 0, 3, kSites, 2}};
+        o.bufferArgs = {{"range_buffer", 0, 64, nullptr}};
+        v = Run({index("range_buffer")}, &t, o);
+        o.bufferArgs.clear();
+        Row("... a range for an argument that is a caller buffer: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the argument range of range_buffer: argument 1 is also declared another way"),
+            t);
+        o.gameRanges = report("range_larger", 0, 3);
+        o.argRanges = {{"range_larger", 0, 0, 3, kSites, 2}};
+        o.largerArgs = {{"range_larger", 0, 4, 8}};
+        v = Run({index("range_larger")}, &t, o);
+        o.largerArgs.clear();
+        Row("... a range for an argument that is a record number of the larger layout: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the argument range of range_larger: argument 1 is also declared another way"),
+            t);
+        static const PairedValue kRangePairedRows[] = {{0, 3}, {0, 9}};
+        o.gameRanges = "";
+        o.argRanges = {{"range_paired", 0, 0, 3, kSites, 2}};
+        o.pairedArgs = {{"range_paired", {0, 1}, 2, kRangePairedRows, 1}};
+        v = Run({{RegAt("range_paired", kCode, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2), Kind::kPure, 2),
+                  GenAB}},
+                &t, o);
+        o.pairedArgs.clear();
+        Row("... a range for an argument also paired: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the argument range of range_paired: argument 1 is also declared another way"),
+            t);
+        o.gameRanges = report("range_typo", 0, 3);
+        o.argRanges = {{"range_typ0", 0, 0, 3, kSites, 2}};
+        v = Run({index("range_typo")}, &t, o);
+        Row("... a range for a name no registration has: INVALID",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "an argument range is declared for range_typ0, which is no registration of the build"),
+            t);
+        // The generic generator knows nothing of the function: it keeps a declared argument inside the range.
+        o.gameRanges = "";
+        o.generic = true;
+        o.argRanges = {{"range_generic", 0, 0, 3, kSites, 2}};
+        v = Run({index("range_generic")}, &t, o);
+        o.generic = false;
+        Row("... the generic generator on a declared argument: kept inside it (not INVALID)",
+            v.kind != Verdict::kInvalid && !Has(v.line, "outside its declared range"), t);
+        // A function without a declaration: its lines the same whether another function of the run has one or not.
+        const auto ownLines = [](const std::string &text, const char *name) {
+            std::string out, line;
+            for (char c : text) {
+                if (c != '\n') {
+                    line += c;
+                    continue;
+                }
+                if (line.find(name) != std::string::npos && line.find("second") == std::string::npos) {
+                    out += line + "\n";
+                }
+                line.clear();
+            }
+            return out;
+        };
+        o.gameRanges = report("range_other", 0, 3);
+        o.argRanges = {{"range_other", 0, 0, 3, kSites, 2}};
+        std::string with, without;
+        const TestFunction plain{Reg("range_plain", &PAdd, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2),
+                                     Kind::kPure, {}, 0xffffffffu, 2),
+                                 GenAB};
+        const Verdict v1 = Run({plain, index("range_other")}, &with, o);
+        o.argRanges.clear();
+        const Verdict v2 = Run({plain, index("range_other")}, &without, o);
+        Row("a function without a declaration: its lines the same with and without another function's declaration",
+            v1.kind == Verdict::kSame && v2.kind == Verdict::kDifferent && !ownLines(with, "range_plain").empty() &&
+                ownLines(with, "range_plain") == ownLines(without, "range_plain"),
+            with + without);
     }
     std::printf("SELF-TEST: %s (%d of %d rows gave their result)\n", g_failed ? "FAILED" : "PASSED", g_rows - g_failed,
                 g_rows);

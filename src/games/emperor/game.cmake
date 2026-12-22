@@ -48,7 +48,9 @@ set(GAME_SOURCES
     src/games/emperor/city_picture.cpp
     src/games/emperor/notice.cpp
     src/games/emperor/keys.cpp
+    src/games/emperor/language.cpp
     src/games/emperor/game_menu.cpp
+    src/games/emperor/mp_entry.cpp
     src/games/emperor/save_window.cpp
     src/games/emperor/save_preview.cpp
     src/games/emperor/save_walk.cpp
@@ -76,6 +78,8 @@ macro(game_add_tests)
         src/core/hook/relocate.cpp src/core/hook/hook.cpp src/core/diag/guard.cpp src/core/platform/exe_identity.cpp
         src/core/log.cpp src/core/game.cpp)
     target_include_directories(test_relocation PRIVATE src)
+    # Entry points that only this test needs (the shift test's start), left out of the DLL so that it stays the same
+    target_compile_definitions(test_relocation PRIVATE LARGER_TABLES_TEST_ENTRIES)
     target_link_options(test_relocation PRIVATE -static)
     target_link_libraries(test_relocation PRIVATE minhook)
     # The failure fallbacks of scrolling, resolution and panel pause: the real detours of games/emperor on a copy of the game's address
@@ -95,7 +99,8 @@ macro(game_add_tests)
         src/core/options/updates.cpp src/core/platform/shell_open.cpp
         src/core/options/setting_rows.cpp src/core/options/hotkeys_page.cpp src/core/options/options_host.cpp
         ${SAVE_HOST_SOURCES}
-        src/games/emperor/game_menu.cpp src/games/emperor/save_window.cpp src/games/emperor/save_preview_host.cpp
+        src/games/emperor/game_menu.cpp src/games/emperor/mp_entry.cpp src/games/emperor/save_window.cpp
+        src/games/emperor/save_preview_host.cpp
         src/games/emperor/save_preview.cpp src/games/emperor/save_walk.cpp
         src/core/display/common_sizes.cpp src/core/display/framing.cpp
         src/games/emperor/sound.cpp src/core/sound/sound.cpp src/core/sound/master_volume.cpp src/core/diag/background.cpp
@@ -108,6 +113,7 @@ macro(game_add_tests)
         src/games/emperor/preview_colors.cpp src/core/display/preview_colors.cpp
         src/games/emperor/zoom.cpp src/games/emperor/player_city.cpp src/games/emperor/game_load.cpp src/core/display/city_zoom.cpp
         src/games/emperor/city_picture.cpp src/games/emperor/notice.cpp src/games/emperor/keys.cpp src/core/input/keys.cpp
+        src/games/emperor/language.cpp src/core/lang/hooks.cpp src/core/lang/pack.cpp src/core/lang/eng_check.cpp src/core/lang/glyphs.cpp
         src/core/ui/notice.cpp src/core/ui/notice_text.cpp src/core/diag/state_line.cpp
         src/core/display/city_strips.cpp
         src/core/capture/big_picture.cpp

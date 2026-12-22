@@ -9,7 +9,7 @@ Back to the [README](../README.md).
 - [Can I play on an older version of Windows?](#can-i-play-on-an-older-version-of-windows)
 - [Are my saved games safe? Can I go back to the original game?](#are-my-saved-games-safe-can-i-go-back-to-the-original-game)
 - [Does Yongle change how the game plays?](#does-yongle-change-how-the-game-plays)
-- [Do multiplayer and the Campaign Creator work?](#do-multiplayer-and-the-campaign-creator-work)
+- [Does multiplayer work? And the Campaign Creator?](#does-multiplayer-work-and-the-campaign-creator)
 - [Can I use Yongle together with cnc-ddraw, dgVoodoo or another ddraw.dll?](#can-i-use-yongle-together-with-cnc-ddraw-dgvoodoo-or-another-ddrawdll)
 - [Is there a version for the other Impressions city builders?](#is-there-a-version-for-the-other-impressions-city-builders)
 
@@ -64,9 +64,9 @@ This may change in the future: options that change the game's rules or limits ma
 
 Very little so far: everything Yongle does today is about the display, the sound and the controls, and the city's simulation is the original game's. The one exception is that Options now lets you change the game's own difficulty and auto defend, which the game has but never lets you change (see [FEATURES](FEATURES.md)). Later, guided by what players ask for, Yongle may add gameplay improvements and higher limits, closer to what Augustus does for Caesar 3 than to a strictly faithful remake. They would be options you choose, marked when they affect whether saves still work in the original game.
 
-### Do multiplayer and the Campaign Creator work?
+### Does multiplayer work? And the Campaign Creator?
 
-The Campaign Creator (`EmperorEdit.exe`) works as before. The multiplayer screens and the editors run at the game's own 1024×768, centered on the screen; multiplayer games themselves have not been tested yet. Support for these screens at your resolution may come later.
+Multiplayer is currently not supported. On the main menu, Multiplayer Scenarios is shown in red and only tells you so. None of Yongle's features have been made or tested for multiplayer, and some, such as larger limits, could make your game differ from the other players'. To play multiplayer, remove `ddraw.dll` from the game folder: the game is then the original. The Campaign Creator (`EmperorEdit.exe`) works as before; it and the map editor run at the game's own 1024×768, centered on the screen.
 
 ### Can I use Yongle together with cnc-ddraw, dgVoodoo or another `ddraw.dll`?
 

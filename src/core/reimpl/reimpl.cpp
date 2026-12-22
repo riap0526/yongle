@@ -2001,10 +2001,11 @@ bool CheckList(const Replaced *const *list, int count, std::string *why)
             return false;
         }
         if (r.impl.kind == Kind::kPure ? r.impl.writeCount != 0
-                                        : r.impl.kind == Kind::kStateful ? r.impl.writeCount <= 0
+                                        : r.impl.kind == Kind::kStateful ? r.impl.writeCount < 0 ||
+                                                                               (r.impl.writeCount == 0) != !r.impl.writes
                                                                          : r.impl.writeCount < 0) {
-            *why = std::string("\"") + r.name + "\": a pure function declares no memory, a stateful one at least one "
-                   "region";
+            *why = std::string("\"") + r.name + "\": a pure function declares no memory, a stateful one its regions "
+                   "(none only through StatefulBuffers)";
             return false;
         }
         if (r.impl.kind != Kind::kOnce ? r.impl.recordCount != -1

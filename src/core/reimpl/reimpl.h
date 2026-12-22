@@ -150,6 +150,12 @@ template <typename F, std::size_t N> Implementation Stateful(F *fn, const Region
 {
     return {Kind::kStateful, reinterpret_cast<const void *>(fn), writes, static_cast<int>(N)};
 }
+// A function whose only writes are into memory its caller hands it (a caller's local, through a pointer argument or
+// this): there is no fixed memory to declare, back up or restore, so it declares no region. Unlike Pure it may write.
+template <typename F> Implementation StatefulBuffers(F *fn)
+{
+    return {Kind::kStateful, reinterpret_cast<const void *>(fn), nullptr, 0};
+}
 // Once-only functions. Once(&ours, regions[, how each of its own arguments is recorded]): the regions are what the
 // function itself and its Twice and Ours callees write (put back when ours faults; what an Effect callee writes need
 // not be in them). Without regions it writes nothing itself. In the game such a registration runs one side only:

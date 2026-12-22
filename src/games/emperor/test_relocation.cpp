@@ -28,6 +28,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
+#include <string>
 #include <vector>
 
 namespace core::output { // the exe check's notice is not shown here (stub)
@@ -410,7 +412,239 @@ void Rows()
           "buildings, capped: only 4,005 free: full, as the game; the list's end put back");
     (void)end;
     Check(run(4010, {3000, 4005}, 1, game) == 3000, "buildings, capped: 3,000 free: 3,000, as the game");
+    // The shift test (K = 100): the search starts at K + 1 (the first number written into mov ebx, 1 as the shift
+    // test writes it) and the list ends at K + 4,000 while the game searches.
+    const DWORD first = 101, one = 1;
+    Code(0x42d5d3, &first, 4);
+    lt::SetShiftForTest({100, 0, 0});
+    Check(run(4110, {50, 105}, 1, game) == 105, "buildings, shift test: 50 and K + 5 free: K + 5 (the search from "
+                                                "K + 1)");
+    Check(run(4110, {50, 4105}, 1, game) == 0 && Get(kBuildingList + 0xc) == Get(kBuildingList + 8) + 4110 * 4,
+          "buildings, shift test: 50 and K + 4,005 free: full, as the game with 5 and 4,005; the list's end put back");
+    Check(run(4110, {4099}, 1, game) == 4099, "buildings, shift test: K + 3,999 free: taken");
+    Code(0x42d5d3, &one, 4);
     Code(0x42d628, gameBytes, 5);
+    lt::ForgetForTest(false);
+}
+
+// ---- The shift test and the count after a load ----
+
+std::vector<std::pair<int, int>> g_counted;
+int g_effects = 0, g_cleared = 0;
+void __cdecl FakeCount(int number, int add)
+{
+    g_counted.emplace_back(number, add);
+}
+void __cdecl FakeEffectAdd()
+{
+    ++g_effects;
+}
+void __fastcall FakeRingClear(void *ring, void *)
+{
+    ++g_cleared;
+    std::memset(ring, 0, 0xc);
+}
+
+BYTE &FigureKind(int i)
+{
+    return reinterpret_cast<BYTE *>(g_figureSlots[i])[0x12];
+}
+
+// The switches as the test runner sets them: every run gets both variables, padded with spaces to 400 characters.
+void ShiftVariables()
+{
+    const auto set = [](const wchar_t *name, const wchar_t *value, bool pad) {
+        std::wstring v = value;
+        if (pad) {
+            v.resize(400 - std::wcslen(name) - 1, L' ');
+        }
+        SetEnvironmentVariableW(name, v.c_str());
+    };
+    const wchar_t *const kShift = L"IMPRESSIONS_LIMIT_SHIFT", *const kBreak = L"IMPRESSIONS_LIMIT_SHIFT_BREAK";
+    lt::Shift k;
+    bool valid = true;
+    SetEnvironmentVariableW(kShift, nullptr);
+    Check(!lt::ShiftAskedForTest(&k, &valid) && !valid, "shift switch: missing: not asked");
+    set(kShift, L"", true);
+    Check(!lt::ShiftAskedForTest(&k, &valid) && !valid, "shift switch: only spaces: not asked");
+    set(kShift, L"4000,4000,2000", true);
+    valid = false;
+    Check(lt::ShiftAskedForTest(&k, &valid) && valid && k.building == 4000 && k.figure == 4000 && k.route == 2000,
+          "shift switch: 4000,4000,2000 padded to 400 characters: read");
+    set(kShift, L"12000,6000,3000", false);
+    Check(lt::ShiftAskedForTest(&k, &valid) && valid && k.building == 12000 && k.figure == 6000 && k.route == 3000,
+          "shift switch: 12000,6000,3000 (the top of the larger counts): read");
+    set(kShift, L"12001,0,0", true);
+    Check(lt::ShiftAskedForTest(&k, &valid) && !valid, "shift switch: buildings K + 3,999 past 15,999: not valid");
+    set(kShift, L"0,100,0", true);
+    Check(lt::ShiftAskedForTest(&k, &valid) && !valid,
+          "shift switch: figures K 100 (the moved numbers would meet the game's 1 .. 1,999): not valid");
+    set(kShift, L"0,2000,0", true);
+    Check(lt::ShiftAskedForTest(&k, &valid) && valid, "shift switch: figures only, K 2,000: read");
+    set(kShift, L"0,0,0", true);
+    Check(lt::ShiftAskedForTest(&k, &valid) && !valid, "shift switch: all K 0: not valid");
+    set(kShift, L"4000,4000,2000x", true);
+    Check(lt::ShiftAskedForTest(&k, &valid) && !valid, "shift switch: something after the numbers: not valid");
+    std::wstring tooLong(2000, L'1');
+    SetEnvironmentVariableW(kShift, tooLong.c_str());
+    Check(lt::ShiftAskedForTest(&k, &valid) && !valid, "shift switch: too long to read: asked, not valid");
+    SetEnvironmentVariableW(kShift, nullptr);
+    set(kBreak, L"walk", true);
+    Check(lt::BreakAskedForTest(L"walk") && !lt::BreakAskedForTest(L"counts"),
+          "break switch: walk padded: walk, not counts");
+    set(kBreak, L"", true);
+    Check(!lt::BreakAskedForTest(L"walk") && !lt::BreakAskedForTest(L""), "break switch: only spaces: nothing");
+    SetEnvironmentVariableW(kBreak, nullptr);
+
+    // The shift test's start: every place it writes is checked first; then the first building number (building_create,
+    // mov ebx, 1), the first route number (route_find_free, mov dword ptr [edi], 1), the route search's bound (1,000
+    // past the first) and the four sizes of the route save items (4,000 records) are written. One place not the
+    // known code, or the switch missing, or the larger counts not capped: nothing written.
+    struct Place {
+        DWORD at;
+        BYTE code[2];
+        int codeBytes;
+        DWORD game;
+    };
+    const Place places[] = {{0x42d5d2, {0xbb}, 1, 1},         {0x4e262f, {0xc7, 0x07}, 2, 1},
+                            {0x52ffd0, {0x68}, 1, 2000},      {0x52ffe1, {0x68}, 1, 500000},
+                            {0x5307d0, {0x68}, 1, 2000},      {0x5307e1, {0x68}, 1, 500000}};
+    constexpr DWORD kBound = 0x4e267d;
+    BYTE kept[7][6];
+    for (int i = 0; i < 6; ++i) {
+        std::memcpy(kept[i], reinterpret_cast<const BYTE *>(places[i].at + cs::g_imageShift), 6);
+    }
+    std::memcpy(kept[6], reinterpret_cast<const BYTE *>(kBound + cs::g_imageShift), 4);
+    const auto value = [](DWORD at) {
+        DWORD v;
+        std::memcpy(&v, reinterpret_cast<const BYTE *>(at + cs::g_imageShift), 4);
+        return v;
+    };
+    const auto gameCode = [&] {
+        for (const Place &p : places) {
+            Code(p.at, p.code, p.codeBytes);
+            Code(p.at + p.codeBytes, &p.game, 4);
+        }
+        const DWORD bound = 1000;
+        Code(kBound, &bound, 4);
+    };
+    const auto untouched = [&] {
+        bool same = value(kBound) == 1000 && !lt::ShiftNow().Any();
+        for (const Place &p : places) {
+            same = same && value(p.at + p.codeBytes) == p.game;
+        }
+        return same;
+    };
+    gameCode();
+    lt::ForgetForTest(true);
+    set(kShift, L"4000,4000,2000", true);
+    lt::StartShiftForTest();
+    const lt::Shift on = lt::ShiftNow();
+    Check(on.building == 4000 && on.figure == 4000 && on.route == 2000 && value(0x42d5d3) == 4001 &&
+              value(0x4e2631) == 2001 && value(kBound) == 3000 && value(0x52ffd1) == 8000 &&
+              value(0x52ffe2) == 2000000 && value(0x5307d1) == 8000 && value(0x5307e2) == 2000000,
+          "shift start, 4000,4000,2000: buildings from 4,001, routes from 2,001 to the bound 3,000, the route save "
+          "items 4,000 records (8,000 and 2,000,000 bytes)");
+    gameCode();
+    lt::ForgetForTest(true);
+    set(kShift, L"12000,6000,3000", true);
+    lt::StartShiftForTest();
+    Check(value(0x42d5d3) == 12001 && value(0x4e2631) == 3001 && value(kBound) == 4000,
+          "shift start, 12000,6000,3000: buildings from 12,001, routes from 3,001 to the bound 4,000");
+    gameCode();
+    lt::ForgetForTest(true);
+    set(kShift, L"4000,4000,2000", true);
+    const BYTE other = 0x6a; // push imm8, not push imm32: not the known code
+    Code(0x5307d0, &other, 1);
+    lt::StartShiftForTest();
+    Code(0x5307d0, places[4].code, 1);
+    Check(untouched(), "shift start, one place not the known code: nothing written, the shift off");
+    gameCode();
+    lt::ForgetForTest(true);
+    const DWORD larger = 4000; // the bound still the larger one: the capped variant did not put it back
+    Code(kBound, &larger, 4);
+    lt::StartShiftForTest();
+    const bool boundKept = value(kBound) == 4000 && value(0x4e2631) == 1 && !lt::ShiftNow().Any();
+    Check(boundKept, "shift start, the route search's bound not the game's: nothing written, the shift off");
+    gameCode();
+    lt::ForgetForTest(false);
+    lt::StartShiftForTest();
+    Check(untouched(), "shift start, the larger counts not capped: nothing written, the shift off");
+    gameCode();
+    lt::ForgetForTest(true);
+    SetEnvironmentVariableW(kShift, nullptr);
+    lt::StartShiftForTest();
+    Check(untouched(), "shift start, no switch: nothing written, the shift off");
+    for (int i = 0; i < 6; ++i) {
+        Code(places[i].at, kept[i], 6);
+    }
+    Code(kBound, kept[6], 4);
+    lt::ForgetForTest(false);
+}
+
+void Shifted()
+{
+    ShiftVariables();
+    lt::SetRebuildForTest(&FakeCount, &FakeEffectAdd, &FakeRingClear);
+    // figure numbers given back: only K + 1 .. K + 1,999 into the ring
+    lt::ForgetForTest(true);
+    lt::SetShiftForTest({0, 100, 0});
+    SetList(kFigureList, g_figureSlots, 8000, 0, 0x16);
+    Ring({});
+    lt::PushForTest(50);
+    lt::PushForTest(2100);
+    const bool out = Get(kRing + 8) == 0;
+    lt::PushForTest(150);
+    lt::PushForTest(2099);
+    Check(out && Get(kRing + 8) == 2 && lt::PopForTest() == 150 && lt::PopForTest() == 2099,
+          "shift test: numbers given back: 50 and K + 2,000 not into the ring, K + 50 and K + 1,999 are");
+    // after a load: the ring and the counts again on K + 1,999 .. K + 1, then the figures outside
+    for (int i = 101; i <= 2099; ++i) {
+        Figure(i) = 1;
+    }
+    Figure(150) = 0, Figure(120) = 0, Figure(130) = 2, FigureKind(140) = 1;
+    Figure(50) = 1, Figure(2200) = 1, Figure(2300) = 2;
+    Ring({});
+    g_counted.clear(), g_effects = 0, g_cleared = 0;
+    lt::AfterRebuild();
+    bool order = true;
+    for (std::size_t i = 1; i < g_counted.size(); ++i) {
+        order = order && g_counted[i].second == 1;
+    }
+    const bool rebuilt = g_cleared == 1 && Get(kRing + 8) == 2 && lt::PopForTest() == 150 && lt::PopForTest() == 120;
+    Check(rebuilt, "shift test, after a load: the ring emptied, then K + 50 and K + 20 put back, in the game's order");
+    Check(g_counted.size() == 1999 - 3 + 2 && g_effects == 1 && order && g_counted.front().first == 2099,
+          "shift test, after a load: K + 1,999 down to K + 1 counted (not the free ones nor state 2), from K + 1,999; "
+          "the one effect; 50 and 2,200 outside counted too");
+    // the game's numbers (no shift): the figures from 2,000 on counted after the game's walk (a figure past the
+    // game's 2,000 must not drop out of the counts after a load), the ring left
+    lt::ForgetForTest(false);
+    SetList(kFigureList, g_figureSlots, 8000, 0, 0x16);
+    Figure(10) = 1, Figure(2500) = 1, FigureKind(2500) = 1, Figure(2600) = 2, Figure(3000) = 0;
+    Ring({7});
+    g_counted.clear(), g_effects = 0, g_cleared = 0;
+    lt::AfterRebuild();
+    Check(g_cleared == 0 && g_counted.size() == 1 && g_counted[0].first == 2500 && g_effects == 1 &&
+              Get(kRing + 8) == 1,
+          "after a load, the game's numbers: only 2,500 (in use, past the game's walk) counted, as an effect; 10 left "
+          "to the game; the ring as it was");
+    SetList(kFigureList, g_figureSlots, 2000, 0, 0x16);
+    Figure(10) = 1;
+    g_counted.clear(), g_effects = 0;
+    lt::AfterRebuild();
+    Check(g_counted.empty() && g_effects == 0, "after a load, a list of the game's length: nothing more counted");
+    // the check every 2,500 ticks: outside K + 1 .. K + the game's count
+    lt::ForgetForTest(true);
+    lt::SetShiftForTest({100, 100, 0});
+    SetList(kFigureList, g_figureSlots, 8000, 0, 0x16);
+    SetList(kBuildingList, g_buildingSlots, 4200, 8000, 4);
+    Building(150) = 1, Building(4099) = 1, Figure(2099) = 1, Figure(101) = 1;
+    const bool clean = !lt::Count().Any();
+    Building(50) = 1, Figure(2100) = 1;
+    const lt::Extra e = lt::Count();
+    Check(clean && e.buildings == 1 && e.figures == 1 && e.routes == 0,
+          "shift test, the check: K + 1 and K + 1,999 not counted; 50 and K + 2,000 counted");
+    lt::SetRebuildForTest(nullptr, nullptr, nullptr);
     lt::ForgetForTest(false);
 }
 
@@ -572,9 +806,13 @@ void ListsFault()
 }
 
 int g_saves = 0;
-int __cdecl FakeSave(const char *)
+std::string g_savedAs;
+bool g_savedUncut = false;
+int __cdecl FakeSave(const char *path)
 {
     ++g_saves;
+    g_savedAs = path ? path : "";
+    g_savedUncut = lt::UncutForTest();
     return 0;
 }
 
@@ -615,6 +853,56 @@ void SaveCheck()
     lt::NoteBuilding(3999);
     lt::NoteRoute(999);
     Check(!lt::TooLargeToSave(), "save check: numbers 3,999 and 999 given: still saved");
+    // The shift test: its own test save (uncut) is written; any other save runs the game's save whole into the
+    // scratch file of the same folder (storing changes the city too), never to its own name, without the notice.
+    lt::ForgetForTest(true);
+    lt::SetShiftForTest({4000, 4000, 2000});
+    g_saves = 0;
+    g_notice = nullptr;
+    Check(lt::SaveGameForTest(&FakeSave, "save\\Player\\autosave_1.sav") == 0 && g_saves == 1 && g_notice == nullptr &&
+              g_savedAs == "save\\Player\\limit_shift_scratch.sav" && g_savedUncut && !lt::UncutForTest(),
+          "save check, shift test: an autosave: the game's save runs, whole, into the scratch file; no notice");
+    g_saves = 0;
+    Check(lt::SaveGameForTest(&FakeSave, "a.sav") == 0 && g_saves == 1 && g_savedAs == "limit_shift_scratch.sav",
+          "save check, shift test: a name without a folder: the scratch file in the current folder");
+    // the watch on the list getter: numbers 1..K on the building or figure list kept by place
+    lt::ForgetStaleGetsForTest();
+    long calls = 0;
+    const void *bl = cs::At<const void>(kBuildingList + 4), *fl = cs::At<const void>(kFigureList + 4);
+    const char here[2] = {};
+    lt::NoteStaleGet(bl, 50, here);
+    lt::NoteStaleGet(bl, 60, here);
+    lt::NoteStaleGet(fl, 10, here + 1);
+    lt::NoteStaleGet(bl, 4050, here);
+    lt::NoteStaleGet(fl, 4000, here);
+    lt::NoteStaleGet(fl, 4001, here + 1);
+    lt::NoteStaleGet(bl, 0, here);
+    lt::NoteStaleGet(here, 50, here);
+    Check(lt::StaleGetPlacesForTest(&calls) == 3 && calls == 4,
+          "shift test, the getter watch: 50, 60 (one place), figure 10 and figure 4,000 (their places) kept; 4,050, "
+          "4,001, 0 and another list's 50 not");
+    lt::LogStaleGets();
+    lt::ForgetStaleGetsForTest();
+    {
+        const int k = lt::ShiftNow().figure;
+        int place = 8, none = 0;
+        lt::ShiftAnimalPlace(&place);
+        lt::ShiftAnimalPlace(&none);
+        lt::ShiftAnimalPlace(nullptr);
+        Check(k > 0 && place == 8 + k && none == 0,
+              "shift test, the animals' search: place 8 becomes figure K + 8, place 0 (none) stays 0");
+    }
+    g_saves = 0;
+    const std::string longName(400, 'x');
+    Check(lt::SaveGameForTest(&FakeSave, (longName + "\\a.sav").c_str()) == 1 && g_saves == 0,
+          "save check, shift test: a folder too long for the scratch name: not saved");
+    Building(4100) = 1;
+    lt::SetUncut(true);
+    Check(lt::SaveGameForTest(&FakeSave, "a.sav") == 0 && g_saves == 1 && g_notice == nullptr,
+          "save check, shift test: the test save (uncut) with building K + 100 in use: written");
+    lt::SetUncut(false);
+    Building(4100) = 0;
+    lt::ForgetForTest(false);
 }
 
 void SaveCheckFault()
@@ -635,6 +923,7 @@ void Hooks(const char *path)
     g_objects.assign(8000 + 16000 + 16, Object{});
     FreeNumbers();
     Rows();
+    Shifted();
     SavingAndLoading();
     SaveCheck();
     ListsFault(); // the lists feature off from here on

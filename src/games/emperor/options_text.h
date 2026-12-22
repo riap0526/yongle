@@ -17,6 +17,8 @@ using core::options::option_text::Text;
 void Register();
 
 extern const char *const kOptionsTitle;
+extern const char *const kMainMenuMultiplayerTitle; // the main menu's Multiplayer Scenarios: its box
+extern const char *const kMainMenuMultiplayerText;
 
 // The debug panel's note for a key the game itself uses, chosen for one of our key settings (core::ui::SetGameKeyNote;
 // registered by games/emperor/keys); nullptr when the game does not use it.

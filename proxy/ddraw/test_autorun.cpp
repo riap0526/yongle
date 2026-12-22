@@ -264,6 +264,22 @@ int main()
                   s.traceClickX == 397 && s.traceClickY == 1415,
               "trace click <x> <y>");
         Check(!ar::Parse("trace click 1 2\nquit\n", 0, 1, &s, &e), "trace click without a trace line is refused");
+        Check(ar::Parse("trace 100\ntrace click game\nquit\n", 0, 1, &s, &e) && s.traceClickGame && !s.traceClick,
+              "trace click game");
+        Check(ar::Parse("trace 100\nquit\n", 0, 1, &s, &e) && !s.traceClickGame && !s.traceClick,
+              "no trace click line: neither form");
+        Check(!ar::Parse("trace click game\nquit\n", 0, 1, &s, &e), "trace click game without a trace line is refused");
+        Check(!ar::Parse("trace 100\ntrace click game\ntrace click 1 2\nquit\n", 0, 1, &s, &e) &&
+                  !ar::Parse("trace 100\ntrace click 1 2\ntrace click game\nquit\n", 0, 1, &s, &e) &&
+                  !ar::Parse("trace 100\ntrace click game\ntrace click game\nquit\n", 0, 1, &s, &e),
+              "both forms, or one twice, are refused");
+        Check(!ar::Parse("trace 100\ntrace click games\nquit\n", 0, 1, &s, &e) &&
+                  !ar::Parse("trace 100\ntrace click game 1\nquit\n", 0, 1, &s, &e) &&
+                  !ar::Parse("trace 100\ntrace click\nquit\n", 0, 1, &s, &e),
+              "another word, a word more or none: refused");
+        Check(!ar::StartWith(kGame, "trace 100\ntrace click game\nwait trace\nquit\n", kHooks) && !ar::Active() &&
+                  std::string(ar::State()) == "error" && !core::diag::trace::Requested(),
+              "trace click game with a game layer that gives no point: an error, no trace asked for");
         Check(!ar::Parse("trace 100\ntrace poke 10 0x600000 256\nquit\n", 0, 1, &s, &e), "a poke's xor above 255 is refused");
         Check(!ar::Parse("trace 100\ntrace poke 10 0x600000 0\nquit\n", 0, 1, &s, &e), "a poke's xor of 0 is refused");
         Check(!ar::Parse("trace 100 snapshot 100\nquit\n", 0, 1, &s, &e), "a snapshot past the last tick is refused");
@@ -639,6 +655,54 @@ int main()
         }
         Check(events == 5, "5 events in the trace: left the city, right, right, left click, back in the city");
         DeleteFileW(L"test_autorun_trace.trace");
+        core::diag::trace::ResetForTest();
+    }
+
+    // --- trace click game: the left click at the game layer's point of that frame; none: right clicks go on
+    {
+        Reset();
+        static unsigned char data[8192];
+        auto blocks = [](core::diag::trace::Block *, int) { return 0; };
+        auto frame = []() -> unsigned { return static_cast<unsigned>(g_now / 16); };
+        auto speed = []() { return 90; };
+        Check(ar::StartWith(kGameWithMessage, "trace 5\ntrace click game\nwait trace\nquit\n", kMouseHooks),
+              "trace click game with a game layer that gives a point: started");
+        const core::diag::trace::Game tg{"test", "test", blocks, reinterpret_cast<unsigned long>(data), sizeof(data),
+                                         &Ticks, &Screen, frame, speed, L"", {}};
+        Check(core::diag::trace::AttachForTest(core::diag::trace::Settings(), tg, L"test_autorun_game.trace"),
+              "trace attached");
+        g_screen = 0x01;
+        Frames(2);
+        core::diag::trace::Entry(1, 2);
+        core::diag::trace::Exit(1, 2);
+        Frames(5);
+        g_messagePoint = false; // a message the game layer knows no button of
+        g_screen = 0x05;
+        Frames(30 + 3 + 30 + 3 + 30 + 3);
+        Check(g_mouse.size() == 6 && g_mouse[4].message == WM_RBUTTONDOWN && g_mouse[5].message == WM_RBUTTONUP,
+              "no point from the game layer: a third right click, no left click");
+        g_messagePoint = true;
+        Frames(30);
+        Check(g_mouse.size() == 8 && g_mouse[6].message == WM_MOUSEMOVE && g_mouse[7].message == WM_LBUTTONDOWN &&
+                  g_mouse[7].x == 700 && g_mouse[7].y == 900,
+              "a point from the game layer: the left click there (trace click game)");
+        Frames(3);
+        Check(g_mouse.size() == 9 && g_mouse[8].message == WM_LBUTTONUP && g_mouse[8].x == 700 && g_mouse[8].y == 900,
+              "released 3 frames later where it was pressed (frames only)");
+        Frames(3);
+        Check(g_mouse.size() == 10 && g_mouse[9].message == WM_MOUSEMOVE && g_mouse[9].x == 512,
+              "the mouse moved back where it is held");
+        g_screen = 0x01;
+        Frames(40);
+        for (int i = 0; i < 4; ++i) {
+            core::diag::trace::Entry(1, 2);
+            core::diag::trace::Exit(1, 2);
+        }
+        Frames(2);
+        Check(std::string(core::diag::trace::State()) == "done" && std::string(ar::State()) == "done" && g_quits == 1,
+              "the trace done: wait trace done, quit");
+        g_messagePoint = false;
+        DeleteFileW(L"test_autorun_game.trace");
         core::diag::trace::ResetForTest();
     }
 

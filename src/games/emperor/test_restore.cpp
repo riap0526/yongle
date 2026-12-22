@@ -30,7 +30,9 @@
 #include "core/settings/settings.h"
 #include "games/emperor/china_map.h"
 #include "games/emperor/keys.h"
+#include "games/emperor/language.h"
 #include "games/emperor/message_box.h"
+#include "games/emperor/mp_entry.h"
 #include "games/emperor/emperor.h"
 #include "games/emperor/fullscreen.h"
 #include "games/emperor/notice.h"
@@ -65,6 +67,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------------------------
@@ -153,6 +156,9 @@ bool Start(const Game &) { return false; }
 void Frame() {}
 bool Requested() { return GetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", nullptr, 0) != 0; } // save_at_day sets it
 } // namespace core::diag::autorun
+namespace core::exe { // the letters' edition check hashes the font files at attach, which no scenario does
+bool Sha256File(const wchar_t *, char *, std::uint64_t *) { return false; }
+} // namespace core::exe
 
 namespace core::capture {
 using TagProvider = void (*)(char *, size_t);
@@ -1927,6 +1933,137 @@ void UiFixes()
     Check(At<short>(0x857ef4) == -100 && At<short>(0x857ef8) == 200, "messages, third button: the game's own place");
     target(0x3f, 7, 100 + 0x40, 500, 0xf0, 0, 0);
     Check(g_text.x == 100 + 0x40 && g_text.width == 0xf0, "messages text, third button: the game's own place");
+}
+
+// games/emperor/mp_entry: the main menu's Multiplayer Scenarios drawn in the red font and its click opening the
+// game's box with one OK instead of the lobby; an error in the box puts the button back to the game's own, and a byte
+// that does not match leaves both places untouched.
+struct MenuTextCall {
+    int calls, group, id, font;
+} g_menuText;
+
+int __cdecl FakeMenuText(int group, int id, int, int, int, int font, int)
+{
+    g_menuText = MenuTextCall{g_menuText.calls + 1, group, id, font};
+    return 0;
+}
+
+struct ModalCall {
+    int calls, buttons;
+    std::string title, text;
+    bool fault;
+} g_modal;
+
+int __cdecl FakeModal(const char *title, const char *text, int buttons)
+{
+    ++g_modal.calls;
+    g_modal.title = title;
+    g_modal.text = text;
+    g_modal.buttons = buttons;
+    const char screen = At<char>(0x10de045);
+    At<char>(0x10de045) = 0x54; // as modal_dialog_run: its own screen while it runs
+    if (g_modal.fault) {
+        Fault();
+    }
+    At<char>(0x10de045) = screen;
+    return 1;
+}
+
+int __cdecl FakeMenuTextWidth(const char *text, int)
+{
+    return static_cast<int>(std::strlen(text)) * 8;
+}
+
+int g_selectCalls = 0;
+void __cdecl FakeSelect()
+{
+    ++g_selectCalls;
+}
+
+constexpr DWORD kMpButtonHandler = 0x84f9c4 + 8;
+
+// The game's bytes the module checks; the functions it calls are fakes only after Attach (Thunk writes over the
+// functions' first bytes).
+void PlantMultiplayerEntry(int textId)
+{
+    Plant(0x4ec277, {0x51, 0x6a, 0x1e, 0xe8, 0x11, 0xc6, 0x03, 0x00});
+    Plant(0x408170, {0x56, 0x57, 0x8b, 0x7c, 0x24, 0x0c, 0x8b, 0xc7});
+    Plant(0x5bfe60, {0x83, 0xec, 0x20, 0x53, 0x33, 0xc0, 0xa0, 0x45});
+    Plant(0x527a80, {0x51, 0x53, 0x55, 0x56, 0x57, 0x68, 0x1c, 0x1e});
+    Plant(0x84f9c4, {0x9a, 0x00, 0x1a, 0x01, 0x5a, 0x01, 0x33, 0x01});
+    At<DWORD>(kMpButtonHandler) = 0x4fa430;
+    At<int>(0x84f9c4 + 0x14) = 1;
+    At<int>(0x84fa50 + 4) = textId;
+}
+
+void FakesForMultiplayerEntry()
+{
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeImageGetId)); // image id = group
+    Thunk(0x528890, reinterpret_cast<void *>(&FakeMenuText));   // lang_text_draw_centered
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&FakeModal));      // modal_dialog_run
+    Thunk(0x527a80, reinterpret_cast<void *>(&FakeMenuTextWidth));
+    Thunk(0x4fa430, reinterpret_cast<void *>(&FakeSelect));     // dialog_button_select
+}
+
+using MenuText_fn = int(__cdecl *)(int, int, int, int, int, int, int);
+MenuText_fn PatchedMenuText()
+{
+    BYTE *call = const_cast<BYTE *>(&At<BYTE>(0x4ec27a));
+    return reinterpret_cast<MenuText_fn>(call + 5 + *reinterpret_cast<int *>(call + 1));
+}
+
+void MultiplayerEntry()
+{
+    PlantMultiplayerEntry(2);
+    Check(emperor::mp_entry::Attach() && emperor::mp_entry::Active(), "multiplayer entry: attached");
+    Check(LogContains("multiplayer entry: closed (red, a notice box)"), "multiplayer entry: logged as closed");
+    FakesForMultiplayerEntry();
+    Check(At<BYTE>(0x4ec27a) == 0xe8 && At<BYTE>(0x4ec279) == 0x1e, "drawing: still a call after push 0x1e");
+    MenuText_fn text = PatchedMenuText();
+    text(30, 2, 154, 291, 192, 0x1e14, 0);
+    Check(g_menuText.calls == 1 && g_menuText.group == 30 && g_menuText.id == 2 && g_menuText.font == 0x1e19,
+          "drawing: Multiplayer Scenarios in the red font of the same size");
+    text(30, 1, 154, 249, 192, 0x1e14, 0);
+    Check(g_menuText.id == 1 && g_menuText.font == 0x1e14, "drawing: the other buttons in the game's white font");
+    text(30, 2, 154, 291, 192, 0x1e1c, 0);
+    Check(g_menuText.font == 0x1e1c, "drawing: (30, 2) in another font than the menu's: passed through");
+
+    const DWORD handler = At<DWORD>(kMpButtonHandler);
+    Check(handler != 0x4fa430, "click: the button's handler is ours");
+    At<DWORD>(0x10bc160) = 0; // no open dialog: the game's handler would not write anything either
+    At<char>(0x10de045) = 0;
+    At<char>(0x10de073) = 1;
+    reinterpret_cast<void(__cdecl *)()>(handler)();
+    Check(g_modal.calls == 1 && g_modal.buttons == 0, "click: the game's box with one OK (buttons 0)");
+    Check(g_modal.title.find("Multiplayer") != std::string::npos &&
+              g_modal.text.find("Multiplayer games are currently not supported with Yongle.") != std::string::npos,
+          "click: its title and text");
+    Check(g_selectCalls == 0, "click: the game's handler not called (the menu's choice stays -1)");
+    Check(At<char>(0x10de045) == 0 && At<char>(0x10de073) == 0,
+          "click: back on the main menu; the mouse buttons' state cleared as after the game's boxes");
+    Check(LogContains("multiplayer entry: clicked, not supported"), "click: logged");
+
+    g_modal.fault = true;
+    At<char>(0x10de036) = 0;
+    reinterpret_cast<void(__cdecl *)()>(handler)();
+    Check(g_modal.calls == 2 && At<char>(0x10de045) == 0 && At<char>(0x10de036) == 1,
+          "error in the box: the screen back to the main menu, drawn again");
+    Check(At<DWORD>(kMpButtonHandler) == 0x4fa430 && !emperor::mp_entry::Active(),
+          "error in the box: the button's handler is the game's again, the feature off");
+    text(30, 2, 154, 291, 192, 0x1e14, 0);
+    Check(g_menuText.font == 0x1e14, "error in the box: the text white again");
+    Check(LogContains("multiplayer entry: off (an error in the notice box)"), "error in the box: logged");
+}
+
+void MultiplayerEntryMismatch()
+{
+    PlantMultiplayerEntry(3); // the text table not as expected
+    Check(!emperor::mp_entry::Attach() && !emperor::mp_entry::Active(), "multiplayer entry: not attached");
+    Check(At<DWORD>(kMpButtonHandler) == 0x4fa430, "the button's handler untouched");
+    Check(At<BYTE>(0x4ec27b) == 0x11 && At<BYTE>(0x4ec27c) == 0xc6, "the drawing call untouched");
+    Check(LogContains("multiplayer entry: the main menu's text table does not match; the main menu's Multiplayer "
+                      "stays as the game's"),
+          "logged with what did not match");
 }
 
 
@@ -3731,7 +3868,233 @@ void SaveWindowConfirm()
     Check(g_resetCalls == 1 && At<int>(aBuildToolS) == 7, "save window: Save: no reset, the building tool left");
 }
 
+// --- The language folder (games/emperor/language, core/lang/hooks). The fakes take what the game's functions take
+// (checked by disassembly): lang_load __cdecl(text, messages); keyed_text_load __thiscall(this, file, names), ret 8
+// (a __fastcall with edx unused pops the same 8 bytes), returning this.
+const char *g_langText = nullptr, *g_langMessages = nullptr, *g_keyedFile = nullptr;
+void *g_keyedSelf = nullptr;
+
+int __cdecl FakeLangLoad(const char *text, const char *messages)
+{
+    g_langText = text;
+    g_langMessages = messages;
+    return 1;
+}
+
+void *__fastcall FakeKeyedLoad(void *self, void *, const char *file, const void *)
+{
+    g_keyedSelf = self;
+    g_keyedFile = file;
+    return self;
+}
+
+void PutFile(const std::string &path, const std::string &data)
+{
+    if (std::FILE *f = std::fopen(path.c_str(), "wb")) {
+        std::fwrite(data.data(), 1, data.size(), f);
+        std::fclose(f);
+    }
+}
+
+// The messages layout (24 bytes, 1000 entries of 80, the strings from 0x13898) with one message's title.
+std::string LangMessagesFile(const char *title)
+{
+    std::string s(0x13898, '\0');
+    std::memcpy(&s[0], "Emperor MM file.", 16);
+    const DWORD count = 1000, used = 980, offset = 1;
+    std::memcpy(&s[16], &count, 4);
+    std::memcpy(&s[20], &used, 4);
+    std::memcpy(&s[0x18 + 0x44], &offset, 4);
+    return s + '\0' + title + '\0';
+}
+
+void LanguageFolder()
+{
+    Thunk(0x52a930, reinterpret_cast<const void *>(&FakeLangLoad));
+    Thunk(0x526430, reinterpret_cast<const void *>(&FakeKeyedLoad));
+    const std::string base = "test_restore_lang_tmp\\", de = base + "languages\\de\\";
+    for (const std::string &d : {base, base + "Model", base + "languages", de, de + "Model"}) {
+        CreateDirectoryA(d.c_str(), nullptr);
+    }
+    PutFile(base + "EmperorMM.eng", LangMessagesFile("Fire"));
+    PutFile(base + "Model\\EmperorEventmsg.txt", "PHRASE_fire \"A fire!\"\r\nPHRASE_flood \"A flood\"\r\n");
+    PutFile(de + "pack.ini", "[pack]\nformat = 1\nname = Deutsch\n");
+    PutFile(de + "EmperorMM.eng", LangMessagesFile("Feuer \xe4"));
+    PutFile(de + "Model\\EmperorEventmsg.txt", "PHRASE_fire \"Feuer!\"\r\n"); // PHRASE_flood missing
+    core::lang::Setup(emperor::language::Files(), base, "de-DE");
+    Check(core::lang::Current() == "de", "language: the test folder chosen");
+
+    int n = 0;
+    const emperor::Detour *d = emperor::language::Detours(&n);
+    auto langLoad = reinterpret_cast<int(__cdecl *)(const char *, const char *)>(d[0].detour);
+    auto keyedLoad = reinterpret_cast<void *(__fastcall *)(void *, void *, const char *, const void *)>(d[1].detour);
+    Check(n == 2 && d[0].site->address == 0x52a930 && d[1].site->address == 0x526430, "language: the two sites");
+    Check(langLoad("EmperorText.eng", "EmperorMM.eng") == 1 && std::strcmp(g_langText, "EmperorText.eng") == 0 &&
+              std::string(g_langMessages) == de + "EmperorMM.eng",
+          "language: lang_load: text not in the folder: the game's; the language's messages");
+    const char notAName[] = "\xc0\x07";
+    Check(langLoad("EmperorText.eng", notAName) == 1 && g_langMessages == notAName,
+          "language: a reload's second argument that is not a file name: as it is");
+    int object = 0;
+    Check(keyedLoad(&object, nullptr, "Model\\EmperorEventmsg.txt", nullptr) == &object && g_keyedSelf == &object &&
+              std::strcmp(g_keyedFile, "Model\\EmperorEventmsg.txt") == 0,
+          "language: event messages without one of the English names: the game's file");
+    Check(LogContains("1 names of the English file are missing, the first: PHRASE_flood"), "language: ... logged");
+
+    for (const std::string &f : {de + "pack.ini", de + "EmperorMM.eng", de + "Model\\EmperorEventmsg.txt",
+                                 base + "EmperorMM.eng", base + "Model\\EmperorEventmsg.txt"}) {
+        DeleteFileA(f.c_str());
+    }
+    for (const std::string &dir : {de + "Model", de, base + "languages", base + "Model", base}) {
+        RemoveDirectoryA(dir.c_str());
+    }
+}
+
+// --- The edition check of the accented letters (core/lang/glyphs CheckEdition with this game's English edition): the
+// letters are only made for the English table and fonts. Another table (as the French edition's, its lower case
+// pairs exchanged) or other font files (as the Polish edition's, or a file that cannot be read): nothing installed.
+void LettersEdition()
+{
+    using core::lang::glyphs::CheckEdition;
+    using core::lang::glyphs::Edition;
+    const core::lang::glyphs::English &e = emperor::language::GlyphEnglish();
+    Check(e.fileCount == 2 && e.table != nullptr, "letters edition: two font files and the table");
+    unsigned char table[224];
+    std::memcpy(table, e.table, sizeof(table));
+    const char *right[2] = {e.files[0].sha256, e.files[1].sha256};
+    Check(CheckEdition(e, table, right) == Edition::English, "letters edition: the English table and fonts");
+    // Another table: the lower case a/a pair exchanged (as the French edition does for five pairs).
+    std::swap(table[0xe0 - 0x20], table[0xe2 - 0x20]);
+    Check(table[0xe0 - 0x20] != table[0xe2 - 0x20], "letters edition: the a pair has two images");
+    Check(CheckEdition(e, table, right) == Edition::OtherTable, "letters edition: another table");
+    std::memcpy(table, e.table, sizeof(table));
+    table[223] = static_cast<unsigned char>(table[223] + 1);
+    Check(CheckEdition(e, table, right) == Edition::OtherTable, "letters edition: the last entry differs");
+    std::memcpy(table, e.table, sizeof(table));
+    // Other fonts: the second file's SHA-256 differs; the first cannot be read; the table is checked first.
+    const char other[] = "0000000000000000000000000000000000000000000000000000000000000000";
+    const char *otherFonts[2] = {e.files[0].sha256, other};
+    Check(CheckEdition(e, table, otherFonts) == Edition::OtherFonts, "letters edition: other font files");
+    // The English exe (its own table, which the Polish fonts were made for) with another edition's fonts copied in:
+    // the exe is the known one, only the fonts tell; nothing installed.
+    const char *copiedFonts[2] = {other, other};
+    Check(CheckEdition(e, e.table, copiedFonts) == Edition::OtherFonts,
+          "letters edition: the English table with another edition's fonts copied in");
+    const char *missing[2] = {nullptr, e.files[1].sha256};
+    Check(CheckEdition(e, table, missing) == Edition::OtherFonts, "letters edition: a font file not read");
+    table[0] = 1;
+    Check(CheckEdition(e, table, otherFonts) == Edition::OtherTable, "letters edition: the table before the fonts");
+}
+
+// --- The accented letters (games/emperor/language AttachGlyphs, core/lang/glyphs). The fakes are __cdecl as the
+// game's four functions (checked by disassembly) and report the table's value for their character at the time of
+// the call; image_get_id is __thiscall (the image manager, the id; ret 4).
+constexpr DWORD aCharMap = 0x8549cc;
+int g_glyphSeen = -1, g_glyphY = -1;
+
+int __attribute__((thiscall)) FakeGlyphImageId(void *, int id)
+{
+    return id + 0x100;
+}
+
+// image_get (__thiscall, ret 4): image n's entry, the height a 16-bit value at +0x16; every image 12 high but one.
+unsigned char g_glyphEntry[2][0x20];
+int g_glyphTall = -1;
+
+const unsigned char *__attribute__((thiscall)) FakeGlyphImageGet(void *, int image)
+{
+    unsigned char *e = g_glyphEntry[image == g_glyphTall ? 1 : 0];
+    return e;
+}
+
+int __cdecl FakeGlyphDraw(int, int c, int, int y)
+{
+    g_glyphSeen = At<unsigned char>(aCharMap + static_cast<DWORD>(c & 0xff));
+    g_glyphY = y;
+    return 9;
+}
+
+int __cdecl FakeGlyphRichDraw(int, int c, int, int y, int)
+{
+    g_glyphSeen = At<unsigned char>(aCharMap + static_cast<DWORD>(c & 0xff));
+    g_glyphY = y;
+    return 8;
+}
+
+int __cdecl FakeGlyphTextWidth(const char *t, int)
+{
+    g_glyphSeen = At<unsigned char>(aCharMap - 0x20 + static_cast<unsigned char>(t[0]));
+    return 7;
+}
+
+int __cdecl FakeGlyphCharWidth(int c, int)
+{
+    g_glyphSeen = At<unsigned char>(aCharMap - 0x20 + static_cast<DWORD>(c & 0xff));
+    return 6;
+}
+
+void AccentedLetters()
+{
+    Thunk(0x408170, reinterpret_cast<const void *>(&FakeGlyphImageId));
+    Thunk(0x408100, reinterpret_cast<const void *>(&FakeGlyphImageGet)); // every image the same height until below
+    Thunk(0x5287c0, reinterpret_cast<const void *>(&FakeGlyphDraw));
+    Thunk(0x50e8b0, reinterpret_cast<const void *>(&FakeGlyphRichDraw));
+    Thunk(0x527a80, reinterpret_cast<const void *>(&FakeGlyphTextWidth));
+    Thunk(0x527b90, reinterpret_cast<const void *>(&FakeGlyphCharWidth));
+    // The game's values for the letters concerned (font_char_map, Emperor.exe).
+    const struct {
+        unsigned char c, v;
+    } kTable[] = {{0xe0, 83}, {0xe2, 84}, {0xc8, 116}, {0xca, 115}, {0xd2, 122}, {0xd4, 121}, {0x85, 83}};
+    for (const auto &e : kTable) {
+        At<unsigned char>(aCharMap + e.c - 0x20) = e.v;
+    }
+    int n = 0;
+    const emperor::Detour *d = emperor::language::GlyphDetours(&n);
+    auto draw = reinterpret_cast<int(__cdecl *)(int, int, int, int)>(d[0].detour);
+    auto rich = reinterpret_cast<int(__cdecl *)(int, int, int, int, int)>(d[1].detour);
+    auto width = reinterpret_cast<int(__cdecl *)(const char *, int)>(d[2].detour);
+    auto charWidth = reinterpret_cast<int(__cdecl *)(int, int)>(d[3].detour);
+    auto font = [](int group) { return 0x1e00 + group + 0x100; };
+    Check(n == 4 && d[0].site->address == 0x5287c0 && d[1].site->address == 0x50e8b0 &&
+              d[2].site->address == 0x527a80 && d[3].site->address == 0x527b90,
+          "letters: the four sites");
+    Check(draw(font(2), 0xe0 - 0x20, 0, 0) == 9 && g_glyphSeen == 83, "letters: group 2 (as the table): à 83");
+    Check(draw(font(1), 0xe0 - 0x20, 0, 0) == 9 && g_glyphSeen == 84, "letters: group 1 (lower case the other way): à 84");
+    Check(At<unsigned char>(aCharMap + 0xe0 - 0x20) == 83, "letters: ... the game's table back after the call");
+    Check(rich(font(1), 0xc8 - 0x20, 0, 0, 0) == 8 && g_glyphSeen == 115, "letters: rich text, group 1 (capital E): È 115");
+    Check(width("\xd4", font(0x13)) == 7 && g_glyphSeen == 122, "letters: width, group 0x13 (capital O): Ô 122");
+    Check(charWidth(0xca, font(0x10)) == 6 && g_glyphSeen == 115, "letters: char width, group 0x10 (none): Ê 115");
+    Check(charWidth(0xd4, font(0x16)) == 6 && g_glyphSeen == 122 && charWidth(0xca, font(0x16)) == 6 &&
+              g_glyphSeen == 115,
+          "letters: group 0x16 (read pixel by pixel): Ô 122, Ê as the table 115");
+    Check(charWidth(0x85, font(1)) == 6 && g_glyphSeen == 83, "letters: punctuation (…) as the game has it");
+    Check(draw(5, 0xe0 - 0x20, 0, 0) == 9 && g_glyphSeen == 83, "letters: not one of the fonts: as the table");
+    // The heights: every image 12 high but group 1's à (84 after its switch), 15;
+    // text_line_height 11, a's image 1.
+    *reinterpret_cast<short *>(g_glyphEntry[0] + 0x16) = 12;
+    *reinterpret_cast<short *>(g_glyphEntry[1] + 0x16) = 15;
+    g_glyphTall = font(1) + 84 - 1;
+    At<unsigned char>(aCharMap + 'a' - 0x20) = 1;
+    At<int>(0x10c72c8) = 11;
+    Check(draw(font(1), 0xe0 - 0x20, 0, 50) == 9 && g_glyphSeen == 84 && g_glyphY == 51,
+          "letters: height: à moved up 3 (its accent), not 4 (15 - line 11): y 50 given as 51");
+    Check(rich(font(1), 0xe0 - 0x20, 0, 50, 0) == 8 && g_glyphY == 51,
+          "letters: height, rich text (its line 11): y 50 given as 51");
+    Check(rich(font(1), 0xe0 - 0x20, 0, 50, 1) == 8 && g_glyphY == 50, "letters: height: measuring only: y as it is");
+    Check(draw(font(1), 'a' - 0x20, 0, 50) == 9 && g_glyphY == 50 && draw(font(1), 0xe7 - 0x20, 0, 50) == 9 &&
+              g_glyphY == 50,
+          "letters: height: a plain letter and c-cedilla as the game has them");
+    Check(draw(font(1), 0x85 - 0x20, 0, 50) == 9 && g_glyphY == 51,
+          "letters: height: … not lifted (the game: 12 - line 11 = 1): y 50 given as 51");
+    At<int>(0x10c72c8) = 20;
+    Check(draw(font(1), 0xe0 - 0x20, 0, 50) == 9 && g_glyphY == 47,
+          "letters: height: a tall line (no lift by the game): moved up its accent, 3");
+}
+
 const Scenario kScenarios[] = {
+    {"language_folder", &LanguageFolder},
+    {"accented_letters", &AccentedLetters},
+    {"letters_edition", &LettersEdition},
     {"save_window_confirm", &SaveWindowConfirm},
     {"smoke_actions", &SmokeActions}, {"save_at_day", &SaveAtDay}, {"deterministic_run", &DeterministicRun},
     {"deterministic_trace", &DeterministicTrace},
@@ -3748,6 +4111,7 @@ const Scenario kScenarios[] = {
     {"draw_only", &DrawOnly},       {"fixed_window", &FixedWindow},
     {"fixed_original", &FixedOriginal}, {"sidebar_edges", &SidebarEdges},
     {"unknown_class", &UnknownClass}, {"ui_fixes", &UiFixes},
+    {"multiplayer_entry", &MultiplayerEntry}, {"multiplayer_entry_mismatch", &MultiplayerEntryMismatch},
     {"china_map", &ChinaMap},
     {"falling_behind", &FallingBehind}, {"zoom_conversions", &ZoomConversions},
     {"key_bindings", &KeyBindings},

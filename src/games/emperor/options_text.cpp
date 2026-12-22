@@ -71,6 +71,10 @@ const Text kTexts[] = {
 
 const char *const kOptionsTitle = "Yongle options";
 
+// The box the main menu's Multiplayer Scenarios opens (games/emperor/mp_entry); the game draws its text on one line.
+const char *const kMainMenuMultiplayerTitle = "Multiplayer";
+const char *const kMainMenuMultiplayerText = "Multiplayer games are currently not supported with Yongle.";
+
 void Register()
 {
     core::options::option_text::SetGameTexts(kTexts, static_cast<int>(sizeof(kTexts) / sizeof(kTexts[0])));

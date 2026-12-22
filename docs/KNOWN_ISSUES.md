@@ -13,9 +13,13 @@ Back to the [README](../README.md). If you run into something not listed here, p
 - **Stutters or a picture that looks wrong:** try Direct3D 9: set **Renderer** to *Direct3D 9* in Options > Video > Display, and restart the game (the change takes effect at the next start). If you cannot change it in the game, set `renderer = direct3d` in the `[video]` section of `emperor_engine.ini` instead. Please also report it, with the log.
 - **Crashes or sound problems since 0.1.3:** since 0.1.3, Yongle's own work (showing the picture, saving screenshots) and the graphics driver run on the other processor cores, while the game itself stays on the single core the GOG release gives it. To check whether this is the cause, set `cpu_affinity = original` in the `[compat]` section of `emperor_engine.ini` and restart the game. Please also report it, with the log.
 
+## Multiplayer
+
+- **Multiplayer is currently not supported.** See [Does multiplayer work?](FAQ.md#does-multiplayer-work-and-the-campaign-creator)
+
 ## Display
 
-- The map and campaign editors and the multiplayer screens run at 1024×768 (centered), not at your resolution.
+- The map and campaign editors run at 1024×768 (centered), not at your resolution.
 - City zoom is not available at the game's own 1024×768 or with its small tiles: the mouse wheel then changes the building category, as in the original.
 - Small cosmetic quirks of the original are kept for now (e.g. text sitting slightly high in some dialog buttons and in the notices at the top of the city, Yongle's included).
 

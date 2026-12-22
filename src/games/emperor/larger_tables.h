@@ -64,7 +64,56 @@ bool TooLargeToSave();
 void SetUncut(bool on);
 bool LastSaveRefused();
 
+// The shift test (only with the capped variant, only when the environment asks for it: IMPRESSIONS_LIMIT_SHIFT =
+// "<buildings K>,<figures K>,<routes K>"): the city was saved by a tool with every building, figure and route number
+// n moved to n + K, so that the game runs on numbers past its own counts while giving them in the same order as the
+// game would give n. Building numbers are searched from K + 1 to K + 4,000, routes from K + 1 to K + 1,000; the ring of
+// free figure numbers is rebuilt from K + 1,999 down to K + 1 after loading and keeps those numbers; the two route save
+// items are 4,000 records; the automatic test save is written whole even past the game's counts; any other save (an
+// autosave, the player's) runs the game's save whole into a scratch file of the same folder, never to its own name,
+// since storing also changes the city; the check every 2,500 ticks looks at the slots outside K + 1 .. K + the game's
+// count.
+struct Shift {
+    int building = 0, figure = 0, route = 0;
+    bool Any() const
+    {
+        return building || figure || route;
+    }
+};
+Shift ShiftNow();
+
+// The shift test's watch on the list getter (0x47f1b0): a call on the building or figure list's vector with a number
+// 1..K (one the save tool did not move) is kept by where it was called from; the places are logged before the test
+// save.
+void NoteStaleGet(const void *list, int number, const void *at);
+// The shift test: the place in the game's animal list that the animals' search (0x59dbd0) writes, and that its
+// callers use as a figure number, moved up by K (0, "none", left).
+void ShiftAnimalPlace(int *out);
+void LogStaleGets();
+
+// After loading (figure_free_queue_rebuild 0x4e9fe0, after the game's function), with the larger counts: the figures
+// from 2,000 on are counted the way the game counts those below 2,000 (0x4ebb40 and, for an effect, 0x417350); in the
+// shift test the ring and the counts are made again from K + 1,999 down to K + 1.
+void AfterRebuild();
+
 // ---- The offline tests ----
+void SetShiftForTest(Shift k);
+bool UncutForTest(); // whether the lists are written whole right now
+void ForgetStaleGetsForTest();
+int StaleGetPlacesForTest(long *calls); // the places kept, and the calls counted at them
+// How the test switches are read from the environment: asked (the variable there and not only spaces), valid, the
+// K read; and whether the break variable names what.
+bool ShiftAskedForTest(Shift *k, bool *valid);
+bool BreakAskedForTest(const wchar_t *what);
+#ifdef LARGER_TABLES_TEST_ENTRIES
+// The shift test's start as the DLL runs it after the hooks are in (the capped variant set by ForgetForTest): checks
+// every place it writes, then writes the first numbers, the route search's bound and the route save items' sizes.
+void StartShiftForTest();
+#endif
+using Count_fn = void(__cdecl *)(int, int);
+using EffectAdd_fn = void(__cdecl *)();
+using RingClear_fn = void(__fastcall *)(void *, void *);
+void SetRebuildForTest(Count_fn count, EffectAdd_fn effectAdd, RingClear_fn clear);
 // The bodies the detours run, on the game's memory as it is (the test makes it).
 int FreeFigureNumber(int ringAnswer);            // figure_free_pop's detour after the game's function
 bool KeepsFigureNumber(int number);              // figure_free_push's detour: true when it goes into the ring

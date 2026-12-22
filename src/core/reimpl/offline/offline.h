@@ -86,7 +86,7 @@ namespace core::reimpl::offline {
 struct Buffer {
     DWORD address = 0, size = 0;
 };
-constexpr int kMaxBuffers = 4;
+constexpr int kMaxBuffers = 8;
 
 // One input of a function: its stack arguments, this (__thiscall), and whether it lies in the domain its declared
 // memory was worked out for (outside it the two sides are still compared; only the declared-memory check is not made).
@@ -150,6 +150,9 @@ public:
     // The objects the registration's this may point to (Game::objects), by number: how many, and the k-th's address.
     int Objects() const;
     DWORD Object(int k) const;
+    // Each argument with a declared range (ArgRange) brought into it: for the generators that make up arguments of
+    // their own (the generic ones), which know nothing of the function.
+    void KeepDeclaredRanges(Input &in) const;
     // The registration's caller buffers (Game::bufferArgs) into an input: each filled and handed in as its argument (or
     // as this), the function's own for the call. A generator of a registration with buffers calls it for every input.
     void Buffers(Input &in);
@@ -268,6 +271,27 @@ struct ArgEntries {
     DWORD stride;
     int count;
     bool zero;
+};
+
+// A stack argument the game only ever gives as a value from lo to hi (both included), with what each call site was read
+// to pass (a direct call of the function at address, and how the value comes to be in range there). The end values of
+// the game's range are then kept inside lo .. hi: one below lo and one above hi are not fed (the original may read
+// past its own data on them, where ours cannot read the same thing); every value inside is fed as before. Checked
+// before anything runs, and refused when it does not hold: no call sites, a site without its reading, a site twice, a
+// listed site that is no direct call or jump (E8 or E9) to the function in the exe, a direct call or jump in the exe
+// the list leaves out, or the function's address held as a 32-bit value anywhere in the exe (a call through a pointer
+// the list cannot show). A report of the game's with the argument outside lo .. hi is INVALID (the declaration is
+// too narrow), as is any input a generator gives outside it. Only for a function whose every call site has been read.
+struct CallSite {
+    DWORD address;       // the call (or jump) instruction's address
+    const char *reading; // why the value passed there is inside the range (the instructions that make it)
+};
+struct ArgRange {
+    const char *name; // the registration's switch name
+    int arg;          // from 0
+    std::int32_t lo, hi;
+    const CallSite *sites;
+    int siteCount;
 };
 
 // One cell of a row of paired arguments: the values lo .. hi (both included; one value: lo = hi), for a call site that
@@ -437,6 +461,8 @@ struct Game {
     int heapObjectCount = 0;
     const HeapUse *heapUses = nullptr;
     int heapUseCount = 0;
+    const ArgRange *argRanges = nullptr;
+    int argRangeCount = 0;
 };
 
 // The program's main: parses the command line (see the usage it prints), starts itself again with the image's range
@@ -492,7 +518,8 @@ struct TestOptions {
     std::vector<EndsDomain> endsDomain;
     std::vector<PairedArgs> pairedArgs;
     std::vector<ArgEntries> argEntries;
-    std::size_t maxEvents = 0;    // entries one call's record holds (0: the program's default)
+    std::vector<ArgRange> argRanges;
+    std::size_t maxEvents = 0;   // entries one call's record holds (0: the program's default)
     unsigned long long maxEndCombos = 0; // combinations of the game's end values fed at most (0: the program's own)
     // Judge the registrations' kinds as a real run does (core/reimpl's RegistrationRules). Off for the rows whose
     // fake functions are registered as pure with a callee that is still the original (their subject is the record
