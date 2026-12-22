@@ -42,10 +42,6 @@ const Var<DWORD> kFrameTime{0x1156dec};
 constexpr DWORD kTimerLast = 0x890100; // 51 dwords
 constexpr int kTimers = 51;
 
-const Site kTimersSite{"frame_timers_update", 0x418aa0, {0x56, 0x57, 0xb9, 0x0c, 0x00, 0x00, 0x00, 0x33}};
-using Timers_fn = void(__cdecl *)();
-Timers_fn o_Timers = nullptr;
-
 core::diag::Feature g_feature{"deterministic run (games/emperor/deterministic)"};
 bool g_on = false;
 bool g_inTick = false;
@@ -158,11 +154,6 @@ void TimersBody(void *p)
     *kFrameTime = real;
 }
 
-void __cdecl Timers_detour()
-{
-    Timers(Original(o_Timers, kTimersSite));
-}
-
 } // namespace
 
 void Reset()
@@ -199,14 +190,14 @@ void Reset()
     g_on = true;
 }
 
-void Attach()
+void Attach(bool timersHooked)
 {
     Reset();
     if (!g_on) {
         return;
     }
-    if (!Matches(kTimersSite) || !Install(kTimersSite, &Timers_detour, o_Timers)) {
-        Off("frame_timers_update is not the known one");
+    if (!timersHooked) {
+        Off("frame_timers_update is not hooked");
         return;
     }
     core_log("emperor: deterministic run: on (one tick a frame; the game's random state and the C runtime's rand "

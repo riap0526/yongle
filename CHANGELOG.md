@@ -25,6 +25,8 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - A bug in the original game: accented letters and signs such as ß stood higher or lower than the letters around them. They now line up.
 - Starting the game with a saved game on the command line (`/sg=`) left loading text, such as "Loading the crossbows...", over the city. It now disappears when the city opens.
 - A bug in the original game: over time, fewer people could be out in your city at once. Loading a city now brings the lost room back.
+- A bug in the original game: some animations could freeze if you started the game after Windows had run for about 25 days without a restart. They now play normally.
+
 ### Upgrade notes
 
 - New setting: `save_window_sort` in `[ui]`. It takes its default when it is missing; no setting was renamed.

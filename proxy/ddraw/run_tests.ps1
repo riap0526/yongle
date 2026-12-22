@@ -43,6 +43,8 @@
 #               (no DLL; writes test_camera.log; ~2 s)
 #   test_drag   core/scroll/drag: middle-button drag scrolling on a fake game and system (click, drag, scales,
 #               whole tiles, buttons, ends, the setting, the edge width, a fault) (no DLL; writes test_drag.log)
+#   test_frame_timers core/sim/frame_timers: the games' frame timers around 2^31 and 2^32 ms of uptime, broken rules
+#               seen (no DLL)
 #   test_ambient core/sound/ambient_rate: the ambient sounds' N for a rate per second, R -> original -> R (no DLL)
 #   test_sound  core/sound: the master volume and the pause while switched away on fake Miles functions and a fake
 #               game (scaled, read back, live handles only; paused, same handle, timed music, a fault) (no DLL;
@@ -184,6 +186,7 @@ Run 'test_settings' 'emulated' @()
 Run 'test_scroll' 'emulated' @()
 Run 'test_camera' 'emulated' @()
 Run 'test_drag' 'emulated' @()
+Run 'test_frame_timers' 'emulated' @()
 Run 'test_ambient' 'emulated' @()
 Run 'test_sound' 'emulated' @()
 Run 'test_layer1' 'emulated' @()

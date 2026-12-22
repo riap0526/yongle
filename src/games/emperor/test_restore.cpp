@@ -54,6 +54,7 @@
 #include "games/emperor/save_at.h"
 #include "games/emperor/smoke.h"
 #include "games/emperor/ui_fixes.h"
+#include "games/emperor/uptime.h"
 #include "core/scroll/zoom.h"
 #include "games/emperor/zoom.h"
 
@@ -2582,6 +2583,78 @@ void DeterministicRun()
     dt::SetCrtState(nullptr);
 }
 
+// --- A computer on for more than 24.8 days (games/emperor/uptime): the real detour over the game's rule (signed).
+int g_uptimeCalls = 0;
+void FakeSignedTimers()
+{
+    ++g_uptimeCalls;
+    for (int i = 0; i < 51; ++i) {
+        At<BYTE>(0x8901cc + i) = 0;
+        if (static_cast<int>(At<DWORD>(0x1156dec)) >= static_cast<int>(At<DWORD>(0x890100 + 4 * i) + 20u * i)) {
+            At<BYTE>(0x8901cc + i) = 1;
+            At<DWORD>(0x890100 + 4 * i) = At<DWORD>(0x1156dec);
+        }
+    }
+}
+
+int UptimeFrame(DWORD now) // how many timers fire
+{
+    At<DWORD>(0x1156dec) = now;
+    emperor::uptime::TimersDetour();
+    int n = 0;
+    for (int i = 0; i < 51; ++i) {
+        n += At<BYTE>(0x8901cc + i);
+    }
+    return n;
+}
+
+void LongUptime()
+{
+    Thunk(0x418aa0, reinterpret_cast<void *>(&FakeSignedTimers));
+    At<DWORD>(0x13f8e88) = 0;
+    At<DWORD>(0x115f544) = 0;
+    At<BYTE>(0x8901cc + 51) = 0x77;
+    Check(UptimeFrame(5000) == 51 && UptimeFrame(5010) == 1 && UptimeFrame(5020) == 2 && g_uptimeCalls == 4 - 1,
+          "a usual start: the game's own timers");
+    Check(At<DWORD>(0x13f8e88) == 0 && At<DWORD>(0x115f544) == 0, "... and the cursor's and arrows' last times not written");
+    for (int i = 0; i < 51; ++i) {
+        At<DWORD>(0x890100 + 4 * i) = 0; // the game started again
+    }
+    const DWORD now = 0x80000001u;
+    Check(UptimeFrame(now) == 51, "started after 2^31 ms: every timer fires");
+    Check(UptimeFrame(now + 10) == 1 && UptimeFrame(now + 20) == 2, "... and then by its own interval");
+    Check(At<BYTE>(0x8901cc + 51) == 0x77 && At<DWORD>(0x1156dec) == now + 20, "nothing after the flags, nor frame_time, written");
+    Check(At<DWORD>(0x13f8e88) == now - 1000 && At<DWORD>(0x115f544) == now - 1000,
+          "the cursor's and arrows' last times one second in the past");
+    At<DWORD>(0x13f8e88) = now + 15;
+    UptimeFrame(now + 30);
+    Check(At<DWORD>(0x13f8e88) == now + 15, "a last time the game wrote is kept");
+
+    // A deterministic run goes through the same hook, on its game time.
+    namespace dt = emperor::deterministic;
+    SetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", L"x");
+    SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC", L"1");
+    dt::Reset();
+    Check(UptimeFrame(now + 50000) == 1 && UptimeFrame(now + 90000) == 1 && At<DWORD>(0x1156dec) == now + 90000,
+          "a deterministic run: the real time passing fires only timer 0");
+    SetEnvironmentVariableW(L"IMPRESSIONS_DETERMINISTIC", nullptr);
+    dt::Reset();
+    // A fault in our part: the game's own function has run and goes on running; our part is off.
+    for (int i = 0; i < 51; ++i) {
+        At<DWORD>(0x890100 + 4 * i) = 0;
+    }
+    DWORD was = 0;
+    void *page = reinterpret_cast<void *>((0x13f8e88 + g_imageShift) & ~0xfffu);
+    VirtualProtect(page, 0x1000, PAGE_NOACCESS, &was);
+    UptimeFrame(now + 40);
+    VirtualProtect(page, 0x1000, was, &was);
+    for (int i = 0; i < 51; ++i) {
+        At<DWORD>(0x890100 + 4 * i) = 0;
+    }
+    const int calls = g_uptimeCalls;
+    Check(UptimeFrame(now + 50) == 0 && g_uptimeCalls == calls + 1, "after a fault: off, the game's own way");
+}
+
 // --- A deterministic run's trace (games/emperor/deterministic_trace): the figures' update call wrapped (the wrapper
 // run for real on a made-up figure), the records of a tick's start and end, each update, and a change between ticks.
 int g_traceUpdates = 0;
@@ -4300,7 +4373,7 @@ const Scenario kScenarios[] = {
     {"letters_edition", &LettersEdition},
     {"save_window_confirm", &SaveWindowConfirm},
     {"smoke_actions", &SmokeActions}, {"save_at_day", &SaveAtDay}, {"deterministic_run", &DeterministicRun},
-    {"deterministic_trace", &DeterministicTrace},
+    {"deterministic_trace", &DeterministicTrace}, {"long_uptime", &LongUptime},
     {"render_ok", &RenderOk},       {"render_fault", &RenderFault},
     {"convert_fault", &ConvertFault}, {"direction_fault", &DirectionFault},
     {"drag_fault", &DragFault},     {"switch_fault", &SwitchFault},

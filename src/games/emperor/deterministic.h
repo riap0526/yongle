@@ -17,8 +17,9 @@
 
 namespace emperor::deterministic {
 
-// From the game layer's attach.
-void Attach();
+// From the game layer's attach. timersHooked: the hook on frame_timers_update (games/emperor/uptime), which calls
+// Timers, is installed.
+void Attach(bool timersHooked);
 bool On();
 
 // sim_tick_due's detour for game_frame's own call (D1): the number of ticks to run, given the game's function.
@@ -30,10 +31,12 @@ void TickLeave();
 // save_game_load's detour, after the game's function: the simulation's copies start from the loaded game.
 void AfterLoad();
 
-// ---- For the offline tests. ----
 constexpr int kTickMs = 20; // game time per tick for the frame timers (D4)
-// The frame timers' call with game time (D4): what the hook on frame_timers_update does.
+// The frame timers' call with game time (D4): called by the hook on frame_timers_update; when
+// the mode is off, only original().
 void Timers(void (*original)());
+
+// ---- For the offline tests. ----
 // Where the game thread's C runtime keeps rand's state (nullptr: not there yet); replaced in the offline tests.
 void SetCrtState(unsigned *(*where)());
 // Read the variable again (the offline tests set it between runs).

@@ -270,6 +270,11 @@ target_include_directories(test_camera PRIVATE src)
 target_link_options(test_camera PRIVATE -static)
 target_link_libraries(test_camera PRIVATE augustus_core winmm)
 
+# Offline test of core/sim/frame_timers: the games' frame timers after a long uptime.
+add_executable(test_frame_timers proxy/ddraw/test_frame_timers.cpp)
+target_include_directories(test_frame_timers PRIVATE src)
+target_link_options(test_frame_timers PRIVATE -static)
+
 # Offline test of core/sound/ambient_rate: the ambient sounds' N for a rate per second (written for Yongle; in the core
 # since Pericles uses it too).
 add_executable(test_ambient proxy/ddraw/test_ambient.cpp src/core/sound/ambient_rate.cpp)

@@ -87,6 +87,7 @@
 #include "games/emperor/save_at.h"
 #include "games/emperor/smoke.h"
 #include "games/emperor/scroll_arrows.h"
+#include "games/emperor/uptime.h"
 #include "games/emperor/message_box.h"
 #include "games/emperor/side_extras.h"
 #include "games/emperor/ui_fixes.h"
@@ -604,7 +605,8 @@ extern "C" void emperor_attach(void)
     }
     // After the check above: our hook changes sim_after_tick's first bytes.
     emperor::autosave::Attach(); // [gameplay] autosave_interval, autosave_count
-    emperor::deterministic::Attach(); // only in an automatic test that asks for it
+    const bool timers = emperor::uptime::Attach(); // the frame timers when Windows has been on for more than 24 days
+    emperor::deterministic::Attach(timers); // only in an automatic test that asks for it
     if (threaded) {
         Install(kScreenPresent, &ScreenPresent_detour, o_ScreenPresent);
     }
