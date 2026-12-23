@@ -38,6 +38,7 @@ set(GAME_SOURCES
     src/games/emperor/autosave.cpp
     src/games/emperor/save_at.cpp
     src/games/emperor/uptime.cpp
+    src/games/emperor/box_close.cpp
     src/games/emperor/deterministic.cpp
     src/games/emperor/deterministic_trace.cpp
     src/games/emperor/preview_colors.cpp
@@ -117,7 +118,8 @@ macro(game_add_tests)
         src/games/emperor/message_list.cpp src/core/sim/message_list.cpp
         src/games/emperor/people_room.cpp src/core/sim/people_room.cpp
         src/games/emperor/autosave.cpp src/games/emperor/save_at.cpp src/games/emperor/deterministic.cpp
-        src/games/emperor/deterministic_trace.cpp src/games/emperor/uptime.cpp src/games/emperor/larger_tables.cpp
+        src/games/emperor/deterministic_trace.cpp src/games/emperor/uptime.cpp src/games/emperor/box_close.cpp src/core/ui/box_close.cpp
+        src/games/emperor/larger_tables.cpp
         src/core/save/autosave.cpp
         src/games/emperor/preview_colors.cpp src/core/display/preview_colors.cpp
         src/games/emperor/zoom.cpp src/games/emperor/player_city.cpp src/games/emperor/game_load.cpp src/core/display/city_zoom.cpp

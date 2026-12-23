@@ -112,6 +112,7 @@ using KeyStateFilter = SHORT (*)(int, SHORT);
 void SetKeyStateFilter(KeyStateFilter) {}
 using FocusHandler = void (*)();
 void SetFocusHandler(FocusHandler) {}
+void SetCloseHandler(bool (*)()) {}
 using MouseFilter = bool (*)(UINT, WPARAM, int, int);
 void SetMouseFilter(MouseFilter) {}
 void HideCursor(bool) {} // drag scrolling: no game window here (its own offline test is test_drag)

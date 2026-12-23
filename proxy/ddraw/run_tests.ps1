@@ -103,6 +103,9 @@
 #               writes test_dropdown_hit.log)
 #   test_message_rows core/ui/message_rows: a side panel's messages one under another (wrapping, fitting, the
 #               message under a row) (no DLL)
+#   test_box_close core/ui/box_close: the window closed while a message box is open, on loops and a window procedure
+#               written as the games' (the box left with its safe answer, then the usual end; the original's way stays
+#               running, which is seen too) (no DLL; the window is never shown; ~3 s)
 #   test_side_extras core/ui/side_extras: the speed and the pause button below the side panel on a fake game (what fits
 #               at every height, what is drawn is what is clicked, redraws, input, automatic runs, a fault) (no DLL;
 #               writes test_side_extras.log)
@@ -220,6 +223,7 @@ Run 'test_pause_menu' 'emulated' @()
 Run 'test_scroll_repeat' 'emulated' @()
 Run 'test_dropdown_hit' 'emulated' @()
 Run 'test_message_rows' 'emulated' @()
+Run 'test_box_close' 'emulated' @()
 Run 'test_side_extras' 'emulated' @()
 Run 'test_ddraw_log' 'emulated' @()
 Run 'test_message_list' 'emulated' @()

@@ -26,6 +26,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - Starting the game with a saved game on the command line (`/sg=`) left loading text, such as "Loading the crossbows...", over the city. It now disappears when the city opens.
 - A bug in the original game: over time, fewer people could be out in your city at once. Loading a city now brings the lost room back.
 - A bug in the original game: some animations could freeze if you started the game after Windows had run for about 25 days without a restart. They now play normally.
+- A bug in the original game: closing the window while a message box was open left the game running in the background. The game now closes the box and exits.
 
 ### Upgrade notes
 

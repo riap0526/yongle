@@ -712,6 +712,7 @@ bool IsClientMouseMessage(UINT m)
 KeyFilter g_keyFilter = nullptr;
 MouseFilter g_mouseFilter = nullptr;
 FocusHandler g_focusHandler = nullptr;
+CloseHandler g_closeHandler = nullptr;
 bool g_filteredSysChar = false; // a WM_SYSKEYDOWN was taken by the filter: its WM_SYSCHAR is taken too
 
 bool IsKeyMessage(UINT m)
@@ -1231,6 +1232,9 @@ LRESULT CALLBACK SubclassProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
     if (hwnd == g_hwnd && g_focusHandler && ((m == WM_ACTIVATEAPP && w != 0) || m == WM_SETFOCUS)) {
         g_focusHandler(); // before the panel (which may keep the message) and the game
     }
+    if (hwnd == g_hwnd && m == WM_CLOSE && g_closeHandler && g_closeHandler()) {
+        return 0;
+    }
     if (hwnd == g_hwnd && PanelMessage(m, w, l)) {
         return 0;
     }
@@ -1743,6 +1747,11 @@ void AddActionKey(ActionKey *key)
     if (key && g_actionKeyCount < static_cast<int>(sizeof(g_actionKeys) / sizeof(g_actionKeys[0]))) {
         g_actionKeys[g_actionKeyCount++] = key;
     }
+}
+
+void SetCloseHandler(CloseHandler handler)
+{
+    g_closeHandler = handler;
 }
 
 void SetFocusHandler(FocusHandler handler)

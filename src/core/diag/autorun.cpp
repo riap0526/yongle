@@ -823,10 +823,16 @@ bool Start(const Game &game)
 
 void Frame()
 {
-    if (!g_on) {
+    // An action can open a loop of the game's own (a message box) whose frames come here again: the step is still being
+    // done, and doing it again would open another box in every frame.
+    static bool inFrame = false;
+    if (!g_on || inFrame) {
         return;
     }
-    if (!Guarded(g_feature, &FrameGuarded, nullptr)) {
+    inFrame = true;
+    const bool ok = Guarded(g_feature, &FrameGuarded, nullptr);
+    inFrame = false;
+    if (!ok) {
         g_on = false;
         g_state = "error";
         ReleaseMouse();

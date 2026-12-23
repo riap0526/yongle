@@ -133,7 +133,7 @@ bool Preview(const char *name)
 
 const char kActions[] =
     "win lose side_pause message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
-    "colorblind_on colorblind_off save_load save_save save_delete";
+    "colorblind_on colorblind_off save_load save_save save_delete box_ok box_yes_no";
 
 bool Action(const char *name, char *why, int size)
 {
@@ -146,6 +146,14 @@ bool Action(const char *name, char *why, int size)
             std::snprintf(why, size, "side_pause: side_extras is not attached, or no city in progress");
             return false;
         }
+        return true;
+    }
+    // The game's message box as the game opens it, in its own loop (the script goes on when it is answered or left).
+    if (std::strcmp(name, "box_ok") == 0 || std::strcmp(name, "box_yes_no") == 0) {
+        const int buttons = std::strcmp(name, "box_ok") == 0 ? 0 : 4;
+        const int answer = reinterpret_cast<int(__cdecl *)(const char *, const char *, int)>(0x5bfe60 + g_imageShift)(
+            "A message box", "Opened by the smoke test.", buttons);
+        core_log("emperor: smoke: %s: answer %d", name, answer);
         return true;
     }
     // The File menu's Load / Save / Delete game, as the menu calls them: our save window (or the game's dialog).

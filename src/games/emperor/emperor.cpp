@@ -24,6 +24,7 @@
 //      keep a new resolution) run under core/sim/panel_pause's guard; on an exception the frame is abandoned, the
 //      draw-only flag goes back to false and the game simply stays paused while the panel asks. Settings callbacks are guarded by
 //      core/settings. Normal frames are the game's own and are not guarded.
+#include "games/emperor/box_close.h"
 #include "games/emperor/emperor.h"
 
 #include "core/ui/info_window.h"
@@ -659,6 +660,7 @@ extern "C" void emperor_attach(void)
     emperor::save_preview_host::Attach(); // its preview of the selected save
     emperor::game_menu::Attach();        // Esc and the pause menu (after the window; before the File menu)
     emperor::mp_entry::Attach();         // the main menu's Multiplayer: red, a notice box (game_menu's box)
+    emperor::box_close::Attach();        // the window closed while a message box is open (after mp_entry)
     emperor::options_entry::Attach();    // after the window and options_original: the menus open the window
     emperor::keys::Attach();             // 0.2.0 item 7: the key bindings (F6 opens the options window)
     emperor::intro::Attach(); // 0.2.0: [ui] intro_movie (Emperor.ini is not changed)

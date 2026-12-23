@@ -137,7 +137,7 @@ bool ModeSize(long *w, long *h)
     return g_modeKnown;
 }
 std::string g_actionsDone;
-bool g_actionOk = true;
+bool g_actionOk = true, g_actionFrames = false;
 bool Action(const char *name, char *why, int size)
 {
     if (!g_actionOk) {
@@ -145,6 +145,11 @@ bool Action(const char *name, char *why, int size)
         return false;
     }
     g_actionsDone += std::string(name) + ";";
+    if (g_actionFrames) { // a message box of the game: its own loop draws frames until it is left
+        for (int i = 0; i < 5; ++i) {
+            ar::Frame();
+        }
+    }
     return true;
 }
 void DialogOffset(int *x, int *y)
@@ -471,6 +476,19 @@ int main()
                   "rclick where the mouse is, at least 100 ms after the click before");
         }
         Check(g_quits == 1 && std::string(ar::State()) == "done" && !g_held, "done: quit, the mouse let go");
+    }
+
+    // --- An action that opens a loop with frames of its own
+    {
+        Reset();
+        g_screen = 1;
+        g_actionFrames = true;
+        ar::StartWith(kGameWithActions, "game win\ngame lose\nquit\n", kMouseHooks);
+        for (int i = 0; i < 20; ++i) {
+            ar::Frame();
+        }
+        Check(g_actionsDone == "win;lose;", "an action whose loop draws frames: each action done once");
+        g_actionFrames = false;
     }
 
     // --- An action that cannot be done; a click with no display mode

@@ -159,6 +159,7 @@ set(CORE_SOURCES
     src/core/ui/scroll_repeat.cpp
     src/core/ui/dropdown_hit.cpp
     src/core/ui/message_rows.cpp
+    src/core/ui/box_close.cpp
     src/core/ui/side_extras.cpp
     src/core/ui/side_rows.cpp
     src/core/ui/settings_view.cpp
@@ -559,6 +560,13 @@ target_link_options(test_dropdown_hit PRIVATE -static)
 add_executable(test_message_rows proxy/ddraw/test_message_rows.cpp src/core/ui/message_rows.cpp)
 target_include_directories(test_message_rows PRIVATE src)
 target_link_options(test_message_rows PRIVATE -static)
+
+# Offline test of core/ui/box_close: a window closed while a message box is open, on a window procedure and loops written
+# as the games' (no game, no DLL).
+add_executable(test_box_close proxy/ddraw/test_box_close.cpp src/core/ui/box_close.cpp src/core/diag/guard.cpp
+    src/core/log.cpp)
+target_include_directories(test_box_close PRIVATE src)
+target_link_options(test_box_close PRIVATE -static)
 
 # Offline test of core/ui/side_extras: the speed and the pause button below the side panel on a fake game: what fits at
 # every height, what is drawn is what is clicked, drawn again only on a change, automatic runs, a fault; and the rows under

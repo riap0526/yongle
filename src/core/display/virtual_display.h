@@ -122,6 +122,12 @@ void SetModalInput(const ModalInput *input);
 using FocusHandler = void (*)();
 void SetFocusHandler(FocusHandler handler);
 
+// Called on the game thread with WM_CLOSE of the game window, before the panel and the game see it: true keeps the
+// message from the game (e.g. while one of its message boxes is open, core/ui/box_close.h). One handler; nullptr
+// removes it.
+using CloseHandler = bool (*)();
+void SetCloseHandler(CloseHandler handler);
+
 // Shows a frame of the current mode (16-bit RGB565, w x h, pitch in bytes) scaled into the window: right away
 // (present=original) or through the output thread (display/cap60; see core/output/sdl_output.h).
 // how: what handed it over (a string literal: "Blt", "BltFast", "Unlock", ...), for the frame check
