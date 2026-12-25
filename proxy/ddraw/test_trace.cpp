@@ -542,6 +542,7 @@ std::vector<std::uint32_t> KeptAt(const Parsed &p, std::uint32_t tick)
 }
 
 volatile LONG g_stirring = 0;
+volatile LONG g_stirred[2] = {}; // the writes so far to page 3 and to page 0
 
 // Another thread writing .data all the time (as the sound's does): bytes of pages 0 and 3 outside the blocks.
 DWORD WINAPI Stir(void *)
@@ -549,9 +550,27 @@ DWORD WINAPI Stir(void *)
     std::uint32_t x = 1;
     while (g_stirring) {
         x = x * 1103515245u + 12345u;
-        g_data[(x >> 16) % 2 ? 2000 + (x >> 8) % 1000 : 3 * 4096 + (x >> 8) % 100] ^= static_cast<unsigned char>(x);
+        const int first = (x >> 16) % 2;
+        g_data[first ? 2000 + (x >> 8) % 1000 : 3 * 4096 + (x >> 8) % 100] ^= static_cast<unsigned char>(x);
+        g_stirred[first] = g_stirred[first] + 1;
     }
     return 0;
+}
+
+// Between two ticks: until the other thread has written both pages again, many times, so that both differ from the last
+// record. On a busy machine it may get no time at all between two ticks. It is not held during a tick, and it has just
+// run when the next one starts. False: no such writes within half a minute.
+bool StirredAgain()
+{
+    const LONG from[2] = {g_stirred[0], g_stirred[1]};
+    const DWORD start = GetTickCount();
+    while (g_stirred[0] - from[0] < 64 || g_stirred[1] - from[1] < 64) {
+        if (GetTickCount() - start > 30000) {
+            return false;
+        }
+        SwitchToThread();
+    }
+    return true;
 }
 
 void PageTests()
@@ -634,7 +653,9 @@ void PageTests()
     tr::AttachForTest(c, FakeGame(), path);
     g_stirring = 1;
     HANDLE th = CreateThread(nullptr, 0, &Stir, nullptr, 0, nullptr);
-    for (int i = 0; i < 40; ++i) {
+    bool stirred = true;
+    for (int i = 0; i < 40 && stirred; ++i) {
+        stirred = StirredAgain();
         Tick();
     }
     g_stirring = 0;
@@ -643,9 +664,9 @@ void PageTests()
     const Parsed ps = Parse(ReadAll(path), kPages);
     bool bad = false;
     const auto rebuilt = Rebuild(ps, &bad);
-    std::size_t changes = 0;
+    std::size_t ticksWithAll = 0;
     for (const Rec &r : ps.recs) {
-        changes += r.pages && r.tick > 0 ? r.kept.size() : 0;
+        ticksWithAll += r.pages && r.tick > 0 && KeptAt(ps, r.tick) == std::vector<std::uint32_t>{0, 1, 3} ? 1 : 0;
     }
     const std::string snap = ReadAll(L"test_trace_pages.39.snap");
     bool snapOk = !rebuilt.empty() && snap.size() == 16 + kDataSize && !ps.recs.empty();
@@ -658,8 +679,13 @@ void PageTests()
         snapOk = tr::Hash(page.data(), page.size()) == last->pageHashes[q] &&
                  (q == 2 || rebuilt.back().second[q] == page);
     }
-    Check(!ps.bad && ps.end && !bad && changes > 40,
-          "another thread writing .data: every page kept (more than 40 after the first tick) agrees with its hash");
+    if (!stirred || ticksWithAll != 39) {
+        std::printf("  the other thread %s; %u of 39 ticks with its two pages kept\n",
+                    stirred ? "wrote before every tick" : "got no time for half a minute",
+                    static_cast<unsigned>(ticksWithAll));
+    }
+    Check(stirred && ticksWithAll == 39, "another thread writing .data: the pages it wrote are kept at every tick");
+    Check(!ps.bad && ps.end && !bad, "  each page kept agrees with its hash");
     Check(snapOk, "  the end's snapshot: each page's hash that of the record, each kept page the same bytes");
     DeleteFileW(path);
     DeleteFileW(L"test_trace_pages.39.snap");

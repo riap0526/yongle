@@ -101,7 +101,8 @@
 #               comparison of pure and stateful functions, the audit, faults, nesting, other threads, count-only, the
 #               parameter scan, branch marks, the report) (no DLL; writes and deletes test_reimpl_* next to it)
 #   test_notice core/ui/notice: our messages' queue for the game's notice boxes on a fake game layer (no DLL)
-#   test_pause_menu core/options/pause_menu: the pause menu on a fake game layer (no DLL)
+#   test_pause_menu core/options/pause_menu and replay: the pause menu on a fake game layer, Replay map's check
+#               before its question (no DLL)
 #   test_scroll_repeat core/ui/scroll_repeat: held scroll arrows at the original pace (no DLL)
 #   test_dropdown_hit core/ui/dropdown_hit: the drop-down hit test fixed in place, on code of our own (no DLL;
 #               writes test_dropdown_hit.log)

@@ -1,11 +1,13 @@
 // Offline test of core/options/pause_menu (no DLL, no game): opening and closing, the mouse relative to the game's
 // dialog origin, a click on an item (pressed and released on it), right click and Esc, other keys to the game layer,
 // drawing only where the game layer allows it, the pending item, a confirmation answered Yes / No (No from the menu
-// opens it again with the same items), the padding of a confirmation's text, and a fault in the game layer's callback
-// (the menu closes and stays unavailable). A fake game layer records what it is asked.
+// opens it again with the same items), Replay map's check before its question (core/options/replay), the padding of a
+// confirmation's text, and a fault in the game layer's callback (the menu closes and stays unavailable). A fake game
+// layer records what it is asked.
 #include "core/diag/guard.h"
 #include "core/options/menu.h"
 #include "core/options/pause_menu.h"
+#include "core/options/replay.h"
 
 #include <windows.h>
 
@@ -103,6 +105,66 @@ void Send(UINT m, int x, int y, WPARAM w = 0)
 
 int g_actions = 0;
 void Action() { ++g_actions; }
+
+// Replay map: what the game layer's check finds, and what it is asked to do.
+namespace rm = core::options::replay;
+rm::Answer g_answer = rm::Answer::Yes();
+std::string g_order, g_said;
+bool g_yes = true;
+rm::Answer Look()
+{
+    g_order += "look ";
+    return g_answer;
+}
+void ShowBox(const char *title, const char *text)
+{
+    g_order += "box ";
+    g_said = std::string(title) + "|" + text;
+}
+bool Question()
+{
+    g_order += "question ";
+    return g_yes;
+}
+void Go() { g_order += "replay "; }
+
+void ReplayMap()
+{
+    const rm::ReplayGame game("test", &Look, &ShowBox, &Question, &Go);
+    const auto ask = [&](const rm::Answer &a, bool yes, bool fromPause) {
+        g_answer = a;
+        g_yes = yes;
+        g_order.clear();
+        g_said.clear();
+        pm::Close("test");
+        rm::Ask(game, fromPause);
+    };
+    ask(rm::Answer::Yes(), true, true);
+    Check(g_order == "look question replay " && !pm::IsOpen(), "replay: looked for first, then asked, then replayed");
+    ask(rm::Answer::Yes(), false, false);
+    Check(g_order == "look question " && !pm::IsOpen(), "replay: No: nothing");
+    ask(rm::Answer::Yes(), false, true);
+    Check(g_order == "look question " && pm::IsOpen(), "replay: No from the pause menu: it is there again");
+    ask(rm::Answer::MissingFile("#Rome_2.pak", "Campaigns"), true, false);
+    Check(g_order == "look box " && !pm::IsOpen() &&
+              g_said == "Can't replay this mission|The file \"Rome_2.pak\" is missing from the Campaigns folder.",
+          "replay: a file missing: said, without the question");
+    ask(rm::Answer::MissingCity(), true, true);
+    Check(g_order == "look box " && pm::IsOpen() &&
+              g_said == "Can't replay this mission|This mission starts with your city from an earlier mission, but its "
+                        "save is missing.",
+          "replay: the earlier city missing; from the pause menu: it is there again");
+    ask(rm::Answer::Other("A reason."), true, false);
+    Check(g_said == "Can't replay this mission|A reason.", "replay: a reason of the game layer's");
+    pm::Close("test");
+    g_order.clear();
+    rm::Ask(rm::ReplayGame("test", nullptr, &ShowBox, &Question, &Go), false);
+    Check(g_order == "question replay ", "replay: a game without a check: asked at once");
+    Check(rm::Answer::Yes().Text().empty() && rm::ShownName("&[a]{b}^@#c.pak") == "abc.pak",
+          "replay: the signs the games cannot draw are left out of a name");
+    const std::string cut = rm::ShownName(std::string(100, 'x') + ".pak");
+    Check(cut.size() == 36 && cut.substr(cut.size() - 7) == "....pak", "replay: a long name is cut, its extension stays");
+}
 
 int Width(const char *t) { return 5 * static_cast<int>(std::strlen(t)); }
 
@@ -228,6 +290,8 @@ int main()
     Check(g_actions == 1 && pm::IsOpen() && g_painter.drawn.size() == 4 && g_painter.drawn[1] == "Continue",
           "No from the menu: open again with the same title and items");
     pm::Close("test");
+
+    ReplayMap();
 
     // Padding: spaces on both sides until at least as wide; at most 40 times.
     Check(pm::PadToWidth("ab", 30, &Width) == "  ab  ", "padded to the width (both sides)");

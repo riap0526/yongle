@@ -9,6 +9,10 @@ const char *const kPauseTitle = "Pause";
 const char *const kPauseContinue = "Continue";
 const char *const kPauseOptions = "Options";
 const char *const kLeaveGame = "Do you wish to leave the current game?";
+const char *const kReplayCant = "Can't replay this mission";
+const char *const kReplayMissingFile = "The file \"%s\" is missing from the %s folder.";
+const char *const kReplayMissingCity =
+    "This mission starts with your city from an earlier mission, but its save is missing.";
 
 const char *const kRestartTip = "Takes effect after the game is restarted.";
 const char *const kMenuGeneral = "General Settings";

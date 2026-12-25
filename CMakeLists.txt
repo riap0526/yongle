@@ -140,6 +140,7 @@ set(CORE_SOURCES
     src/core/options/window.cpp
     src/core/options/menu.cpp
     src/core/options/pause_menu.cpp
+    src/core/options/replay.cpp
     src/core/options/menu_text.cpp
     src/core/options/option_text.cpp
     src/core/options/game_options.cpp
@@ -517,6 +518,7 @@ target_link_options(test_notice PRIVATE -static)
 # Offline test of core/options/pause_menu: the pause menu on a fake game layer (input, drawing, the pending item,
 # confirmations, a fault in the game layer's callback).
 add_executable(test_pause_menu proxy/ddraw/test_pause_menu.cpp src/core/options/pause_menu.cpp
+    src/core/options/replay.cpp src/core/options/menu_text.cpp
     src/core/options/menu.cpp src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(test_pause_menu PRIVATE src)
 target_link_options(test_pause_menu PRIVATE -static)

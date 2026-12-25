@@ -11,6 +11,9 @@ extern const char *const kPauseTitle, *const kPauseContinue, *const kPauseOption
 // The text of the confirmation before Replay map / Exit to main menu, for a game whose texts have none (Zeus; Emperor
 // uses its own text 5, 129, which says the same).
 extern const char *const kLeaveGame;
+// Replay map when the mission cannot be started again (core/options/replay): the box's title and its one line
+// (kReplayMissingFile: printf format, the file and its folder).
+extern const char *const kReplayCant, *const kReplayMissingFile, *const kReplayMissingCity;
 
 // The red first line of the tooltips of a setting marked "*".
 extern const char *const kRestartTip;
