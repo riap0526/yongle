@@ -43,7 +43,11 @@ public:
     void Line(int, int, int) override {}
     void Text(const char *t, int x, int y, co::Font f) override { texts.push_back({t, x, y, f}); }
     int TextWidth(const char *t, co::Font) override { return 7 * static_cast<int>(std::strlen(t)); }
-    void TipBox(int, int, int, int) override {}
+    struct Tip {
+        int x, y, w, h;
+    };
+    std::vector<Tip> tips;
+    void TipBox(int x, int y, int w, int h) override { tips.push_back({x, y, w, h}); }
     void Caret(int, int, co::Font) override { ++carets; }
     const Drawn *Find(const std::string &t) const
     {
@@ -233,6 +237,40 @@ void Delete()
     Check(w.RowCount() == 34 && w.SelectedEntry() == nullptr, "delete: the list again, nothing selected");
 }
 
+// Two files of one name (a save and its export in the other extension, the same time): the selection is found again
+// by the file, never moved to the other one.
+void SameName()
+{
+    auto twin = [](const char *ext) {
+        sf::Entry e = File("Athens", 50);
+        e.file = std::string("Athens") + ext;
+        return e;
+    };
+    const std::vector<sf::Entry> both = {twin(".sav"), twin(".svx"), File("Sparta", 10)};
+    co::SaveWindow w = Make(co::SaveMode::Load);
+    w.SetFiles(both);
+    w.SelectFile("Athens.svx");
+    Check(w.SelectedEntry() && w.SelectedEntry()->file == "Athens.svx", "same name: the .svx selected by its file");
+    w.SetFiles(both);
+    Check(w.SelectedEntry() && w.SelectedEntry()->file == "Athens.svx", "same name: still the .svx after a new list");
+    w.Char('a');
+    Check(w.SelectedEntry() && w.SelectedEntry()->file == "Athens.svx", "same name: still the .svx after the filter");
+    w.Key(0x08, false);
+    w.MouseDown(kSortX, kButtonsY, 9000);
+    w.MouseUp(kSortX, kButtonsY);
+    Check(w.SelectedEntry() && w.SelectedEntry()->file == "Athens.svx", "same name: still the .svx after a sort change");
+    // Delete: once the selected file is gone, nothing is selected (not the other file of its name).
+    co::SaveWindow d = Make(co::SaveMode::Delete);
+    d.SetFiles(both);
+    d.SelectFile("Athens.svx");
+    d.MouseDown(kActionX, kButtonsY, 2000);
+    d.MouseUp(kActionX, kButtonsY);
+    const co::SaveRequest r = d.Take();
+    d.SetFiles({twin(".sav"), File("Sparta", 10)});
+    Check(r.kind == co::SaveRequest::Delete && r.name == "Athens.svx" && d.SelectedEntry() == nullptr,
+          "same name: after the .svx is deleted nothing is selected, not the .sav of its name");
+}
+
 void Drawing()
 {
     co::SaveWindow w = Make(co::SaveMode::Load);
@@ -260,6 +298,43 @@ void Drawing()
     FakePainter n;
     w.Draw(n);
     Check(n.Find("Loading") != nullptr, "draw: the title again after the next key");
+}
+
+// Why the export button does nothing: only while the cursor is on it, as a tooltip within the window.
+void ExportTip()
+{
+    const std::string why = "Can't export: a reason that is long enough to take more than one line of the tooltip.";
+    constexpr int kButtonX = kActionX - 60; // the export button ends just before the action button
+    auto starts = [](const FakePainter &p, const char *with) {
+        for (const auto &o : p.texts) {
+            if (o.text.compare(0, std::strlen(with), with) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    co::SaveWindow w = Make(co::SaveMode::Load);
+    auto draw = [&](unsigned now) {
+        FakePainter p;
+        w.Draw(p, now);
+        w.DrawTooltip(p, now);
+        return p;
+    };
+    w.SetExport(co::SaveExport{true, false, why});
+    Check(!starts(draw(1000), "Can't export"), "export tip: the cursor elsewhere: no reason anywhere in the window");
+    w.MouseMove(kButtonX, kButtonsY);
+    Check(draw(2000).tips.empty(), "export tip: not at once");
+    const FakePainter p = draw(2100);
+    Check(p.tips.size() == 1 && starts(p, "Can't export"), "export tip: the cursor on the button: the reason");
+    const bool in = p.tips.size() == 1 && p.tips[0].x >= co::SaveWindow::kX && p.tips[0].y >= co::SaveWindow::kY &&
+                    p.tips[0].x + p.tips[0].w <= co::SaveWindow::kX + co::SaveWindow::kW && p.tips[0].y + p.tips[0].h <= kButtonsY;
+    Check(in, "export tip: within the window, above the cursor");
+    w.MouseMove(kButtonX, kButtonsY - 200);
+    Check(draw(3000).tips.empty(), "export tip: gone when the cursor leaves the button");
+    w.MouseMove(kButtonX, kButtonsY);
+    draw(4000);
+    w.SetExport(co::SaveExport{true, true, ""});
+    Check(draw(4200).tips.empty(), "export tip: none on a button that can be used");
 }
 
 // The clipboard: a fake holding UTF-16 text.
@@ -416,7 +491,9 @@ int main()
     Load();
     Save();
     Delete();
+    SameName();
     Drawing();
+    ExportTip();
     Clipboard();
     Preview();
     std::printf("%s (%d failure(s))\n", g_failures ? "FAILED" : "PASSED", g_failures);

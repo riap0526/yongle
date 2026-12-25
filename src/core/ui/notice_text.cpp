@@ -11,15 +11,18 @@ const char *const kShadowFaultFormat = "Shadow check: our %s failed; the origina
 const char *const kShadowOutsideFormat =
     "Shadow check: %s reached outside the game while being checked; the original runs from now on.";
 const char *const kCityTooLargeToSave = "Game not saved: this city is too large for the game's save file.";
-const char *const kGameNotSaved = "Game not saved: the file could not be written. The old file is kept.";
-const char *const kParentNotSaved =
-    "Home city not saved. Save this city under a new name and don't go on to the next mission.";
-const char *const kParentNeedsLargerLimits =
-    "Your home city needs larger limits, which are off. Turn them on before you go back to it.";
-const char *const kSaveNeedsLargerLimits = "Can't open: this save needs larger limits, which are off.";
+// The boxes in the city have one line of at most 460 pixels and do not wrap (Zeus writes on past the frame), so a
+// longer message is two notices.
+const char *const kGameNotSaved = "Game not saved. The old file is kept.";
+const char *const kParentNotSaved = "Home city not saved. Save it under a new name.";
+const char *const kParentStayHere = "Please don't go on to the next mission.";
+const char *const kParentNotRead = "Your home city can't be read. Load an earlier save.";
+const char *const kSaveNeedsLargerLimits = "Can't open now: this city is too large.";
 const char *const kSaveFromNewerVersion = "Can't open: this save is from a newer version.";
-const char *const kSaveLargerThanLimits = "Can't open: this save is larger than the limits set.";
 const char *const kSaveDamaged = "Can't open: this save is damaged.";
+const char *const kSaveDiskFull = "Can't open now: the disk may be full.";
+const char *const kSaveInUse = "Can't open: another program may be using it.";
+const char *const kSaveRestart = "Can't open now: please restart the game.";
 // The pictures' (moved from Yongle's options_text.cpp). The numbers are their widths in Yongle's notice font (px,
 // measured from the font): Yongle's box is 400 pixels wide for a text up to 320 pixels (with its side
 // ornaments), 460 for a longer one. Errors are shown in red.

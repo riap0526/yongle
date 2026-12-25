@@ -24,11 +24,15 @@ extern const char *const kCityPictureSaved, *const kMinimapPictureSaved, *const 
 
 // A city with more than the game's save file holds was not saved (only a test run can have one).
 extern const char *const kCityTooLargeToSave;
-// The larger cities' save files (core/save/svx): a save that could not be written (the old file stays), the parent
-// city of a colony that could not be written, and why a save of that format was not opened (also the save window's
-// line for such a file).
-extern const char *const kGameNotSaved, *const kParentNotSaved, *const kParentNeedsLargerLimits,
-    *const kSaveNeedsLargerLimits, *const kSaveFromNewerVersion, *const kSaveLargerThanLimits, *const kSaveDamaged;
+// Our save files (core/save/svx): a save that could not be written (the old file stays); a colony's parent city that
+// could not be written while it is the city in memory (two notices, one after the other), or that cannot be read (then
+// saving again does not help, an earlier save has it with it); and why a save was not opened (also the save window's
+// line for such a file): the city needs more than the game's counts and the larger tables are not there in this run, a
+// newer version wrote it, it does not check out, a file the reading needs could not be written, the file could not be
+// opened or read, or our reader is off in this run.
+extern const char *const kGameNotSaved, *const kParentNotSaved, *const kParentStayHere, *const kParentNotRead,
+    *const kSaveNeedsLargerLimits, *const kSaveFromNewerVersion, *const kSaveDamaged, *const kSaveDiskFull,
+    *const kSaveInUse, *const kSaveRestart;
 
 // What the game layer does on the game thread. Every field is given; there are no defaults.
 struct Game {
@@ -57,6 +61,10 @@ struct Game {
 // How long a text waits for a screen that shows the boxes; older ones are dropped (they are in the log).
 constexpr unsigned long kHoldMs = 60000;
 
+// After a screen that does not show the boxes, the texts wait for this many frames in a row that do: the first frame
+// of the city can still be in the menus' display mode, and the game clears every box when it switches to the city's.
+constexpr int kSettleFrames = 8;
+
 // From the game layer's attach, after its sites matched and its detour of the notice drawing is in. Logs that our
 // messages go to the game's boxes. The Game is copied.
 void Install(const Game &game);
@@ -68,12 +76,14 @@ bool Attached();
 void SetLogPrefix(const char *prefix);
 
 // From the game layer's detour of the game's notice drawing, before the game's own: the texts posted since the last
-// frame, then the latest zoom -- or, while the game does not show its boxes (showsBoxes), nothing: they wait.
+// frame, then the latest zoom -- or, while the game does not show its boxes (showsBoxes) and for the first frames after
+// that (kSettleFrames), nothing: they wait.
 // Guarded: a fault switches this off (logged) and Post goes back to the caption line.
 void OnFrame();
 
 // Any thread: shows text in a notice box at the next game frame that shows the boxes (at most 4 waiting, longer texts
-// cut to 99 characters). red: as the game shows errors and what needs attention, where it has such a font.
+// cut to 99 characters). A text that is waiting already is not added again. red: as the game shows errors and what
+// needs attention, where it has such a font.
 void Post(const char *text, bool red = false);
 
 // Game thread, from the game layer's box: something of the game's faulted where the game layer guarded it (and put

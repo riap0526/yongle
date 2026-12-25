@@ -36,6 +36,10 @@
 #   test_ini   core/settings/ini_text: changing values in the ini, keeping everything else (no DLL)
 #   test_lang  core/lang: the language folder's file checks, pack.ini, the choice of a folder, the redirection (no
 #              DLL; makes and removes test_lang_tmp\)
+#   test_cjk   core/lang/cjk: a language's own font, on one made in memory: UTF-8, the file's checks (cut off, damaged,
+#              tables and outlines that do not fit), the pictures and the cache, the line the letters stand on,
+#              widths, line breaks, links, drawing, the language's four fonts and an error (no DLL; writes
+#              test_cjk.log, makes and removes test_cjk_tmp\)
 #   test_settings the settings model: load, requests, callbacks, saving (no DLL; rewrites the ini next to it,
 #               which is put back to the default at the end)
 #   test_scroll core/scroll: cruise speed, easing, stop (no DLL; ~4 s)
@@ -134,8 +138,21 @@
 # it those checks are SKIPPED and listed at the end.
 # -GamePath: a folder with the game installed (its DATA\ folder is read, nothing is written). The game's own tests
 # that read the player's image packs need it; without it they are not run and are listed at the end.
-param([string]$Game = 'emperor', [switch]$Interactive, [string]$GamePath = '')
+# -Set: all (the default: every test, one after another), screen (only the tests that show a window: $showsWindow
+# below) or background (all the others: they can run while somebody uses the computer). The background tests run in
+# folders of their own (build\<game>\t\<number>\, each with its own copy of the DLL, settings file and log; a failed
+# test's stays, with its output.txt), -Jobs at a time;
+# those that measure time ($runsAlone below) come last, one after another. A window one of them shows is a failure: that
+# test belongs in $showsWindow. The two sets can run at the same time.
+# -List: only names the tests of the set, one a line, and runs none.
+param([string]$Game = 'emperor', [switch]$Interactive, [string]$GamePath = '',
+      [ValidateSet('all', 'screen', 'background')][string]$Set = 'all', [ValidateRange(1, 16)][int]$Jobs = 4,
+      [switch]$List)
 $ErrorActionPreference = 'Stop'
+$showsWindow = @('test_emu', 'test_wrap', 'test_background', 'test_affinity') # (test_affinity starts test_emu)
+$runsAlone = @('test_stall', 'test_perf', 'test_scroll')
+$startsFirst = @('offline_compare') # (one of its runs takes as long as all the others together: at the end it would be waited for)
+if ($Interactive -and $Set -eq 'background') { throw '-Interactive presses keys and takes the foreground: not with -Set background' }
 if ($Interactive) { $env:YONGLE_TEST_INTERACTIVE = '1' } else { Remove-Item Env:YONGLE_TEST_INTERACTIVE -ErrorAction SilentlyContinue }
 $skipped = @()
 $notRun = @() # the game's tests that need -GamePath, added by its tests.ps1
@@ -151,21 +168,139 @@ $default = $default[0].FullName
 $ini = Join-Path $dir (Split-Path $default -Leaf)
 $log = Join-Path $dir 'ddraw_proxy.log'
 $results = @()
+$entries = @() # every test there is, as Run is called for it
+$queue = @()   # those of -Set background, run at the end
+
+# What a test's output says beside its exit code.
+function Read-Output($name, $label, $out) {
+    $out | Where-Object { $_ -match 'FAILED|RESULT' } | ForEach-Object { "  $_" }
+    $out | Where-Object { $_ -cmatch ' SKIPPED ' } | ForEach-Object { $script:skipped += "$name ($label): $($_ -replace '\s+SKIPPED.*$', '')" }
+    $out | Where-Object { $_ -match 'BltFast cost' } | ForEach-Object { "  $_" }
+}
 
 function Run($name, $backend, [string[]]$testArgs, $present = 'display', $extra = '') {
+    $of = if ($showsWindow -contains $name) { 'screen' } else { 'background' }
+    $entry = [pscustomobject]@{ Number = $script:entries.Count + 1; Test = $name; Set = $of; Backend = $backend
+                                Present = $present; Extra = $extra; Arguments = $testArgs; Environment = @{} }
+    $script:entries += $entry
+    Get-ChildItem Env:TEST_* | ForEach-Object { $entry.Environment[$_.Name] = $_.Value }
+    if ($List) {
+        if ($Set -eq 'all' -or $Set -eq $of) {
+            $given = ($entry.Environment.Keys | Sort-Object | ForEach-Object { "$_=$($entry.Environment[$_])" }) -join ' '
+            "{0:000} {1} {2}/{3} {4} | {5} | {6}" -f $entry.Number, $name, $backend, $present, ($testArgs -join ' '),
+                ($extra -replace "`r`n", '\n'), $given
+        }
+        return
+    }
+    if ($Set -ne 'all' -and $Set -ne $of) { return }
+    if ($Set -eq 'background') {
+        $script:queue += $entry
+        return
+    }
     Set-Content -Path $ini -Value "[video]`r`nbackend = $backend`r`npresent = $present`r`n$extra" -Encoding ascii
     Push-Location $dir
     try {
         $out = & ".\$name.exe" @testArgs
         $code = $LASTEXITCODE
     } finally { Pop-Location }
-    $out | Where-Object { $_ -match 'FAILED|RESULT' } | ForEach-Object { "  $_" }
-    $out | Where-Object { $_ -cmatch ' SKIPPED ' } | ForEach-Object { $script:skipped += "$name ($backend/$present): $($_ -replace '\s+SKIPPED.*$', '')" }
-    $out | Where-Object { $_ -match 'BltFast cost' } | ForEach-Object { "  $_" }
+    Read-Output $name "$backend/$present" $out
     $script:results += [pscustomobject]@{ Test = $name; Backend = "$backend/$present"; Exit = $code }
 }
 
-Remove-Item $log -ErrorAction SilentlyContinue
+# Starts a test of the background set in a folder of its own.
+function Start-Apart($entry, $root) {
+    $own = Join-Path $root ('{0:000}' -f $entry.Number) # (short: some tests make paths near the 260 characters)
+    New-Item -ItemType Directory -Path $own | Out-Null
+    foreach ($f in "$($entry.Test).exe", 'ddraw.dll', 'ddraw.syms') { Copy-Item (Join-Path $dir $f) $own }
+    $syms = Join-Path $dir "$($entry.Test).syms" # (test_guard has its own)
+    if (Test-Path $syms) { Copy-Item $syms $own }
+    Set-Content -Path (Join-Path $own (Split-Path $ini -Leaf)) -Encoding ascii -Value `
+        "[video]`r`nbackend = $($entry.Backend)`r`npresent = $($entry.Present)`r`n$($entry.Extra)"
+    Get-ChildItem Env:TEST_* | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+    foreach ($k in $entry.Environment.Keys) { Set-Item "Env:$k" $entry.Environment[$k] }
+    $start = @{ FilePath = (Join-Path $own "$($entry.Test).exe"); WorkingDirectory = $own; PassThru = $true; NoNewWindow = $true
+                RedirectStandardOutput = (Join-Path $own 'output.txt'); RedirectStandardError = (Join-Path $own 'errors.txt') }
+    $given = @($entry.Arguments | Where-Object { $_ } | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } })
+    if ($given.Count) { $start.ArgumentList = $given }
+    $p = Start-Process @start
+    $null = $p.Handle # (kept open: without it the exit code is lost)
+    [pscustomobject]@{ Entry = $entry; Folder = $own; Process = $p; Began = Get-Date; Window = '' }
+}
+
+# The background set: -Jobs at a time, then the ones that measure time, one after another.
+function Invoke-Background {
+    Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class ShownWindows {
+    delegate bool Each(IntPtr w, IntPtr p);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr p);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint f, StringBuilder s, ref uint n);
+    // The visible windows of programs under a folder: "program's path|window class".
+    public static string[] Under(string folder) {
+        var found = new List<string>();
+        EnumWindows((w, p) => {
+            if (!IsWindowVisible(w)) return true;
+            uint pid; GetWindowThreadProcessId(w, out pid);
+            IntPtr h = OpenProcess(0x1000, false, pid);
+            if (h == IntPtr.Zero) return true;
+            var path = new StringBuilder(1024); uint n = 1024;
+            if (QueryFullProcessImageName(h, 0, path, ref n) && path.ToString().StartsWith(folder, StringComparison.OrdinalIgnoreCase)) {
+                var c = new StringBuilder(256); GetClassName(w, c, 256);
+                found.Add(path + "|" + c);
+            }
+            CloseHandle(h);
+            return true;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
+}
+'@
+    $root = Join-Path $dir 't'
+    if (Test-Path $root) { Remove-Item $root -Recurse -Force }
+    New-Item -ItemType Directory -Path $root | Out-Null
+    $waiting = New-Object System.Collections.Queue
+    $script:queue | Where-Object { $startsFirst -contains $_.Test } | ForEach-Object { $waiting.Enqueue($_) }
+    $script:queue | Where-Object { $startsFirst + $runsAlone -notcontains $_.Test } | ForEach-Object { $waiting.Enqueue($_) }
+    $last = New-Object System.Collections.Queue
+    $script:queue | Where-Object { $runsAlone -contains $_.Test } | ForEach-Object { $last.Enqueue($_) }
+    $running = @()
+    try {
+        while ($waiting.Count -or $last.Count -or $running.Count) {
+            while ($waiting.Count -and $running.Count -lt $Jobs) { $running += Start-Apart $waiting.Dequeue() $root }
+            if (-not $waiting.Count -and -not $running.Count -and $last.Count) { $running += Start-Apart $last.Dequeue() $root }
+            Start-Sleep -Milliseconds 30
+            foreach ($w in [ShownWindows]::Under("$root\")) {
+                $path, $class = $w -split '\|', 2
+                $running | Where-Object { $path.StartsWith("$($_.Folder)\", [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { $_.Window = $class }
+            }
+            foreach ($r in @($running | Where-Object { $_.Process.HasExited })) {
+                $running = @($running | Where-Object { $_ -ne $r })
+                $e = $r.Entry
+                $code = $r.Process.ExitCode
+                Read-Output $e.Test "$($e.Backend)/$($e.Present)" (Get-Content (Join-Path $r.Folder 'output.txt'))
+                if ($r.Window) {
+                    "  $($e.Test): FAILED, it showed a window (class $($r.Window)): it belongs in `$showsWindow"
+                    if ($code -eq 0) { $code = 'window' }
+                }
+                $script:results += [pscustomobject]@{ Test = $e.Test; Backend = "$($e.Backend)/$($e.Present)"; Exit = $code
+                                                      Seconds = [math]::Round(((Get-Date) - $r.Began).TotalSeconds, 1); Number = $e.Number }
+                $r.Process.Dispose()
+                if ($code -ne 0) { "  $($e.Test): exit code $code, its files are in $($r.Folder)" }
+                if ($code -eq 0) { Remove-Item $r.Folder -Recurse -Force -ErrorAction SilentlyContinue } # (a failed one's stays)
+            }
+        }
+    } finally {
+        $running | ForEach-Object { if (-not $_.Process.HasExited) { $_.Process.Kill() } }
+    }
+    $script:results = @($script:results | Sort-Object Number)
+}
+
+if (-not $List -and $Set -ne 'background') { Remove-Item $log -ErrorAction SilentlyContinue }
 Run 'test_entry' 'emulated' @()
 Run 'test_wrap' 'system' @('.\ddraw.dll')
 Run 'test_emu' 'emulated' @('.\ddraw.dll', 'nopanel') 'original'
@@ -185,6 +320,7 @@ Run 'test_save_minimap' 'emulated' @()
 Run 'test_display_dialog' 'emulated' @()
 Run 'test_ini' 'emulated' @()
 Run 'test_lang' 'emulated' @()
+Run 'test_cjk' 'emulated' @()
 Run 'test_settings' 'emulated' @()
 Run 'test_scroll' 'emulated' @()
 Run 'test_camera' 'emulated' @()
@@ -236,9 +372,17 @@ Run 'test_log' 'emulated' @()
 # The game's own tests ($repo, $dir, $GamePath, $notRun and Run are available to it).
 $gameTests = Join-Path $gameDir 'tests.ps1'
 if (Test-Path $gameTests) { . $gameTests }
-Copy-Item $default $ini -Force
+foreach ($n in $showsWindow + $runsAlone) { if ($entries.Test -notcontains $n) { throw "no test $n (`$showsWindow, `$runsAlone)" } }
+if ($List) { return }
+if ($Set -eq 'background') { Invoke-Background } else { Copy-Item $default $ini -Force }
 Remove-Item Env:YONGLE_TEST_INTERACTIVE -ErrorAction SilentlyContinue
 $results | Format-Table -AutoSize
+if ($Set -ne 'all') {
+    $other = if ($Set -eq 'screen') { 'background' } else { 'screen' }
+    $rest = @($entries | Where-Object { $_.Set -eq $other }).Count
+    if ($results.Count + $rest -ne $entries.Count) { throw "$($results.Count) tests run and $rest left out are not the $($entries.Count) there are" }
+    "Set $($Set): $($results.Count) of $($entries.Count) tests; the other $rest are run_tests.ps1 -Set $other."
+}
 if ($skipped.Count -gt 0) {
     "Skipped (need real input; run_tests.ps1 -Interactive with nobody at the computer):"
     $skipped | ForEach-Object { "  $_" }

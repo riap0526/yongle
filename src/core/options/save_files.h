@@ -80,4 +80,14 @@ std::string FormatFileTime(uint64_t written);
 enum class Removed { Recycled, NoRecycleBin, Failed };
 Removed ToRecycleBin(const std::string &path);
 
+// The first move into the Recycle Bin in a process loads some 26 DLLs of Windows, which takes longer than the move
+// itself (about 140 ms against 60, more when the disk is busy), and the game stands still meanwhile; Windows unloads
+// some of them again after a few minutes without a move. So ahead of a move that may come, on a thread of its own: the
+// same shell function deletes an empty file of ours in this folder (ending in '\'), which loads nearly all of them.
+// Nothing reaches the Recycle Bin. When it fails, the move is as slow as before.
+void LoadRecycleBinAhead(const std::string &folder);
+// For the offline tests: off (nothing is started), or the thread waited for (true: it ran to its end).
+void SetRecycleBinAheadForTest(bool on);
+bool WaitForRecycleBinAhead(unsigned long ms);
+
 } // namespace core::options::save_files

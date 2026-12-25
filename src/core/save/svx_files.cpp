@@ -1,0 +1,193 @@
+// The files of our own save format beside the game's own: see svx_files.h.
+#include "core/save/svx_files.h"
+
+#include "core/save/replace.h"
+
+#include <windows.h>
+
+#include <cstring>
+
+namespace core::save::svx_files {
+namespace {
+
+uint64_t WriteTime(const std::string &path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &a)) {
+        return 0;
+    }
+    return (static_cast<uint64_t>(a.ftLastWriteTime.dwHighDateTime) << 32 | a.ftLastWriteTime.dwLowDateTime) /
+           10000000u; // whole seconds
+}
+
+// Calls each(name) for the folder's files that match the pattern, until it returns false.
+template <typename F> void ForFiles(const std::string &folder, const std::string &pattern, F each)
+{
+    WIN32_FIND_DATAA d{};
+    const HANDLE h = FindFirstFileA((folder + pattern).c_str(), &d);
+    if (h == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        if (!(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !each(std::string(d.cFileName))) {
+            break;
+        }
+    } while (FindNextFileA(h, &d));
+    FindClose(h);
+}
+
+} // namespace
+
+bool EndsWith(const std::string &s, const char *tail)
+{
+    const size_t n = std::strlen(tail);
+    return s.size() >= n && _stricmp(s.c_str() + s.size() - n, tail) == 0;
+}
+
+std::string OursName(const std::string &path, const Pair &ext)
+{
+    return EndsWith(path, ext.game) ? path.substr(0, path.size() - std::strlen(ext.game)) + ext.ours : path;
+}
+
+std::string Stem(const std::string &path, const Pair &ext)
+{
+    for (const char *e : {ext.game, ext.ours}) {
+        if (EndsWith(path, e)) {
+            return path.substr(0, path.size() - std::strlen(e));
+        }
+    }
+    return path;
+}
+
+bool IsOurs(const std::string &path, const char (&mark)[svx::kMarkSize + 1])
+{
+    std::vector<unsigned char> start;
+    return replace::ReadStart(path, 12, &start) && svx::IsOurs(start.data(), start.size(), mark);
+}
+
+std::string Pick(const std::string &path, const std::string &chosen, const Pair &ext)
+{
+    if (!chosen.empty() && _stricmp(Stem(chosen, ext).c_str(), Stem(path, ext).c_str()) == 0) {
+        return chosen;
+    }
+    if (EndsWith(path, ext.game)) {
+        const std::string ours = OursName(path, ext);
+        if (replace::Exists(ours) && (!replace::Exists(path) || WriteTime(ours) >= WriteTime(path))) {
+            return ours;
+        }
+    }
+    return path;
+}
+
+int ExistsEither(const char *path, Exists_fn exists, const Pair &ext)
+{
+    if (exists(path)) {
+        return 1;
+    }
+    return path && EndsWith(path, ext.game) && replace::Exists(OursName(path, ext)) ? 1 : 0;
+}
+
+void *OpenEither(const char *path, const char *mode, Open_fn open, const Pair &ext)
+{
+    void *f = open(path, mode);
+    if (!f && path && EndsWith(path, ext.game)) {
+        const std::string ours = OursName(path, ext);
+        if (replace::Exists(ours)) {
+            f = open(ours.c_str(), mode);
+        }
+    }
+    return f;
+}
+
+int CompareEither(const char *extension, const char *wanted, const Pair &ext)
+{
+    const int r = _stricmp(extension, wanted);
+    return r != 0 && _stricmp(wanted, ext.game) == 0 && _stricmp(extension, ext.ours) == 0 ? 0 : r;
+}
+
+bool AnyWith(const std::string &folder, const char *extension)
+{
+    bool found = false;
+    ForFiles(folder, std::string("*") + extension, [&](const std::string &name) {
+        found = EndsWith(name, extension); // Windows' pattern also matches a longer extension by its short name
+        return !found;
+    });
+    return found;
+}
+
+Removed RemoveOurs(const std::string &folder, const std::vector<const char *> &endings)
+{
+    Removed r;
+    ForFiles(folder, "*", [&](const std::string &name) {
+        for (const char *e : endings) {
+            if (EndsWith(name, e)) {
+                (DeleteFileA((folder + name).c_str()) ? r.deleted : r.kept) += 1;
+                break;
+            }
+        }
+        return true;
+    });
+    return r;
+}
+
+Contents FindGameSave(const GameFormat &format, const unsigned char *data, size_t size, GameSave *out,
+                      std::vector<unsigned char> *parent, std::string *why)
+{
+    size_t end = 0;
+    if (!svx::IsOurs(data, size, format.mark)) {
+        if (!format.end(data, size, &end, why) || end != size) {
+            *why = "the game's own file does not check out (" + (why->empty() ? std::to_string(end) : *why) + ")";
+            return Contents::Damaged;
+        }
+        out->data = data;
+        out->size = size;
+        out->hasParent = false;
+        return Contents::GameSave;
+    }
+    svx::File f;
+    if (svx::Parse(data, size, format.mark, &f, why) != svx::Check::Ok) {
+        return Contents::Damaged;
+    }
+    if (f.header.flags & svx::kStaysLarge) {
+        *why = "marked as past the game's counts";
+        return Contents::WentPast;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (f.header.highest[i] >= format.counts[i]) {
+            *why = "highest number " + std::to_string(f.header.highest[i]) + " past the game's counts";
+            return Contents::WentPast;
+        }
+    }
+    int count = 0, parents = 0;
+    for (const svx::SectionView &s : f.sections) {
+        if (s.kind == svx::Kind::Records) {
+            *why = "extra records";
+            return Contents::WentPast;
+        }
+        if (s.kind == svx::Kind::Blocks) {
+            ++count;
+            if (s.packing != svx::Packing::Raw || !format.end(s.data, s.size, &end, why) || end != s.size) {
+                *why = "the game's blocks do not check out (" + *why + ")";
+                return Contents::Damaged;
+            }
+            out->data = s.data;
+            out->size = s.size;
+        }
+        else if (s.kind == svx::Kind::Parent) {
+            ++parents;
+            if (parent && !svx::Unpack(s, parent, why)) {
+                *why = "parent city: " + *why;
+                return Contents::Damaged;
+            }
+        }
+    }
+    const bool hasParent = (f.header.flags & svx::kHasParent) != 0;
+    if (count != 1 || parents != (hasParent ? 1 : 0)) {
+        *why = std::to_string(count) + " sections of the game's blocks, " + std::to_string(parents) + " of a parent city";
+        return Contents::Damaged;
+    }
+    out->hasParent = hasParent;
+    return Contents::GameSave;
+}
+
+} // namespace core::save::svx_files

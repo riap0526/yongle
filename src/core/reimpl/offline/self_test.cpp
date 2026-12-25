@@ -5,6 +5,7 @@
 #include "core/reimpl/offline/offline.h"
 
 #include "core/platform/exe_identity.h"
+#include "core/reimpl/offline/end_table.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace core::reimpl::offline {
@@ -118,6 +120,12 @@ std::vector<u8> FakeExe(bool conflicting = false)
     f[0x311] = 0x03;
     callAt(0x312, kImageIndex);
     callAt(0x320, kImageBranch);
+    // +0x1130 push 7; push 0; call image_add (at +0x1134), never run either.
+    f[0x330] = 0x6a;
+    f[0x331] = 0x07;
+    f[0x332] = 0x6a;
+    f[0x333] = 0x00;
+    callAt(0x334, kCode);
     // .rdata: two descriptors (fake.dll: lookup +0x80, name +0x60, slots +0x100; KERNEL32.dll: lookup +0x90, name
     // +0x70, slots +0x110), then the names.
     const size_t r = 0x400;
@@ -260,6 +268,52 @@ void __cdecl XWWrong(int a)
     Branch(0);
     X()[a & 15] = static_cast<u32>(a) ^ (a == 4 ? 0x100u : 0u);
 }
+// A larger run without a game: two pages of the larger tables' memory stand for the records past the game's count
+// (TestOptions::largerPast), and 64 bytes of the image after D()'s for the old place of a moved table (largerOld).
+constexpr DWORD kLargerPast = LargerBase(kBase, kSize) + 0x10000, kLargerPastEnd = kLargerPast + 0x2000;
+constexpr DWORD kOldPlace = kData + 0x40, kOldPlaceEnd = kOldPlace + 0x40;
+volatile u32 *P()
+{
+    return reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(kLargerPast));
+}
+// Reads a record past the count (no record number among its arguments: as a function that scans the table) and
+// writes what it read into its declared memory: a page only read must not count as written.
+void __cdecl PastRead(int a)
+{
+    D()[a & 15] = P()[a & 15] + static_cast<u32>(a);
+}
+void __cdecl PastReadOurs(int a)
+{
+    Branch(0);
+    D()[a & 15] = P()[a & 15] + static_cast<u32>(a);
+}
+// Reads only what lies before the records past the count.
+u32 __cdecl NearRead(int a)
+{
+    return X()[a & 15] + static_cast<u32>(a);
+}
+u32 __cdecl NearReadOurs(int a)
+{
+    Branch(0);
+    return X()[a & 15] + static_cast<u32>(a);
+}
+// Writes the old place of a moved table (both sides alike).
+void __cdecl OldW(int a)
+{
+    D()[16 + (a & 15)] = static_cast<u32>(a) | 0x1000u;
+}
+void __cdecl OldWOurs(int a)
+{
+    Branch(0);
+    D()[16 + (a & 15)] = static_cast<u32>(a) | 0x1000u;
+}
+// W, and ours writes the old place of a moved table too.
+void __cdecl WAndOld(int a)
+{
+    Branch(0);
+    D()[a & 15] = static_cast<u32>(a);
+    D()[16 + (a & 15)] = static_cast<u32>(a) | 0x1000u;
+}
 // Heap objects (offline.h HeapObjects): a pointer at kHeapCell to 16 elements of 8 bytes (the count at kHeapCount),
 // and four pointers from kHeapCells, of which cells 1 and 3 lead to packed objects of 8 bytes.
 constexpr DWORD kHeapCell = kData + 0x6000, kHeapCount = kData + 0x6010, kHeapCells = kData + 0x6020;
@@ -341,6 +395,14 @@ std::vector<HeapObjects> SelfTestHeap()
     return {{"h_one", kHeapCell, 0, 1, kHeapCount, 0, 8, 64, false, &HeapLayout, &HeapFill},
             {"h_packed", kHeapCells, 4, 4, 0, 0, 8, 1, true, &HeapPackedLayout, &HeapFill}};
 }
+HeapObjects SelfTestHeapFull() // two objects (cells 1 and 3), each half of the memory
+{
+    return {"h_full", kHeapCells, 4, 4, 0, 0, kHeapSize / 2, 1, false, &HeapPackedLayout, &HeapFill};
+}
+HeapObjects SelfTestHeapLarge() // one object, declared to be at most one element more than the memory
+{
+    return {"h_large", kHeapCell, 0, 1, kHeapCount, 0, 8, kHeapSize / 8 + 1, false, &HeapLayout, &HeapFill};
+}
 void __cdecl WLess(int a)
 {
     Branch(0);
@@ -384,6 +446,40 @@ void __cdecl WOutsideBothOurs(int a)
     Branch(0);
     D()[a & 15] = static_cast<u32>(a);
     D()[200] = static_cast<u32>(a) + 1;
+}
+// Two whole pages of data, every byte of them written with the argument's low bits (never the 0 that is there).
+constexpr DWORD kTwoPages = kData + 0x8000;
+volatile u8 *TwoPages()
+{
+    return reinterpret_cast<volatile u8 *>(static_cast<std::uintptr_t>(kTwoPages));
+}
+void __cdecl WTwoPages(int a)
+{
+    for (DWORD i = 0; i < 0x2000; ++i) {
+        TwoPages()[i] = static_cast<u8>((a & 15) + 1);
+    }
+}
+void __cdecl WTwoPagesOurs(int a)
+{
+    Branch(0);
+    WTwoPages(a);
+}
+void __cdecl WTwoPagesWrong(int a)
+{
+    Branch(0);
+    WTwoPages(a);
+    TwoPages()[0x1234] = static_cast<u8>((a & 15) + 2);
+}
+// Only the last byte of the first page and the first of the second.
+void __cdecl WPageEdge(int a)
+{
+    TwoPages()[0xfff] = static_cast<u8>((a & 15) + 1);
+    TwoPages()[0x1000] = static_cast<u8>((a & 15) + 1);
+}
+void __cdecl WPageEdgeOurs(int a)
+{
+    Branch(0);
+    WPageEdge(a);
 }
 int __cdecl PSameValue(int a)
 {
@@ -916,6 +1012,27 @@ int __cdecl OuterROurs(int a)
     Branch(0);
     return g_innerR(a, 1) + 1;
 }
+// Deliberately wrong ones for the try-outs: on every input; the same without the callee; without it below 40 only.
+int __cdecl TryWrong(int a)
+{
+    return g_innerR(a, 1) + 2;
+}
+int __cdecl TryWrongNoCall(int a)
+{
+    return a * 5 + 3;
+}
+int __cdecl TryWrongLateCall(int a)
+{
+    return a < 40 ? a * 5 + 3 : g_innerR(a, 1) + 2;
+}
+int __cdecl TryWrongAt4(int a)
+{
+    return a == 4 ? 99 : a;
+}
+int __cdecl TryFaults(int a)
+{
+    return a + *reinterpret_cast<volatile int *>(static_cast<std::uintptr_t>(0x10));
+}
 
 // --- imports a call goes on from
 
@@ -963,6 +1080,246 @@ int __cdecl AllocatesWrong(int a)
     p[0] = a + (a == 3 ? 1 : 0);
     return static_cast<int>(reinterpret_cast<std::uintptr_t>(p));
 }
+// --- a callee that is given the addresses of its caller's own locals (BufferArg)
+
+// How the callee is written, and what the caller hands in and does with it.
+enum FrameCallee {
+    kFrameWrites, // both cells written, then read
+    kFrameReads,  // the first cell read before it is written (its result does not depend on it)
+    kFrameLooks,  // neither cell touched: for addresses that must not be written to
+};
+enum FrameCaller {
+    kFrameTwo,       // two locals
+    kFrameOne,       // the same local twice
+    kFrameSwapped,   // the two the other way round, the result made of both
+    kFrameOther,     // two locals, the first with something else in it before
+    kFrameUsed,      // two locals, the result made of both (the original of kFrameSwapped)
+    kFrameSlot,      // the first is the caller's own argument slot
+    kFrameReturn,    // the first is where the caller's return address is
+    kFrameAbove,     // the first is right above the caller's argument slots
+    kFrameBelow,     // the first is below the stack pointer
+    kFrameStraddle,  // the first begins in the last argument slot and ends above it
+    kFrameStatic,    // the first is no address on the stack
+    kFrameKind,      // two locals, and another plain argument
+    kFrameThis,      // two locals, and another this (a __thiscall callee)
+    kFramePartial,   // the second begins inside the first
+    kFrameAlloc,     // two locals, then an allocation whose address is not used
+};
+using FrameFn = int(__cdecl *)(int, volatile u32 *, volatile u32 *);
+template <int kCallee> int FrameCalleeBody(int a, volatile u32 *x, volatile u32 *y)
+{
+    if (kCallee == kFrameLooks) {
+        return a * 3;
+    }
+    if (kCallee == kFrameReads) {
+        volatile u32 before = *x;
+        (void)before;
+    }
+    *x = 0;
+    *y = 0;
+    *x = *x + static_cast<u32>(a) * 3u + 1u;
+    *y = *y + static_cast<u32>(a) * 5u + 2u;
+    return a * 3;
+}
+template <int kCallee> __attribute__((noinline)) int __cdecl FrameCalleeOrig(int a, volatile u32 *x, volatile u32 *y)
+{
+    return FrameCalleeBody<kCallee>(a, x, y);
+}
+template <int kCallee> __attribute__((noinline)) int __cdecl FrameCalleeOurs(int a, volatile u32 *x, volatile u32 *y)
+{
+    Branch(0);
+    return FrameCalleeBody<kCallee>(a, x, y);
+}
+template <int kCallee> volatile FrameFn g_frameCallee = &FrameCalleeOrig<kCallee>;
+// The same as a __thiscall callee.
+__attribute__((noinline)) int __thiscall FrameThisOrig(void *self, int a, volatile u32 *x, volatile u32 *y)
+{
+    (void)self;
+    return FrameCalleeBody<kFrameWrites>(a, x, y);
+}
+__attribute__((noinline)) int __thiscall FrameThisOurs(void *self, int a, volatile u32 *x, volatile u32 *y)
+{
+    (void)self;
+    Branch(0);
+    return FrameCalleeBody<kFrameWrites>(a, x, y);
+}
+using FrameThisFn = int(__thiscall *)(void *, int, volatile u32 *, volatile u32 *);
+volatile FrameThisFn g_frameThis = &FrameThisOrig;
+constexpr int kFrameByThis = 3; // as kCallee of a caller: the __thiscall one
+template <int kCallee> int EnterFrameCallee(int self, int a, volatile u32 *x, volatile u32 *y)
+{
+    if constexpr (kCallee == kFrameByThis) {
+        return g_frameThis(reinterpret_cast<void *>(static_cast<std::uintptr_t>(self)), a, x, y);
+    }
+    else {
+        return g_frameCallee<kCallee>(a, x, y);
+    }
+}
+volatile u32 g_frameStatic = 0;
+// kDeep: more of the frame below the locals, so that they lie elsewhere than in the other side.
+template <int kCallee, int kCaller, int kDeep> int FrameCallerBody(volatile u32 *slot, int a)
+{
+    volatile u32 cells[kDeep + 2];
+    volatile u32 *x = &cells[0], *y = &cells[1];
+    *x = kCaller == kFrameOther ? 6u : 5u;
+    *y = 7u;
+    if (kCaller == kFrameOne) {
+        y = x;
+    }
+    if (kCaller == kFrameSwapped) {
+        std::swap(x, y);
+    }
+    const u32 at = static_cast<u32>(reinterpret_cast<std::uintptr_t>(slot));
+    const u32 first = kCaller == kFrameSlot       ? at
+                      : kCaller == kFrameReturn   ? at - 4
+                      : kCaller == kFrameAbove    ? at + 4
+                      : kCaller == kFrameBelow    ? at - 0x1000
+                      : kCaller == kFrameStraddle ? at + 2
+                                                  : 0;
+    if (first) {
+        x = reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(first));
+    }
+    if (kCaller == kFrameStatic) {
+        x = &g_frameStatic;
+    }
+    if (kCaller == kFramePartial) {
+        y = reinterpret_cast<volatile u32 *>(reinterpret_cast<std::uintptr_t>(x) + 2);
+    }
+    const int r = EnterFrameCallee<kCallee>(kCaller == kFrameThis ? 0x2000 : 0x1000, a + (kCaller == kFrameKind ? 1 : 0),
+                                            x, y);
+    if (kCaller == kFrameAlloc) {
+        AllocSlot()(nullptr, 0, 32);
+    }
+    if (kCaller == kFrameUsed || kCaller == kFrameSwapped) {
+        return static_cast<int>(cells[0] + 1000u * cells[1]);
+    }
+    return kCaller == kFrameKind ? a : r - a * 2;
+}
+template <int kCallee, int kCaller> __attribute__((noinline)) int __cdecl FrameCallerOrig(int a)
+{
+    return FrameCallerBody<kCallee, kCaller, 0>(reinterpret_cast<volatile u32 *>(__builtin_dwarf_cfa()), a);
+}
+template <int kCallee, int kCaller> __attribute__((noinline)) int __cdecl FrameCallerOurs(int a)
+{
+    Branch(0);
+    return FrameCallerBody<kCallee, kCaller, 60>(reinterpret_cast<volatile u32 *>(__builtin_dwarf_cfa()), a);
+}
+
+// The entry from inside another function, whose locals they are: only where that one's frame lies differs.
+__attribute__((noinline)) int __cdecl FrameMiddle(int a)
+{
+    volatile u32 cells[2] = {5u, 7u};
+    return g_frameCallee<kFrameWrites>(a, &cells[0], &cells[1]);
+}
+int __cdecl FrameNestOrig(int a)
+{
+    return FrameMiddle(a) + 1;
+}
+int __cdecl FrameNestOurs(int a)
+{
+    Branch(0);
+    volatile u8 deeper[400];
+    deeper[a & 63] = 1;
+    return FrameMiddle(a) + deeper[a & 63];
+}
+
+// The callee's this a copy of 12 bytes among its caller's locals, and a second local for it to write. What is in the
+// copy does not change the result: only the record tells.
+enum ObjectCaller {
+    kObjectCopy,
+    kObjectStart,  // something else in its first byte
+    kObjectMiddle, // ... in its second dword
+    kObjectEnd,    // ... in its last byte
+    kObjectPast,   // ... in the byte right after it
+    kObjectStatic, // no address on the stack
+    kObjectAbove,  // right above the caller's argument slots
+    kObjectBelow,  // below the stack pointer
+    kObjectShared, // the second local inside the copy
+    kObjectKind,   // another plain argument
+    kObjectNumber, // another number that is no address
+    kObjectCell,   // something else in the second local
+    kObjectReturn, // where the caller's return address is, its end past the frame
+    kObjectPlace,  // a copy at a place that is the same in both sides
+    kObjectPlaceEnd, // ... something else in its last byte
+};
+__attribute__((noinline)) int __thiscall ObjectCalleeOrig(void *self, int a, volatile u32 *x)
+{
+    (void)self;
+    *x = 0;
+    return a * 3 + static_cast<int>(*x);
+}
+__attribute__((noinline)) int __thiscall ObjectCalleeOurs(void *self, int a, volatile u32 *x)
+{
+    (void)self;
+    Branch(0);
+    *x = 0;
+    return a * 3 + static_cast<int>(*x);
+}
+using ObjectFn = int(__thiscall *)(void *, int, volatile u32 *);
+volatile ObjectFn g_objectCallee = &ObjectCalleeOrig;
+volatile u32 g_objectStatic[3] = {5u, 6u, 8u};
+template <int kCaller, int kDeep> int ObjectCallerBody(volatile u32 *slot, int a)
+{
+    volatile u32 cells[kDeep + 5];
+    cells[0] = kCaller == kObjectStart ? 4u : 5u;
+    cells[1] = kCaller == kObjectMiddle ? 7u : 6u;
+    cells[2] = kCaller == kObjectEnd ? 0x01000008u : 8u;
+    cells[3] = kCaller == kObjectPast ? 10u : 9u;
+    cells[4] = kCaller == kObjectCell ? 8u : 7u;
+    const u32 at = static_cast<u32>(reinterpret_cast<std::uintptr_t>(slot));
+    const u32 copy = static_cast<u32>(reinterpret_cast<std::uintptr_t>(&cells[0]));
+    const u32 self = kCaller == kObjectStatic   ? static_cast<u32>(reinterpret_cast<std::uintptr_t>(&g_objectStatic[0]))
+                     : kCaller == kObjectAbove  ? at + 4
+                     : kCaller == kObjectBelow  ? at - 0x1000
+                     : kCaller == kObjectReturn ? at - 8
+                     : kCaller == kObjectNumber ? 0x1000u + (kDeep ? 0x1000u : 0u)
+                     : kCaller == kObjectPlace || kCaller == kObjectPlaceEnd ? at - 0x80
+                                                                             : copy;
+    if (kCaller == kObjectPlace || kCaller == kObjectPlaceEnd) {
+        if (self < copy + 20 || self + 12 > copy + sizeof(cells)) {
+            return kDeep; // (the place is not among the locals: the row must not pass)
+        }
+        volatile u32 *const place = reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(self));
+        place[0] = 5u;
+        place[1] = 6u;
+        place[2] = kCaller == kObjectPlaceEnd ? 0x01000008u : 8u;
+    }
+    const int r = g_objectCallee(reinterpret_cast<void *>(static_cast<std::uintptr_t>(self)),
+                                 a + (kCaller == kObjectKind ? 1 : 0), &cells[kCaller == kObjectShared ? 1 : 4]);
+    return kCaller == kObjectKind ? a : r - a * 2;
+}
+// The original with as much on its stack as ours.
+template <int kCaller> __attribute__((noinline)) int __cdecl ObjectCallerDeep(int a)
+{
+    return ObjectCallerBody<kCaller, 60>(reinterpret_cast<volatile u32 *>(__builtin_dwarf_cfa()), a);
+}
+// The entry from inside another function, among whose locals the copy is.
+__attribute__((noinline)) int __cdecl ObjectMiddle(int a)
+{
+    volatile u32 cells[4] = {5u, 6u, 8u, 7u};
+    return g_objectCallee(const_cast<u32 *>(&cells[0]), a, &cells[3]);
+}
+int __cdecl ObjectNestOrig(int a)
+{
+    return ObjectMiddle(a) + 1;
+}
+int __cdecl ObjectNestOurs(int a)
+{
+    Branch(0);
+    volatile u8 deeper[400];
+    deeper[a & 63] = 1;
+    return ObjectMiddle(a) + deeper[a & 63];
+}
+template <int kCaller> __attribute__((noinline)) int __cdecl ObjectCallerOrig(int a)
+{
+    return ObjectCallerBody<kCaller, 0>(reinterpret_cast<volatile u32 *>(__builtin_dwarf_cfa()), a);
+}
+template <int kCaller> __attribute__((noinline)) int __cdecl ObjectCallerOurs(int a)
+{
+    Branch(0);
+    return ObjectCallerBody<kCaller, 60>(reinterpret_cast<volatile u32 *>(__builtin_dwarf_cfa()), a);
+}
+
 // Writes into the memory after the image where nobody was handed a block.
 void __cdecl WArena(int a)
 {
@@ -993,6 +1350,29 @@ void __cdecl FillsWrong(int *out, int b)
     Branch(0);
     out[0] = b * 2;
     out[1] = b + (b == 9 ? 2 : 1);
+}
+
+// Two whole pages where the first argument points, and two whole pages of a block it allocates (g_blockBytes of them).
+void __cdecl FillsPages(int *out, int b)
+{
+    std::memset(out, (b & 15) + 1, 0x2000);
+}
+void __cdecl FillsPagesOurs(int *out, int b)
+{
+    Branch(0);
+    std::memset(out, (b & 15) + 1, 0x2000);
+}
+u32 g_blockBytes = 0x2000;
+int __cdecl AllocatesPages(int b)
+{
+    void *const p = AllocSlot()(nullptr, 0, g_blockBytes);
+    std::memset(p, (b & 15) + 1, 0x2000);
+    return b;
+}
+int __cdecl AllocatesPagesOurs(int b)
+{
+    Branch(0);
+    return AllocatesPages(b);
 }
 
 // --- the edges: just past the image's end, the tool's own memory, a far argument
@@ -1245,6 +1625,12 @@ int TObjWrong();
 int TFarRead();
 int TFarReadOurs();
 int TInnerT();
+// frame_looks (its address in g_frameLooksEntry) entered with (a, x, y): x the lowest dword above the arguments, y the
+// next one; Below: x the place of the argument y.
+__attribute__((used)) void *volatile g_frameLooksEntry = nullptr;
+int __cdecl FrameEdgeOrig(int a);
+int __cdecl FrameEdgeOurs(int a);
+int __cdecl FrameEdgeOursBelow(int a);
 int TOuterOrig();
 int TOuterOurs();
 int TOuterOursOtherThis();
@@ -1265,6 +1651,12 @@ __asm__(".text\n"
         ".globl _TObjWrong\n_TObjWrong:\n mov 8(%ecx), %eax\n add 4(%esp), %eax\n ret $4\n"
         ".globl _TFarRead\n_TFarRead:\n testb $1, 4(%esp)\n jnz 1f\n mov 0x403100(%ecx), %eax\n1:\n ret $4\n"
         ".globl _TFarReadOurs\n_TFarReadOurs:\n testb $1, 4(%esp)\n jnz 1f\n mov 0x403100(%ecx), %eax\n1:\n ret $4\n"
+        ".globl _FrameEdgeOrig\n_FrameEdgeOrig:\n sub $8, %esp\n lea 4(%esp), %eax\n push %eax\n"
+        " lea 4(%esp), %ecx\n push %ecx\n pushl 20(%esp)\n call *_g_frameLooksEntry\n add $20, %esp\n ret\n"
+        ".globl _FrameEdgeOurs\n_FrameEdgeOurs:\n sub $24, %esp\n lea 4(%esp), %eax\n push %eax\n"
+        " lea 4(%esp), %ecx\n push %ecx\n pushl 36(%esp)\n call *_g_frameLooksEntry\n add $36, %esp\n ret\n"
+        ".globl _FrameEdgeOursBelow\n_FrameEdgeOursBelow:\n sub $24, %esp\n lea 4(%esp), %eax\n push %eax\n"
+        " mov %esp, %ecx\n push %ecx\n pushl 36(%esp)\n call *_g_frameLooksEntry\n add $36, %esp\n ret\n"
         ".globl _TInnerT\n_TInnerT:\n mov 4(%esp), %eax\n add %eax, %eax\n nop\n nop\n nop\n ret $4\n"
         ".globl _TOuterOrig\n_TOuterOrig:\n mov $0x11111111, %ecx\n pushl 4(%esp)\n call _TInnerT\n ret\n"
         ".globl _TOuterOurs\n_TOuterOurs:\n mov $0x11111111, %ecx\n pushl 4(%esp)\n call _TInnerT\n ret\n"
@@ -1284,6 +1676,11 @@ __asm__(".text\n"
 namespace core::reimpl::offline {
 
 namespace {
+// OuterR, never ending on the first input of a try-out.
+int __cdecl TryStuckOnFirst(int a)
+{
+    return a == 1 ? Forever() : OuterR(a);
+}
 
 std::deque<Replaced> g_regs; // the registrations of a row (kept alive while it runs)
 std::deque<std::vector<Region>> g_regions;
@@ -1392,6 +1789,17 @@ void GenZero(Feed &f)
             return;
         }
     }
+}
+// As GenAB, on a state with records past the count (not zero there, as a renumbered city's).
+void GenPast(Feed &f)
+{
+    for (int i = 0; i < 16; ++i) {
+        f.At<u32>(kLargerPast)[i] = 0x100u + static_cast<u32>(i);
+        f.At<u32>(kLargerData)[i] = 0x200u + static_cast<u32>(i);
+    }
+    f.Commit(kLargerPast, 64);
+    f.Commit(kLargerData, 64);
+    GenAB(f);
 }
 // Nine arguments, each -1 .. 11 (every bucket of a game range 0 .. 10 gets its compared calls).
 void GenWide(Feed &f)
@@ -1570,6 +1978,28 @@ int __cdecl IndexOurs(int i)
     static const int kTable[4] = {1, 4, 7, 10};
     return i < 0 || i > 3 ? 0 : kTable[i];
 }
+// image_add's sum, but wrong when its second argument is 11, which only an end value gives.
+int __cdecl SumWrongAt11(int a, int b)
+{
+    Branch(0);
+    return a + b + (b == 11);
+}
+int __cdecl SumRight(int a, int b)
+{
+    Branch(0);
+    return a + b;
+}
+void GenSum(Feed &f)
+{
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = f.Rnd(-2, 2);
+        in.args[1] = f.Rnd(0, 10);
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
 int __cdecl IndexWrongAt2(int i)
 {
     return i == 2 ? 0 : IndexOurs(i);
@@ -1724,6 +2154,28 @@ void GenBuffer(Feed &f)
     }
 }
 
+// The same with two whole pages, of which g_pageBuffer bytes are handed in as the call's own.
+DWORD g_pageBuffer = 0x2000;
+void GenPageBuffer(Feed &f)
+{
+    const DWORD got = f.Scratch(0x3000);
+    if (!got) {
+        return;
+    }
+    const DWORD at = (got + 0xfffu) & ~0xfffu;
+    for (int i = 0; i < g_count; ++i) {
+        Input in;
+        in.args[0] = static_cast<std::int32_t>(at);
+        in.args[1] = i % 50;
+        in.buffers[0].address = at;
+        in.buffers[0].size = g_pageBuffer;
+        in.bufferCount = 1;
+        if (!f.Compare(in)) {
+            return;
+        }
+    }
+}
+
 int g_failed = 0, g_rows = 0;
 
 void Row(const char *what, bool ok, const std::string &text)
@@ -1783,6 +2235,55 @@ int SelfTest()
     // The image's range: not ready anywhere else; a wrong SHA-256 refused before anything is placed.
     Row("a range nobody reserved is not ready for an image",
         !ImageRangeReady(0x7f000000u, 0x10000, &why) && Has(why, "not reserved"), why + "\n");
+    // The list of the game's reports: its first line's count must be the lines that follow.
+    {
+        const auto list = [&why](const char *s) {
+            std::vector<std::wstring> got;
+            const std::string text = s;
+            why.clear();
+            const bool ok = ParseReportList(std::vector<u8>(text.begin(), text.end()), &got, &why);
+            return ok ? static_cast<int>(got.size()) : -1;
+        };
+        const int whole = list("game reports: 2\na.json\r\nb.json\n");
+        Row("a list of the game's reports: every line read", whole == 2, why + "\n");
+        const int fewer = list("game reports: 3\na.json\nb.json\n"), more = list("game reports: 1\na.json\nb.json\n");
+        Row("a list of the game's reports with fewer or more lines than its first says is refused",
+            fewer == -1 && more == -1, why + "\n");
+        const int cut = list("game reports: 2\na.json\nb.js");
+        Row("a list of the game's reports cut inside its last line is refused", cut == -1, why + "\n");
+        const int empty = list("game reports: 2\na.json\n\n"), none = list("game reports: 0\n");
+        Row("a list of the game's reports with an empty line, or with no report, is refused", empty == -1 && none == -1,
+            why + "\n");
+    }
+    {
+        // A page taken as declared as a whole against its 4,096 bytes asked one by one: regions that begin and end one
+        // byte before, at and after a page's ends, of one piece, of records side by side, overlapping or with gaps.
+        long whole = 0, wrong = 0, missed = 0, cases = 0;
+        const DWORD pages[] = {0x500000, 0xfffff000};
+        for (int i = 0; i < 2 * 11 * 12 * 12 * 12; ++i) {
+            // (the last page of all, no bytes, no records, and products past 32 bits too)
+            const DWORD strides[] = {0, 1, 4, 7, 8, 9, 4095, 4096, 4097, 8192, 0x80000000};
+            const DWORD sizes[] = {0, 1, 4, 7, 8, 4095, 4096, 4097, 8191, 8192, 8193, 0xffffffff};
+            const DWORD counts[] = {0, 1, 2, 3, 511, 512, 513, 585, 586, 1024, 4096, 0xffffffff};
+            const int froms[] = {-8192, -4097, -4096, -4095, -8, -7, -1, 0, 1, 7, 4095, 4096};
+            const DWORD page = pages[i % 2];
+            const DWORD stride = strides[i / 2 % 11], size = sizes[i / 22 % 12], count = counts[i / 264 % 12];
+            const Region r{page + static_cast<DWORD>(froms[i / 3168]), size, stride, count};
+            bool every = true;
+            for (DWORD k = 0; every && k < 4096; ++k) {
+                every = RegionHasByte(r, page + k);
+            }
+            const bool has = RegionHasPage(r, page);
+            ++cases;
+            whole += has;
+            wrong += has && !every;
+            missed += !has && every && stride <= size;
+        }
+        Row("a page taken as declared as a whole: only when each of its bytes is, and always for a region without gaps",
+            whole > 0 && wrong == 0 && missed == 0,
+            std::to_string(cases) + " cases, " + std::to_string(whole) + " whole, " + std::to_string(wrong) +
+                " wrong, " + std::to_string(missed) + " missed\n");
+    }
     const std::vector<u8> exe = FakeExe();
     char hex[65];
     core::exe::Sha256(exe.data(), exe.size(), hex);
@@ -1939,6 +2440,38 @@ int SelfTest()
         v.kind == Verdict::kIncomplete && Has(t, "writes outside the declared memory: original 200 call(s)") &&
             Has(t, "both_outside_domain: no compared call in the domain"),
         t);
+    {
+        // Whole pages written, declared as a whole or not quite.
+        const auto pages = [&](const char *name, const void *ours, const std::vector<Region> &declared) {
+            v = Run({{Reg(name, &WTwoPages, ours, Cdecl(1), Kind::kStateful, declared, 0u, 1), GenAB}}, &t);
+        };
+        const void *const right = reinterpret_cast<const void *>(&WTwoPagesOurs);
+        pages("pages_declared", right, {{kTwoPages, 0x2000}});
+        Row("two whole pages written, declared: SAME", v.kind == Verdict::kSame, t);
+        pages("pages_wrong_byte", reinterpret_cast<const void *>(&WTwoPagesWrong), {{kTwoPages, 0x2000}});
+        Row("  ... ours writes one wrong byte in a page declared as a whole: DIFFERENT at that byte",
+            v.kind == Verdict::kDifferent && Has(t, "byte 0x0040c234"), t);
+        pages("pages_two_regions", right, {{kTwoPages, 0x1800}, {kTwoPages + 0x1800, 0x800}});
+        Row("  ... declared by two regions that meet inside a page: SAME", v.kind == Verdict::kSame, t);
+        pages("pages_end_short", right, {{kTwoPages, 0x1fff}});
+        Row("  ... declared without the last page's last byte: INVALID (range) at that byte",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:") && Has(v.line, "0x0040cfff"), t);
+        pages("pages_begin_late", right, {{kTwoPages + 1, 0x1fff}});
+        Row("  ... declared without the first page's first byte: INVALID (range) at that byte",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:") && Has(v.line, "0x0040b000"), t);
+        pages("pages_gaps", right, {{kTwoPages, 7, 8, 0x400}});
+        Row("  ... declared as records with a byte between them: INVALID (range) at the first such byte",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:") && Has(v.line, "0x0040b007"), t);
+        pages("pages_half", right, {{kTwoPages, 0x1000}, {kTwoPages + 0x1800, 0x800}});
+        Row("  ... the second page declared in part: INVALID (range) at its first byte",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:") && Has(v.line, "0x0040c000"), t);
+        v = Run({{Reg("page_edge", &WPageEdge, reinterpret_cast<const void *>(&WPageEdgeOurs), Cdecl(1),
+                      Kind::kStateful, {{kTwoPages, 0x1000}}, 0u, 1),
+                  GenAB}},
+                &t);
+        Row("a byte on each side of a page's end written, the first page declared: INVALID (range) at the second",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:") && Has(v.line, "0x0040c000"), t);
+    }
     v = Run({{Reg("pure_same_value", &PSameValue, reinterpret_cast<const void *>(&PSameValueOurs), Cdecl(1),
                   Kind::kPure, {}, 0xffffffffu, 1),
               GenAB}},
@@ -2126,6 +2659,30 @@ int SelfTest()
                 !Has(t, "ends_fault_elsewhere: the game's end values outside its range"),
             t);
         g_count = 2000;
+        // Three reports, the first two with equal ranges: every different combination is still fed, the third's too.
+        o.gameRanges = "{\"format\":1,\"final\":true}\n{\"functions\":["
+                       "{\"switch\":\"ends_equal\",\"arg_min\":[1],\"arg_max\":[50]},"
+                       "{\"switch\":\"ends_equal\",\"arg_min\":[1],\"arg_max\":[50]},"
+                       "{\"switch\":\"ends_equal\",\"arg_min\":[10],\"arg_max\":[40]}]}\n";
+        v = Run({{Reg("ends_equal", &NoFault, reinterpret_cast<const void *>(&NoFaultOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenFrom1}},
+                &t, o);
+        Row("end values equal to an earlier report's: every different combination of the three reports compared, SAME",
+            v.kind == Verdict::kSame &&
+                Has(t, "ends_equal: the game's end values: 12 combination(s) from 3 report(s), 12 compared, 0 "
+                       "differences"),
+            t);
+        // The same with a value the table was not given: never a shorter list in silence.
+        o.endUnlisted = true;
+        v = Run({{Reg("ends_equal", &NoFault, reinterpret_cast<const void *>(&NoFaultOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenFrom1}},
+                &t, o);
+        o.endUnlisted = false;
+        Row("an end value the table of them was not given (a test switch): INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the table of its end values could not hold one of them"), t);
+        g_count = 2000;
         // Every combination of nine arguments' six values is 6^9 = 10,077,696, past the 2,097,152 fed: the pairwise
         // ones instead, each compared.
         o.gameRanges = report("ends_pairwise", "0,0,0,0,0,0,0,0,0", "10,10,10,10,10,10,10,10,10");
@@ -2238,6 +2795,68 @@ int SelfTest()
             }
             return covers(values, rows, why);
         };
+        // The table the combinations are kept in: the rows of a plain list, sorted, each once.
+        {
+            using Rows = std::vector<std::vector<std::int32_t>>;
+            const Rows columns = {{-2147483647 - 1, -7, 0, 3, 2147483647}, {-1, 0, 1, 9, 10, 11}, {5}, {-300, 40000, 70000}};
+            std::uint32_t seed = 1;
+            const auto next = [&seed](std::size_t n) {
+                seed = seed * 1664525u + 1013904223u;
+                return (seed >> 8) % n;
+            };
+            std::string bad;
+            for (const std::size_t count : {std::size_t{0}, std::size_t{1}, std::size_t{60}, EndTable::kPieceRows,
+                                            EndTable::kPieceRows + 1, 3 * EndTable::kPieceRows + 77}) {
+                // (The last column widened, so that most of the rows of the longer lists are different ones.)
+                Rows wide = columns;
+                for (std::int32_t v = 0; v < 900; ++v) {
+                    wide[3].push_back(v * 7 - 3000);
+                }
+                EndTable table;
+                table.Start(4);
+                for (int c = 0; c < 4; ++c) {
+                    table.Values(c, wide[static_cast<std::size_t>(c)]);
+                }
+                Rows plain;
+                for (std::size_t k = 0; k < count; ++k) {
+                    std::vector<std::int32_t> row;
+                    for (const auto &c : wide) {
+                        row.push_back(c[next(c.size())]);
+                    }
+                    if (k % 5 == 4) {
+                        row = plain[next(plain.size())];
+                    }
+                    plain.push_back(row);
+                    table.Add(row);
+                }
+                const std::size_t added = table.Rows();
+                table.SortUnique();
+                std::sort(plain.begin(), plain.end());
+                plain.erase(std::unique(plain.begin(), plain.end()), plain.end());
+                bool same = !table.Bad() && added == count && table.Rows() == plain.size();
+                for (std::size_t k = 0; same && k < plain.size(); ++k) {
+                    for (int c = 0; c < 4; ++c) {
+                        same = same && table.At(k, c) == plain[k][static_cast<std::size_t>(c)];
+                    }
+                }
+                if (!same) {
+                    bad += " " + std::to_string(count);
+                }
+            }
+            Row("the table of end values holds the rows of a plain list, sorted, each once (six lengths, two of them at "
+                "the end of a piece)",
+                bad.empty(), "wrong for the lengths" + bad);
+            EndTable table;
+            table.Start(4);
+            for (int c = 0; c < 4; ++c) {
+                table.Values(c, columns[static_cast<std::size_t>(c)]);
+            }
+            table.Add({0, 9, 5, 40000});
+            const bool good = !table.Bad();
+            table.Add({0, 8, 5, 40000});
+            Row("  ... and a value its column was not given makes it bad (never left out in silence)", good && table.Bad(),
+                "not bad");
+        }
         const std::vector<std::int32_t> six = {-1, 0, 1, 9, 10, 11};
         struct Shape {
             const char *what;
@@ -2368,8 +2987,46 @@ int SelfTest()
                       Declared(), 0u, 1),
                   GenAB}},
                 &t, none);
-        Row("larger run: a function without an argument that is a record number: INVALID",
-            v.kind == Verdict::kInvalid && Has(v.line, "without an argument that is a record number"), t);
+        Row("larger run: a function without a row of the list: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "without a row of the list for it"), t);
+        // A row without a record number (-1): the call counts when the original reaches a page past the records.
+        TestOptions reach = o;
+        reach.largerPast = {{kLargerPast, kLargerPastEnd}};
+        reach.largerOld = {{kOldPlace, kOldPlaceEnd}};
+        reach.largerArgs = {{"larger_reads_past", -1, 0, 0}};
+        v = Run({{Reg("larger_reads_past", &PastRead, reinterpret_cast<const void *>(&PastReadOurs), Cdecl(1),
+                      Kind::kStateful, Declared(), 0u, 1),
+                  GenPast}},
+                &t, reach);
+        Row("larger run, no record number among the arguments, the original reads past the count (and writes its "
+            "declared memory): SAME, counted",
+            v.kind == Verdict::kSame && Has(t, "larger_reads_past: ") && !Has(t, "larger_reads_past: 0 of") &&
+                Has(t, " 0 by an argument, ") && !Has(t, " 0 by the original reaching"),
+            t);
+        reach.largerArgs = {{"larger_reads_near", -1, 0, 0}};
+        v = Run({{Reg("larger_reads_near", &NearRead, reinterpret_cast<const void *>(&NearReadOurs), Cdecl(1),
+                      Kind::kPure, {}, 0xffffffffu, 1),
+                  GenPast}},
+                &t, reach);
+        Row("larger run, no record number, records past the count in the state but never reached: INCOMPLETE, 0",
+            v.kind == Verdict::kIncomplete && Has(v.line, "larger_reads_near past the game's count") &&
+                Has(t, "larger_reads_near: 0 of"),
+            t);
+        // The old place of a moved table: the original writing it cannot be compared; ours writing it is a difference.
+        reach.largerArgs = {{"larger_old_original", -1, 0, 0}};
+        v = Run({{Reg("larger_old_original", &OldW, reinterpret_cast<const void *>(&OldWOurs), Cdecl(1),
+                      Kind::kStateful, {Region{kOldPlace, 64}}, 0u, 1),
+                  GenPast}},
+                &t, reach);
+        Row("larger run: the original writes the old place of a moved table: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the original wrote the old place of a moved table"), t);
+        reach.largerArgs = {{"larger_old_ours", -1, 0, 0}};
+        v = Run({{Reg("larger_old_ours", &W, reinterpret_cast<const void *>(&WAndOld), Cdecl(1), Kind::kStateful,
+                      {Region{kData, 128}}, 0u, 1),
+                  GenPast}},
+                &t, reach);
+        Row("larger run: ours writes the old place of a moved table too: DIFFERENT, said so",
+            v.kind == Verdict::kDifferent && Has(t, "in the old place of a moved table"), t);
     }
     {
         // Heap objects: made for the function given them, in its phase, watched and read-only.
@@ -2479,6 +3136,24 @@ int SelfTest()
         Row("heap objects: a packed row (cells 1 and 3 with an object, 0 and 2 without): SAME, both marks",
             v.kind == Verdict::kSame && Has(t, "heap_packed: heap objects (h_packed, made up, also on the snapshots): 2 "),
             t);
+        // Two objects of half the memory each: either fits, both with the page after them do not.
+        TestOptions full = o;
+        full.heapObjects.push_back(SelfTestHeapFull());
+        full.heapUses = {{"heap_packed", "h_full"}};
+        v = Run({{Reg("heap_packed", &HPacked, reinterpret_cast<const void *>(&HPackedOurs), Cdecl(1), Kind::kPure,
+                      {}, 0xffffffffu, 2),
+                  GenAB}},
+                &t, full);
+        Row("heap objects: together more than their memory holds: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "its heap objects take more than the"), t);
+        TestOptions large = o;
+        large.heapObjects.push_back(SelfTestHeapLarge());
+        v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
+                      0xffffffffu, 1),
+                  GenAB}},
+                &t, large);
+        Row("heap objects: a kind whose largest object is more than their memory: INVALID (refused)",
+            v.kind == Verdict::kInvalid && Has(v.line, "the heap objects h_large") && Has(v.line, "at most"), t);
         TestOptions unknown = o;
         unknown.heapUses = {{"heap_read", "h_none"}};
         v = Run({{Reg("heap_read", &HRead, reinterpret_cast<const void *>(&HReadOurs), Cdecl(1), Kind::kPure, {},
@@ -2765,6 +3440,172 @@ int SelfTest()
                 calls < 6000,
             t);
     }
+    // ---- a callee given the addresses of its caller's own locals (BufferArg)
+    {
+        const auto callee = [&](const char *name, auto *original, auto *ours) {
+            return Reg(name, original, reinterpret_cast<const void *>(ours), Cdecl(3), Kind::kStateful, {}, 0xffffffffu,
+                       1);
+        };
+        const Replaced *writes = callee("frame_writes", &FrameCalleeOrig<kFrameWrites>, &FrameCalleeOurs<kFrameWrites>);
+        const Replaced *reads = callee("frame_reads", &FrameCalleeOrig<kFrameReads>, &FrameCalleeOurs<kFrameReads>);
+        const Replaced *looks = callee("frame_looks", &FrameCalleeOrig<kFrameLooks>, &FrameCalleeOurs<kFrameLooks>);
+        TestOptions o;
+        const Replaced *byThis = Reg("frame_this", &FrameThisOrig, reinterpret_cast<const void *>(&FrameThisOurs),
+                                     Thiscall(3), Kind::kStateful, {}, 0xffffffffu, 1);
+        g_frameLooksEntry = reinterpret_cast<void *>(&FrameCalleeOrig<kFrameLooks>);
+        o.alsoRegistered = {writes, reads, looks, byThis};
+        const std::vector<BufferArg> all = {{"frame_writes", 1, 4, nullptr, true}, {"frame_writes", 2, 4, nullptr, true},
+                                            {"frame_reads", 1, 4, nullptr},        {"frame_reads", 2, 4, nullptr, true},
+                                            {"frame_looks", 1, 4, nullptr, true},  {"frame_looks", 2, 4, nullptr, true},
+                                            {"frame_this", 1, 4, nullptr, true},   {"frame_this", 2, 4, nullptr, true}};
+        o.bufferArgs = all;
+        const auto run = [&](const char *name, int(__cdecl *original)(int), int(__cdecl *ours)(int), const Replaced *to) {
+            v = Run({{RegCalls(name, original, V(ours), Kind::kPure, 1, {Ours(*to)}), GenAB}}, &t, o);
+        };
+        const auto byCalls = [&] {
+            return v.kind == Verdict::kDifferent && Has(t, "the calls made differ, the result is the same") &&
+                   !Has(t, "eax differs") && !Has(t, "CALLER BUFFER of");
+        };
+        run("frame_same", &FrameCallerOrig<kFrameWrites, kFrameTwo>, &FrameCallerOurs<kFrameWrites, kFrameTwo>, writes);
+        Row("a callee given two locals of its caller's, elsewhere in ours, written before they are read: SAME, counted",
+            v.kind == Verdict::kSame &&
+                Has(t, "frame_same: CALLER BUFFER of frame_writes: at another place of the frame and counts as the same "
+                       "(written before it is read) in 200 entry(ies), with every registration ours 200"),
+            t);
+        const auto counted = [&](const char *name, const char *to) {
+            return Has(t, (std::string(name) + ": CALLER BUFFER of " + to).c_str()) &&
+                   Has(t, " in 200 entry(ies), with every registration ours 200");
+        };
+        run("frame_slot", &FrameCallerOrig<kFrameLooks, kFrameSlot>, &FrameCallerOurs<kFrameLooks, kFrameTwo>, looks);
+        Row("  ... the original's in its own argument slot: SAME, counted",
+            v.kind == Verdict::kSame && counted("frame_slot", "frame_looks"), t);
+        run("frame_nested", &FrameNestOrig, &FrameNestOurs, writes);
+        Row("  ... they are the locals of a function between the two: SAME, counted",
+            v.kind == Verdict::kSame && counted("frame_nested", "frame_writes"), t);
+        run("frame_this_same", &FrameCallerOrig<kFrameByThis, kFrameTwo>, &FrameCallerOurs<kFrameByThis, kFrameTwo>,
+            byThis);
+        Row("  ... the callee __thiscall: SAME, counted",
+            v.kind == Verdict::kSame && counted("frame_this_same", "frame_this"), t);
+        run("frame_this_other", &FrameCallerOrig<kFrameByThis, kFrameTwo>, &FrameCallerOurs<kFrameByThis, kFrameThis>,
+            byThis);
+        Row("  ... ours gives another this: DIFFERENT", byCalls(), t);
+        const auto edge = [&](const char *name, int(__cdecl *ours)(int)) {
+            v = Run({{RegCalls(name, &FrameEdgeOrig, V(ours), Kind::kPure, 0, {Ours(*looks)}), GenAB}}, &t, o);
+        };
+        edge("frame_edge", &FrameEdgeOurs);
+        Row("  ... the lowest dword above the entry's arguments: SAME, counted",
+            v.kind == Verdict::kSame && counted("frame_edge", "frame_looks"), t);
+        edge("frame_edge_below", &FrameEdgeOursBelow);
+        Row("  ... ours gives the place of one of the entry's own arguments: DIFFERENT", byCalls(), t);
+        o.skewAllocation = true;
+        run("frame_then_alloc", &FrameCallerOrig<kFrameWrites, kFrameAlloc>, &FrameCallerOurs<kFrameWrites, kFrameAlloc>,
+            writes);
+        o.skewAllocation = false;
+        Row("such an entry, then an allocation at another address (a test switch): INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "gave the two sides different values"), t);
+        run("frame_partial", &FrameCallerOrig<kFrameLooks, kFrameTwo>, &FrameCallerOurs<kFrameLooks, kFramePartial>, looks);
+        Row("  ... ours gives two that share bytes: DIFFERENT", byCalls(), t);
+        run("frame_reversed", &FrameCallerOrig<kFrameWrites, kFrameOne>, &FrameCallerOurs<kFrameWrites, kFrameTwo>, writes);
+        Row("  ... the original gives one local for both, ours two: DIFFERENT", byCalls(), t);
+        run("frame_one", &FrameCallerOrig<kFrameWrites, kFrameTwo>, &FrameCallerOurs<kFrameWrites, kFrameOne>, writes);
+        Row("  ... ours gives one local for both: DIFFERENT, by the record alone", byCalls(), t);
+        run("frame_one_same", &FrameCallerOrig<kFrameWrites, kFrameOne>, &FrameCallerOurs<kFrameWrites, kFrameOne>,
+            writes);
+        Row("  ... (one for both in both sides: SAME, counted)",
+            v.kind == Verdict::kSame && counted("frame_one_same", "frame_writes"), t);
+        run("frame_swapped", &FrameCallerOrig<kFrameWrites, kFrameUsed>, &FrameCallerOurs<kFrameWrites, kFrameSwapped>,
+            writes);
+        Row("  ... ours gives the two the other way round: DIFFERENT, by the result",
+            v.kind == Verdict::kDifferent && Has(t, "eax differs") && !Has(t, "CALLER BUFFER of"), t);
+        run("frame_kind", &FrameCallerOrig<kFrameWrites, kFrameTwo>, &FrameCallerOurs<kFrameWrites, kFrameKind>, writes);
+        Row("  ... and another plain argument: DIFFERENT, by the record alone", byCalls(), t);
+        run("frame_return", &FrameCallerOrig<kFrameLooks, kFrameTwo>, &FrameCallerOurs<kFrameLooks, kFrameReturn>, looks);
+        Row("  ... ours gives the place of its return address: DIFFERENT", byCalls(), t);
+        run("frame_above", &FrameCallerOrig<kFrameLooks, kFrameTwo>, &FrameCallerOurs<kFrameLooks, kFrameAbove>, looks);
+        Row("  ... ours gives an address of its caller's frame: DIFFERENT", byCalls(), t);
+        run("frame_above_orig", &FrameCallerOrig<kFrameLooks, kFrameAbove>, &FrameCallerOurs<kFrameLooks, kFrameTwo>,
+            looks);
+        Row("  ... the original gives an address of its caller's frame: DIFFERENT", byCalls(), t);
+        run("frame_straddle", &FrameCallerOrig<kFrameLooks, kFrameTwo>, &FrameCallerOurs<kFrameLooks, kFrameStraddle>,
+            looks);
+        Row("  ... ours gives a buffer that ends past its argument slots: DIFFERENT", byCalls(), t);
+        run("frame_below", &FrameCallerOrig<kFrameLooks, kFrameTwo>, &FrameCallerOurs<kFrameLooks, kFrameBelow>, looks);
+        Row("  ... ours gives an address below the stack pointer: DIFFERENT", byCalls(), t);
+        run("frame_static", &FrameCallerOrig<kFrameLooks, kFrameTwo>, &FrameCallerOurs<kFrameLooks, kFrameStatic>, looks);
+        Row("  ... ours gives an address that is not on the stack: DIFFERENT", byCalls(), t);
+        run("frame_reads_other", &FrameCallerOrig<kFrameReads, kFrameTwo>, &FrameCallerOurs<kFrameReads, kFrameOther>,
+            reads);
+        Row("a callee that reads the local before it writes it, something else in it in ours: DIFFERENT, by the record "
+            "alone",
+            byCalls(), t);
+        run("frame_reads_same", &FrameCallerOrig<kFrameReads, kFrameTwo>, &FrameCallerOurs<kFrameReads, kFrameTwo>, reads);
+        Row("  ... the same in it in both: SAME, counted",
+            v.kind == Verdict::kSame &&
+                Has(t, "CALLER BUFFER of frame_reads: at another place of the frame and counts as the same (what was in "
+                       "those it may read first was compared) in 200 entry(ies)"),
+            t);
+        o.bufferArgs = {all[0]};
+        run("frame_undeclared", &FrameCallerOrig<kFrameWrites, kFrameTwo>, &FrameCallerOurs<kFrameWrites, kFrameTwo>,
+            writes);
+        Row("a local's address in an argument not declared a caller buffer: DIFFERENT", byCalls(), t);
+
+        // this a copy on the caller's stack.
+        const Replaced *object = Reg("frame_object", &ObjectCalleeOrig, reinterpret_cast<const void *>(&ObjectCalleeOurs),
+                                     Thiscall(2), Kind::kStateful, {}, 0xffffffffu, 1);
+        o.alsoRegistered = {object};
+        const BufferArg copy = {"frame_object", -1, 12, nullptr}, cell = {"frame_object", 1, 4, nullptr, true};
+        o.bufferArgs = {copy, cell};
+        run("object_same", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectCopy>, object);
+        Row("this a copy of an object among the caller's locals, elsewhere in ours: SAME, counted",
+            v.kind == Verdict::kSame && counted("object_same", "frame_object") &&
+                Has(t, "(what was in those it may read first was compared)"),
+            t);
+        run("object_past", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectPast>, object);
+        Row("  ... something else right after the copy in ours: SAME, counted",
+            v.kind == Verdict::kSame && counted("object_past", "frame_object"), t);
+        run("object_start", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectStart>, object);
+        Row("  ... something else in the copy's first byte: DIFFERENT, by the record alone", byCalls(), t);
+        run("object_middle", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectMiddle>, object);
+        Row("  ... something else in the copy's second dword: DIFFERENT, by the record alone", byCalls(), t);
+        run("object_place", &ObjectCallerDeep<kObjectPlace>, &ObjectCallerOurs<kObjectPlace>, object);
+        Row("  ... the copy at the same place in both: SAME, nothing to count",
+            v.kind == Verdict::kSame && !Has(t, "CALLER BUFFER of"), t);
+        run("object_place_end", &ObjectCallerDeep<kObjectPlace>, &ObjectCallerOurs<kObjectPlaceEnd>, object);
+        Row("  ... at the same place, something else in its last byte: DIFFERENT, by the record alone",
+            byCalls() && Has(t, "something else in the object this points to"), t);
+        run("object_nested", &ObjectNestOrig, &ObjectNestOurs, object);
+        Row("  ... the copy among the locals of a function between the two: SAME, counted",
+            v.kind == Verdict::kSame && counted("object_nested", "frame_object"), t);
+        run("object_return", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectReturn>, object);
+        Row("  ... ours gives an object that ends past its frame: DIFFERENT", byCalls(), t);
+        run("object_end", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectEnd>, object);
+        Row("  ... something else in the copy's last byte: DIFFERENT, by the record alone", byCalls(), t);
+        run("object_static", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectStatic>, object);
+        Row("  ... ours gives an object that is not on the stack: DIFFERENT", byCalls(), t);
+        run("object_static_orig", &ObjectCallerOrig<kObjectStatic>, &ObjectCallerOurs<kObjectCopy>, object);
+        Row("  ... the original gives an object that is not on the stack: DIFFERENT", byCalls(), t);
+        run("object_above", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectAbove>, object);
+        Row("  ... ours gives an object of its caller's frame: DIFFERENT", byCalls(), t);
+        run("object_below", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectBelow>, object);
+        Row("  ... ours gives an object below the stack pointer: DIFFERENT", byCalls(), t);
+        run("object_shared", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectShared>, object);
+        Row("  ... ours gives a second local inside the copy: DIFFERENT, by the record alone", byCalls(), t);
+        run("object_kind", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectKind>, object);
+        Row("  ... and another plain argument: DIFFERENT, by the record alone", byCalls(), t);
+        run("object_number", &ObjectCallerOrig<kObjectNumber>, &ObjectCallerOurs<kObjectNumber>, object);
+        Row("  ... a declared this that is another number in ours: DIFFERENT", byCalls(), t);
+        o.bufferArgs = {copy, {"frame_object", 1, 4, nullptr}};
+        run("object_cell", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectCell>, object);
+        Row("  ... something else in the second local, which the callee may read first: DIFFERENT, by the record alone",
+            byCalls(), t);
+        o.bufferArgs = {cell};
+        run("object_undeclared", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectCopy>, object);
+        Row("  ... this not declared a caller buffer: DIFFERENT", byCalls(), t);
+        o.bufferArgs = {{"frame_object", -1, 12, nullptr, true}, cell};
+        run("object_write_only", &ObjectCallerOrig<kObjectCopy>, &ObjectCallerOurs<kObjectCopy>, object);
+        Row("  ... this declared written before it is read: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "is always compared by what is in it"), t);
+    }
     // ---- every registration ours
     {
         const Replaced *innerWrong = Reg("inner_r", &InnerR, reinterpret_cast<const void *>(&InnerROursWrong),
@@ -2880,6 +3721,100 @@ int SelfTest()
             v.kind == Verdict::kInvalid && Has(v.line, "more calls than the record holds (4999)"), t);
         g_innerCalls = 2;
     }
+    // ---- a try-out: the inputs of a named function end once it is caught, and only then
+    {
+        const Replaced *innerRight = Reg("try_inner", &InnerR, reinterpret_cast<const void *>(&InnerROurs), Cdecl(2),
+                                         Kind::kPure, {}, 0xffffffffu, 0);
+        TestOptions o;
+        o.alsoRegistered = {innerRight};
+        const auto outer = [&](const char *name, int(__cdecl *ours)(int), int marks) {
+            return TestFunction{RegCalls(name, &OuterR, V(ours), Kind::kPure, marks, {Ours(*innerRight)}), GenTo200};
+        };
+        const auto leaf = [](const char *name, auto *original, auto *ours) {
+            return TestFunction{Reg(name, original, reinterpret_cast<const void *>(ours), Cdecl(1), Kind::kPure, {},
+                                    0xffffffffu, 0),
+                                GenTo200};
+        };
+        const auto apart = [&] { return Has(v.line, "TRY-OUT: ") && !Has(t, "OFFLINE:") && Has(t, v.line.c_str()); };
+        o.tryOut = {"try_leaf"};
+        v = Run({leaf("try_leaf", &NoFault, &TryWrongAt4)}, &t, o);
+        Row("try-out: a function that calls no other ends at its first difference, the line is TRY-OUT's own",
+            v.kind == Verdict::kDifferent && apart() && Column(t, "try_leaf", 2) == 4 && Column(t, "try_leaf", 6) == 1,
+            t);
+        o.tryOut = {"try_same"};
+        v = Run({leaf("try_same", &NoFault, &NoFault)}, &t, o);
+        Row("try-out: without a difference every input is compared, and SAME is TRY-OUT's own line too",
+            v.kind == Verdict::kSame && apart() && Column(t, "try_same", 2) == 200, t);
+        o.tryOut = {"try_calls"};
+        v = Run({outer("try_calls", &TryWrong, 0)}, &t, o);
+        Row("try-out: a function that calls others ends once a callee of ours was entered: DIFFERENT",
+            v.kind == Verdict::kDifferent && apart() && Column(t, "try_calls", 2) == 1 &&
+                Has(t, "try_calls: every registration ours: 1 compared calls, 1 differences; entries of registrations "
+                       "that led to our implementations: 1\n"),
+            t);
+        o.tryOut = {"try_no_call"};
+        v = Run({outer("try_no_call", &TryWrongNoCall, 0)}, &t, o);
+        Row("try-out: ours never enters a callee of ours: the second pass goes on to the last input, INVALID",
+            v.kind == Verdict::kInvalid && apart() && Column(t, "try_no_call", 2) == 1 &&
+                Has(v.line, "no entry led to our implementation of a callee") &&
+                Has(t, "try_no_call: every registration ours: 200 compared calls, 200 differences"),
+            t);
+        o.tryOut = {"try_late_call"};
+        v = Run({outer("try_late_call", &TryWrongLateCall, 0)}, &t, o);
+        Row("try-out: ours enters the callee at the 40th input only: the second pass goes on until then, DIFFERENT",
+            v.kind == Verdict::kDifferent && apart() &&
+                Has(t, "try_late_call: every registration ours: 40 compared calls, 40 differences"),
+            t);
+        o.tryOut = {"try_stuck"};
+        v = Run({leaf("try_stuck", &ForeverOn3, &TryWrongAt4)}, &t, o);
+        Row("try-out: the original stuck once before the difference: goes on until that is under 1%, DIFFERENT",
+            v.kind == Verdict::kDifferent && apart() && Column(t, "try_stuck", 2) == 100 &&
+                Column(t, "try_stuck", 9) == 1,
+            t);
+        v = Run({TestFunction{RegCalls("try_stuck", &TryStuckOnFirst, V(&TryWrong), Kind::kPure, 0,
+                                       {Ours(*innerRight)}),
+                              GenTo200}},
+                &t, o);
+        Row("try-out: the original stuck on the first input: the second pass too goes on until that is under 1%",
+            v.kind == Verdict::kDifferent && apart() && Column(t, "try_stuck", 2) == 100 &&
+                Has(t, "try_stuck: every registration ours: 99 compared calls, 99 differences"),
+            t);
+        o.tryOut = {"try_faults"};
+        v = Run({leaf("try_faults", &NoFault, &TryFaults)}, &t, o);
+        Row("try-out: ours faults on every input (nothing compared): to the last input, INVALID",
+            v.kind == Verdict::kInvalid && apart() && Column(t, "try_faults", 2) == 200 &&
+                Has(v.line, "try_faults was compared 0 times"),
+            t);
+        o.tryOut = {"try_named"};
+        v = Run({leaf("try_named", &NoFault, &TryWrongAt4), leaf("try_other", &NoFault, &TryWrongAt4)}, &t, o);
+        Row("try-out: another function of the run, not named, is compared to its end (also with a difference)",
+            v.kind == Verdict::kDifferent && Column(t, "try_named", 2) == 4 && Column(t, "try_other", 2) == 200, t);
+        o.tryOut = {"try_typo"};
+        v = Run({leaf("try_leaf", &NoFault, &TryWrongAt4)}, &t, o);
+        Row("try-out: a name no registration has: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "a try-out of try_typo, which is no registration of the build"), t);
+        o.tryOut.clear();
+        v = Run({outer("try_not", &TryWrongNoCall, 0)}, &t, o);
+        Row("  ... and without a try-out the same run goes to its end: 200 differences, INVALID, the ordinary line",
+            v.kind == Verdict::kInvalid && Has(v.line, "OFFLINE: INVALID") && Column(t, "try_not", 6) == 200, t);
+        // Each entry patch is looked at after all of them were written.
+        TestOptions skew;
+        skew.calleeArgs = {{"image_add", 2}};
+        skew.skewPatch = true;
+        v = Run({{RegCalls("patch_skewed", &OuterImage, V(&OuterImageOurs), Kind::kPure, 1,
+                           {Twice(SiteAt("image_add", kCode))}),
+                  GenAB}},
+                &t, skew);
+        Row("an entry patch that does not lead to its stub (a test switch): INVALID, nothing compared",
+            v.kind == Verdict::kInvalid && Has(v.line, "the entry of image_add does not start with the patch's jump") &&
+                Column(t, "patch_skewed", 2) == 0,
+            t);
+        // The check for enough address space, before the first comparison.
+        o.roomExtra = 0x70000000;
+        v = Run({leaf("room", &NoFault, &NoFault)}, &t, o);
+        Row("not enough address space left once everything is read: INVALID, nothing compared",
+            v.kind == Verdict::kInvalid && Has(v.line, "not enough address space") && Column(t, "room", 2) == 0, t);
+    }
     // ---- imports a call goes on from, the allocation model, memory handed in
     {
         TestOptions o;
@@ -2994,6 +3929,35 @@ int SelfTest()
         g_declareBuffer = true;
         Row("the same memory not handed in as the call's own: INVALID (range)",
             v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:"), t);
+        for (const DWORD bytes : {0x2000u, 0x1fffu}) {
+            g_pageBuffer = bytes;
+            v = Run({{Reg("fills_pages", &FillsPages, reinterpret_cast<const void *>(&FillsPagesOurs), Cdecl(2),
+                          Kind::kStateful, Declared(), 0u, 1),
+                      GenPageBuffer}},
+                    &t);
+            if (bytes == 0x2000) {
+                Row("two whole pages of memory handed in, both fill them: SAME", v.kind == Verdict::kSame, t);
+            }
+            else {
+                Row("  ... handed in without their last byte: INVALID (range)",
+                    v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:"), t);
+            }
+        }
+        for (const u32 bytes : {0x2000u, 0x1ff0u}) {
+            g_blockBytes = bytes;
+            v = Run({{Reg("allocates_pages", &AllocatesPages, reinterpret_cast<const void *>(&AllocatesPagesOurs),
+                          Cdecl(1), Kind::kStateful, Declared(), 0xffffffffu, 1),
+                      GenAB}},
+                    &t);
+            if (bytes == 0x2000) {
+                Row("two whole pages of a block allocated in the call, both fill them: SAME", v.kind == Verdict::kSame,
+                    t);
+            }
+            else {
+                Row("  ... the block 16 bytes shorter: INVALID (range)",
+                    v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:"), t);
+            }
+        }
         g_bufferInImage = true;
         v = Run({{Reg("buffer_in_image", &Fills, reinterpret_cast<const void *>(&FillsOurs), Cdecl(2),
                       Kind::kStateful, Declared(), 0u, 1),
@@ -4219,6 +5183,75 @@ int SelfTest()
         o.generic = false;
         Row("... the generic generator on a declared argument: kept inside it (not INVALID)",
             v.kind != Verdict::kInvalid && !Has(v.line, "outside its declared range"), t);
+        // A range for the end values only: these are kept inside it, the function's own inputs are not.
+        o.gameRanges = report("range_ends_only", 0, 3);
+        o.argRanges = {{"range_ends_only", 0, 0, 3, kSites, 2, true}};
+        v = Run({index("range_ends_only")}, &t, o);
+        Row("a range for the end values only, the game 0 .. 3: SAME, the end values kept inside it",
+            v.kind == Verdict::kSame && Has(t, "inside it; end values kept inside it (the function's own inputs are not: 0 .. 3)") &&
+                Has(t, "range_ends_only: END VALUES LEFT OUT: 2 of the reports' 6 combination(s)") &&
+                Has(t, "range_ends_only: the game's end values: 4 combination(s) from 1 report(s), 4 compared, 0 "
+                       "differences"),
+            t);
+        g_indexOut = true;
+        o.gameRanges = report("range_ends_own", 0, 3);
+        o.argRanges = {{"range_ends_own", 0, 0, 3, kSites, 2, true}};
+        v = Run({index("range_ends_own")}, &t, o);
+        g_indexOut = false;
+        Row("... a generator gives 4, where ours stops: compared, DIFFERENT (its own inputs are not held to the range)",
+            v.kind == Verdict::kDifferent && Has(t, "range_ends_own: eax differs: args 4 "), t);
+        o.gameRanges = report("range_ends_wider", 0, 4);
+        o.argRanges = {{"range_ends_wider", 0, 0, 3, kSites, 2, true}};
+        v = Run({index("range_ends_wider")}, &t, o);
+        Row("... the game's report gives 0 .. 4 for such a range: INVALID (the declaration too narrow)",
+            v.kind == Verdict::kInvalid &&
+                Has(v.line, "the argument range of range_ends_wider: the game gave argument 1 0 .. 4 (test report), "
+                            "outside the declared 0 .. 3"),
+            t);
+        o.gameRanges = report("range_ends_site", 0, 3);
+        o.argRanges = {{"range_ends_site", 0, 0, 3, kOneSite, 1, true}};
+        v = Run({index("range_ends_site")}, &t, o);
+        Row("... a call the list leaves out: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "which the list of call sites leaves out"), t);
+        o.gameRanges = "";
+        o.generic = true;
+        o.argRanges = {{"range_ends_generic", 0, 0, 3, kSites, 2, true}};
+        v = Run({index("range_ends_generic")}, &t, o);
+        o.generic = false;
+        Row("... the generic generator: not kept inside it, DIFFERENT outside",
+            v.kind == Verdict::kDifferent && Has(t, "range_ends_generic: eax differs: args "), t);
+        // Two arguments: one or both with such a range; the other's end values, those beside its ends too, are fed.
+        static const CallSite kSumSite[] = {{kCode + 0x134, "pushes 7, then 0"}};
+        const auto sum = [](const char *name, int (*ours)(int, int)) {
+            return TestFunction{RegAt(name, kCode, reinterpret_cast<const void *>(ours), Cdecl(2), Kind::kPure, 1), GenSum};
+        };
+        const auto sumReport = [](const char *name) {
+            return std::string("{\"format\":1,\"final\":true}\n{\"functions\":[{\"switch\":\"") + name +
+                   "\",\"calls\":[9,0],\"arg_min\":[0,5],\"arg_max\":[0,10]}]}\n";
+        };
+        o.gameRanges = sumReport("range_ends_first");
+        o.argRanges = {{"range_ends_first", 0, 0, 0, kSumSite, 1, true}};
+        v = Run({sum("range_ends_first", &SumRight)}, &t, o);
+        Row("a range for the first argument's end values only: the second's six fed (6 of 18), the 12 left out said",
+            v.kind == Verdict::kSame &&
+                Has(t, "range_ends_first: the game's end values: 6 combination(s) from 1 report(s), 6 compared, 0 "
+                       "differences") &&
+                Has(t, "range_ends_first: END VALUES LEFT OUT: 12 of the reports' 18 combination(s)"),
+            t);
+        o.gameRanges = sumReport("range_ends_beside");
+        o.argRanges = {{"range_ends_beside", 0, 0, 0, kSumSite, 1, true}};
+        v = Run({sum("range_ends_beside", &SumWrongAt11)}, &t, o);
+        Row("... ours wrong only one above the second argument's end: DIFFERENT",
+            v.kind == Verdict::kDifferent && Has(t, "range_ends_beside: eax differs: args 0 11 "), t);
+        o.gameRanges = sumReport("range_ends_both");
+        o.argRanges = {{"range_ends_both", 0, 0, 0, kSumSite, 1, true}, {"range_ends_both", 1, 5, 10, kSumSite, 1, true}};
+        v = Run({sum("range_ends_both", &SumRight)}, &t, o);
+        Row("... for both arguments: 4 of 18 fed, the 14 left out said",
+            v.kind == Verdict::kSame &&
+                Has(t, "range_ends_both: the game's end values: 4 combination(s) from 1 report(s), 4 compared, 0 "
+                       "differences") &&
+                Has(t, "range_ends_both: END VALUES LEFT OUT: 14 of the reports' 18 combination(s)"),
+            t);
         // A function without a declaration: its lines the same whether another function of the run has one or not.
         const auto ownLines = [](const std::string &text, const char *name) {
             std::string out, line;

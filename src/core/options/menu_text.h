@@ -70,5 +70,10 @@ extern const char *const kSaveLoad, *const kSaveSave, *const kSaveDelete, *const
 // the era's word before the common era; the month, the era's word and the year after it).
 extern const char *const kSaveReading, *const kSaveNoPreview, *const kSavePopulation, *const kSaveFunds,
     *const kSaveMission, *const kThousands, *const kSaveDateBefore, *const kSaveDateAfter;
+// The Load window's export of a save in our format to one the original game reads (core/options/save_host): the
+// button, why it is greyed out (its tooltip), and the lines in place of the title after it (kExportedRecycled
+// and kExportNotRecycled when a newer file of that name was there).
+extern const char *const kSaveExport, *const kExportWentPast, *const kExportHomeWentPast, *const kExportHomeTooLarge,
+    *const kExportHomeMissing, *const kExportDamaged, *const kExported, *const kExportedRecycled, *const kExportNotRecycled, *const kExportFailed;
 
 } // namespace core::options::menu_text

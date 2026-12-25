@@ -12,6 +12,7 @@
 //      value is the list's; every field to keep and every data word holds what the list says;
 //   2. reserve one span of address space for all the tables (one distance for all: what lies between them keeps its
 //      distance), and commit only the pages the tables use (a write into a gap is an exception, not a silent write);
+//      a span so near the old place that a table's new start and a 16-bit number could reach it is given back;
 //   3. copy the tables' contents to the new place, rewrite the fields and the data words, restore the protection;
 //   4. publish the ranges to core/hook/site.h: Map() sends a moved table's address to its new place for At<T>(),
 //      Var<T> and the replaced functions' memory, Expected() adjusts the byte checks of hooks.
@@ -23,7 +24,9 @@
 // its table's new start plus its old offset, except the listed ones (a loop's end is the new end), and the numbers of
 // the code that are a table's limit are rewritten too. A matrix with longer rows is one moved range per row.
 //
-// Switched by the environment only (IMPRESSIONS_LIMIT_TABLES), off by default:
+// What is done is the game layer's default (Requested), or what a test asks for with the environment variable
+// IMPRESSIONS_LIMIT_TABLES; there is no setting for players:
+//   off            nothing moves, the game's own tables;
 //   moved          move the tables;
 //   moved_guarded  move them and make the old place unreadable (a field the list missed then stops with an exception
 //                  at its address instead of reading zeros);
@@ -46,9 +49,18 @@
 namespace core::relocate {
 
 // A table to move, by its game addresses [from, to).
+//
+// entry: the bytes one step of a record number is (of a matrix: one cell of a row). The game keeps the numbers in 16-bit
+// fields and does not check them, and Map() (site.h) decides by an address's value: were a table's new start plus a
+// broken number's distance an address in the old place, Map() would move it a second time. So the new place is only
+// taken where no table's start (of a matrix: no row's) reaches the old place of any table with a number from -32768
+// to 32767 and 64 KB more on either side: some records are read at a second 16-bit number that is not checked either (a
+// route's step), and both may be broken at once. A number broken in all its 32 bits can still reach it: nothing short
+// of never mapping such a sum helps there, and the game's own code reads some unrelated memory with it.
 struct Table {
     const char *name;
     DWORD from, to;
+    DWORD entry;
 };
 
 // A field of the code to leave as it is although its value lies in or next to a moved table (it belongs to a table that
@@ -137,8 +149,9 @@ enum class Mode {
     kEnlargedGuarded,
 };
 
-// IMPRESSIONS_LIMIT_TABLES (trailing spaces dropped): kOff when it is not set or says something else.
-Mode Requested();
+// IMPRESSIONS_LIMIT_TABLES (trailing spaces dropped): unset, the game layer's own default, when it is not set or
+// blank; kOff when it says something else (logged).
+Mode Requested(Mode unset);
 
 // Whether a mode moves the tables into the larger layout.
 bool Larger(Mode mode);

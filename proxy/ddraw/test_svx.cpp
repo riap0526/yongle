@@ -1,9 +1,11 @@
-// Offline test of core/save/svx and core/save/replace (no DLL, no game): the larger cities' save file built and read
+// Offline test of core/save/svx, core/save/svx_files and core/save/replace (no DLL, no game): the larger cities' save file built and read
 // back; every kind of damage refused; packing; writing through a temporary file with each step made to fail (the old
 // file stays as it was, no temporary file is left); the .bak copy; removing the other file for good. Makes and removes
-// test_svx_tmp\. The Recycle Bin is not used.
+// test_svx_tmp\. The Recycle Bin is not used. Also which of two files of a name is read, our files in a folder,
+// and the game's own save found inside a file of ours, with what must be refused.
 #include "core/save/replace.h"
 #include "core/save/svx.h"
+#include "core/save/svx_files.h"
 
 #include <windows.h>
 
@@ -14,6 +16,7 @@
 
 namespace svx = core::save::svx;
 namespace rp = core::save::replace;
+namespace files = core::save::svx_files;
 
 namespace {
 
@@ -220,6 +223,189 @@ void Files()
     RemoveDirectoryA(g_dir.c_str());
 }
 
+// Sets the time a file was written: seconds and hundredths after a fixed one.
+void SetTime(const std::string &path, int seconds, int hundredths)
+{
+    const uint64_t t = 133000000000000000ull + seconds * 10000000ull + hundredths * 100000ull;
+    FILETIME f{static_cast<DWORD>(t), static_cast<DWORD>(t >> 32)};
+    HANDLE h = CreateFileA(path.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    SetFileTime(h, nullptr, nullptr, &f);
+    CloseHandle(h);
+}
+
+// Stand-ins for the game's own functions.
+int __cdecl GameExists(const char *path)
+{
+    return path && rp::Exists(path) ? 1 : 0;
+}
+
+std::string g_opened;
+
+void *__cdecl GameOpen(const char *path, const char *)
+{
+    if (!path || !rp::Exists(path)) {
+        return nullptr;
+    }
+    g_opened = path;
+    return &g_opened;
+}
+
+void WhichFile()
+{
+    g_dir = "test_svx_tmp\\";
+    CreateDirectoryA(g_dir.c_str(), nullptr);
+    const files::Pair save(".sav", files::kSave), city(".dat", files::kLinkedCity);
+    const std::string sav = g_dir + "a.sav", ours = g_dir + "a.svx", dat = g_dir + "a.dat", linked = g_dir + "a.svc";
+
+    Check(files::OursName("x\\A.SAV", save) == "x\\A.svx" && files::OursName("x\\a.dat", save) == "x\\a.dat",
+          "the name of ours: letter case ignored, another extension left");
+    Check(files::Stem("a.sav", save) == "a" && files::Stem("a.SVX", save) == "a" && files::Stem("a.svc", save) == "a.svc",
+          "the name without either extension");
+
+    Check(files::Pick(sav, "", save) == sav, "neither is there: the game's name");
+    Put(ours, Sample());
+    Check(files::Pick(sav, "", save) == ours, "only ours is there: ours");
+    Check(files::ExistsEither(sav.c_str(), &GameExists, save) == 1, "... the game's look finds it");
+    Check(files::OpenEither(sav.c_str(), "rb", &GameOpen, save) && g_opened == ours, "... and opens it");
+    Check(files::ExistsEither(sav.c_str(), &GameExists, city) == 0 &&
+              !files::OpenEither(sav.c_str(), "rb", &GameOpen, city),
+          "... not for the other kind of file");
+    Check(files::ExistsEither(nullptr, &GameExists, save) == 0 && !files::OpenEither(nullptr, "rb", &GameOpen, save),
+          "... no path: no file");
+    Put(sav, Bytes(100, 3));
+    SetTime(sav, 10, 90);
+    SetTime(ours, 9, 0);
+    Check(files::Pick(sav, "", save) == sav, "both, the game's newer: the game's");
+    SetTime(ours, 10, 10);
+    Check(files::Pick(sav, "", save) == ours, "both, of the same second (ours earlier within it): ours");
+    SetTime(ours, 11, 0);
+    Check(files::Pick(sav, "", save) == ours, "both, ours newer: ours");
+    Check(files::Pick(sav, sav, save) == sav, "... the player chose the game's: the game's");
+    SetTime(ours, 1, 0);
+    Check(files::Pick(sav, g_dir + "A.svx", save) == g_dir + "A.svx", "ours older, but the player's choice: ours");
+    Check(files::Pick(sav, g_dir + "b.svx", save) == sav, "... a choice of another name does not count");
+    Check(files::OpenEither(sav.c_str(), "rb", &GameOpen, save) && g_opened == sav, "the game's own is opened first");
+    Check(files::CompareEither(".sav", ".sav", save) == 0 && files::CompareEither(".SAV", ".sav", save) == 0 &&
+              files::CompareEither(".svx", ".sav", save) == 0 && files::CompareEither(".SVX", ".sav", save) == 0,
+          "the game's look at an extension takes its own and ours, in any case");
+    Check(files::CompareEither(".map", ".sav", save) != 0 && files::CompareEither("", ".sav", save) != 0 &&
+              files::CompareEither(".svxx", ".sav", save) != 0 && files::CompareEither(".svc", ".sav", save) != 0 &&
+              files::CompareEither(".svx", ".map", save) != 0,
+          "... and no other, nor ours for another kind of file");
+    DeleteFileA(ours.c_str());
+    Check(files::Pick(sav, "", save) == sav, "only the game's is there: the game's");
+    Check(files::Pick(dat, "", save) == dat, "a name of another kind is left alone");
+    Put(linked, Sample());
+    Check(files::Pick(dat, "", city) == linked && files::Pick(dat, "", save) == dat, "the linked city's pair of names");
+
+    Check(files::IsOurs(linked, kMark) && !files::IsOurs(linked, "YONGLE  "), "a file of the other game is not ours");
+    Check(!files::IsOurs(sav, kMark) && !files::IsOurs(g_dir + "none.svx", kMark), "nor the game's own, nor none");
+
+    Check(!files::AnyWith(g_dir, files::kSave) && files::AnyWith(g_dir, files::kLinkedCity),
+          "a folder's files with an extension");
+    Put(g_dir + "a.svxx", Bytes(3, 1));
+    CreateDirectoryA((g_dir + "folder.svx").c_str(), nullptr);
+    Check(!files::AnyWith(g_dir, files::kSave), "... not a longer extension, not a folder");
+    Check(!files::AnyWith("test_svx_none\\", files::kSave), "... no folder: none");
+
+    for (const char *name : {"b.svx", "b.svx.tmp", "B.SVX.PART", "b.svx.bak"}) {
+        Put(g_dir + name, Bytes(3, 1));
+    }
+    const files::Removed r = files::RemoveOurs(g_dir, {".svx", ".svx.tmp", ".svx.part"});
+    Check(r.deleted == 3 && r.kept == 0 && !rp::Exists(g_dir + "b.svx") && !rp::Exists(g_dir + "b.svx.part"),
+          "deleting a player: ours go");
+    Check(rp::Exists(sav) && rp::Exists(linked) && rp::Exists(g_dir + "a.svxx") && rp::Exists(g_dir + "b.svx.bak"),
+          "... files with other endings stay");
+    HANDLE held = CreateFileA(linked.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    const files::Removed k = files::RemoveOurs(g_dir, {".svc"});
+    CloseHandle(held);
+    Check(k.deleted == 0 && k.kept == 1 && rp::Exists(linked), "... one that is open: counted as kept");
+
+    RemoveDirectoryA((g_dir + "folder.svx").c_str());
+    for (const char *name : {"a.sav", "a.svc", "a.svxx", "b.svx.bak"}) {
+        DeleteFileA((g_dir + name).c_str());
+    }
+    RemoveDirectoryA(g_dir.c_str());
+}
+
+// A stand-in for a game's save format: a length in one byte, then that many bytes.
+bool ToyEnd(const unsigned char *data, size_t size, size_t *end, std::string *why)
+{
+    if (size < 1 || size - 1 < data[0]) {
+        *why = "cut short";
+        return false;
+    }
+    *end = 1u + data[0];
+    return true;
+}
+
+void InsideOurs()
+{
+    using C = files::Contents;
+    const files::GameFormat format(kMark, 100, 50, 10, &ToyEnd);
+    const std::vector<unsigned char> toy = {3, 7, 8, 9}, home = Bytes(3000, 4);
+    const svx::Section blocks = svx::Pack(svx::Kind::Blocks, 0, 0, 0, toy.data(), toy.size(), nullptr);
+    const svx::Section parent = svx::Pack(svx::Kind::Parent, 0, 0, 0, home.data(), home.size(), &svx::Implode);
+    const svx::Section records = svx::Pack(svx::Kind::Records, 5, 1, 100, home.data(), 10, nullptr);
+    svx::Header fits;
+    fits.highest[0] = 99;
+    fits.highest[1] = 49;
+    fits.highest[2] = 9;
+    std::string why;
+    files::GameSave g;
+    std::vector<unsigned char> parentOut;
+    auto look = [&](const std::vector<unsigned char> &file) {
+        why.clear();
+        g = files::GameSave{};
+        parentOut.clear();
+        return files::FindGameSave(format, file.data(), file.size(), &g, &parentOut, &why);
+    };
+    auto is = [&](const std::vector<unsigned char> &want) {
+        return g.data && std::vector<unsigned char>(g.data, g.data + g.size) == want;
+    };
+
+    Check(look(toy) == C::GameSave && is(toy) && !g.hasParent, "the game's own file: itself");
+    Check(look({3, 7, 8}) == C::Damaged && why.find("cut short") != std::string::npos, "... cut short: refused");
+    Check(look({3, 7, 8, 9, 1}) == C::Damaged, "... a byte after its end: refused");
+
+    Check(look(svx::Build(kMark, fits, {blocks})) == C::GameSave && is(toy) && !g.hasParent,
+          "ours, the highest numbers just within the game's counts: the game's save");
+    svx::Header h = fits;
+    h.flags = svx::kHasParent;
+    std::vector<unsigned char> both = svx::Build(kMark, h, {blocks, parent});
+    Check(look(both) == C::GameSave && g.hasParent && parentOut == home, "... with the parent city's file");
+    Check(files::FindGameSave(format, both.data(), both.size(), &g, nullptr, &why) == C::GameSave && g.hasParent,
+          "... the parent city's not asked for");
+    for (int i = 0; i < 3; ++i) {
+        h = fits;
+        h.highest[i] += 1;
+        Check(look(svx::Build(kMark, h, {blocks})) == C::WentPast,
+              ("highest number " + std::to_string(i) + " one past the count: went past").c_str());
+    }
+    h = fits;
+    h.flags = svx::kStaysLarge;
+    Check(look(svx::Build(kMark, h, {blocks})) == C::WentPast, "marked as larger: went past");
+    Check(look(svx::Build(kMark, fits, {blocks, records})) == C::WentPast, "with extra records: went past");
+    Check(look(svx::Build(kMark, fits, {})) == C::Damaged, "no blocks: refused");
+    Check(look(svx::Build(kMark, fits, {blocks, blocks})) == C::Damaged, "two of them: refused");
+    Check(look(svx::Build(kMark, fits, {blocks, parent})) == C::Damaged, "a parent city the header does not say: refused");
+    h = fits;
+    h.flags = svx::kHasParent;
+    Check(look(svx::Build(kMark, h, {blocks})) == C::Damaged, "one the header says but is not there: refused");
+    const std::vector<unsigned char> cut = {4, 7, 8, 9};
+    Check(look(svx::Build(kMark, fits, {svx::Pack(svx::Kind::Blocks, 0, 0, 0, cut.data(), cut.size(), nullptr)})) ==
+              C::Damaged,
+          "blocks that do not check out: refused");
+    const std::vector<unsigned char> longer = {2, 7, 8, 9};
+    Check(look(svx::Build(kMark, fits, {svx::Pack(svx::Kind::Blocks, 0, 0, 0, longer.data(), longer.size(), nullptr)})) ==
+              C::Damaged,
+          "... a byte after the end of the blocks: refused");
+    std::vector<unsigned char> bad = svx::Build(kMark, fits, {blocks});
+    bad.back() ^= 1;
+    Check(look(bad) == C::Damaged, "a byte changed: refused");
+    Check(look(svx::Build("YONGLE  ", fits, {blocks})) == C::Damaged, "a file of the other game: refused");
+}
+
 void Environment()
 {
     SetEnvironmentVariableW(L"IMPRESSIONS_SAVE_FAIL", L"readback   ");
@@ -239,6 +425,8 @@ int main()
     Format();
     Damage();
     Files();
+    WhichFile();
+    InsideOurs();
     Environment();
     std::printf("\n%s (%d failure(s))\n", g_failures ? "FAILED" : "all passed", g_failures);
     return g_failures ? 1 : 0;

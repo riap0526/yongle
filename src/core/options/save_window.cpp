@@ -32,6 +32,15 @@ constexpr int kVkBack = 0x08, kVkReturn = 0x0d, kVkEscape = 0x1b, kVkPrior = 0x2
 constexpr int kLine = 24, kCityLine = 28, kRoomGap = 8, kTableGap = 4, kIconGap = 6, kValueGap = 12;
 constexpr int kNameTimeLoad = 70, kNameTimeSave = 60;
 
+// The export button (Load): right-aligned before the action button, at most as wide as the room after the sort
+// button.
+constexpr int kExportMostW = kActionX - kButtonGap - (kSortX + kSortW + kButtonGap);
+
+int ExportX(int width)
+{
+    return kActionX - kButtonGap - width;
+}
+
 bool In(int x, int y, int rx, int ry, int rw, int rh)
 {
     return x >= rx && y >= ry && x < rx + rw && y < ry + rh;
@@ -145,10 +154,12 @@ void SaveWindow::Open(SaveMode mode, std::vector<sf::Entry> files, sf::Order ord
     caret_ = box_.size();
     Deselect();
     preview_ = SavePreview{};
+    export_ = SaveExport{};
     message_.clear();
     selected_ = -1;
     first_ = 0;
     hover_ = pressed_ = HitAt{};
+    onTip_ = false;
     dragging_ = false;
     lastClickRow_ = -1;
     request_ = SaveRequest{};
@@ -169,13 +180,13 @@ void SaveWindow::Open(SaveMode mode, std::vector<sf::Entry> files, sf::Order ord
 void SaveWindow::SetFiles(std::vector<sf::Entry> files)
 {
     const sf::Entry *was = SelectedEntry();
-    const std::string name = was ? was->name : std::string();
+    const std::string file = was ? was->file : std::string(); // the file: two extensions can share a name
     files_ = std::move(files);
     sf::Sort(files_, order_);
     Refilter();
     selected_ = -1;
     for (int i = 0; i < RowCount(); ++i) {
-        if (!name.empty() && Row(i).name == name) {
+        if (!file.empty() && Row(i).file == file) {
             selected_ = i;
         }
     }
@@ -224,11 +235,11 @@ void SaveWindow::Edit()
         return;
     }
     const sf::Entry *was = SelectedEntry();
-    const std::string name = was ? was->name : std::string();
+    const std::string file = was ? was->file : std::string(); // the file: two extensions can share a name
     Refilter();
     selected_ = -1;
     for (int i = 0; i < RowCount(); ++i) {
-        if (Row(i).name == name) {
+        if (!file.empty() && Row(i).file == file) {
             selected_ = i;
         }
     }
@@ -256,6 +267,16 @@ void SaveWindow::ShowFrom(int first)
     SetFirst(first);
     if (selected_ >= 0) {
         ScrollTo(selected_);
+    }
+}
+
+void SaveWindow::SelectFile(const std::string &file)
+{
+    for (int i = 0; i < RowCount(); ++i) {
+        if (Row(i).file == file) {
+            Select(i);
+            return;
+        }
     }
 }
 
@@ -307,6 +328,9 @@ SaveWindow::HitAt SaveWindow::At(int x, int y) const
     else if (In(x, y, kSortX, kBottomY, kSortW, kButtonH)) {
         h.hit = Hit::Sort;
     }
+    else if (ExportShown() && In(x, y, ExportX(exportW_), kBottomY, exportW_, kButtonH)) {
+        h.hit = Hit::Export;
+    }
     else if (In(x, y, kActionX, kBottomY, kButtonW, kButtonH)) {
         h.hit = Hit::Action;
     }
@@ -325,6 +349,20 @@ bool SaveWindow::ActionEnabled() const
     case SaveMode::Save: return sf::Openable(box_, maxLength_) && (e == nullptr || e->openable);
     }
     return false;
+}
+
+bool SaveWindow::ExportShown() const
+{
+    return mode_ == SaveMode::Load && export_.offered && SelectedEntry() != nullptr;
+}
+
+void SaveWindow::DoExport()
+{
+    if (!ExportShown() || !export_.enabled) {
+        return;
+    }
+    Request(SaveRequest::Export, SelectedEntry()->name);
+    request_.file = SelectedEntry()->file;
 }
 
 void SaveWindow::Request(SaveRequest::Kind kind, std::string name)
@@ -353,13 +391,13 @@ void SaveWindow::DoAction()
 void SaveWindow::ToggleSort()
 {
     const sf::Entry *was = SelectedEntry();
-    const std::string name = was ? was->name : std::string();
+    const std::string file = was ? was->file : std::string(); // the file: two extensions can share a name
     order_ = order_ == sf::Order::Newest ? sf::Order::Name : sf::Order::Newest;
     sf::Sort(files_, order_);
     Refilter();
     selected_ = -1;
     for (int i = 0; i < RowCount(); ++i) {
-        if (!name.empty() && Row(i).name == name) {
+        if (!file.empty() && Row(i).file == file) {
             selected_ = i;
         }
     }
@@ -379,6 +417,8 @@ SaveRequest SaveWindow::Take()
 
 void SaveWindow::MouseMove(int x, int y)
 {
+    mouseX_ = x;
+    mouseY_ = y;
     if (dragging_) {
         const int span = kListH - 60 - kThumb, maxFirst = MaxFirst();
         if (span > 0 && maxFirst > 0) {
@@ -444,6 +484,7 @@ void SaveWindow::MouseUp(int x, int y)
         switch (h.hit) {
         case Hit::Sort: ToggleSort(); break;
         case Hit::Action: DoAction(); break;
+        case Hit::Export: DoExport(); break;
         case Hit::Cancel: Request(SaveRequest::Close); break;
         default: break;
         }
@@ -738,8 +779,29 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
         p.Text(label.c_str(), x + (w - p.TextWidth(label.c_str(), f)) / 2, kBottomY + 6, f);
     };
     button(Hit::Sort, kSortX, kSortW, order_ == sf::Order::Newest ? texts_.sortNewest : texts_.sortName, true);
+    if (ExportShown()) {
+        const Font f = export_.enabled ? Font::Normal : Font::Disabled;
+        const int want = (p.TextWidth(texts_.exportAction.c_str(), f) + 24 + kTile - 1) / kTile * kTile; // whole tiles
+        exportW_ = std::clamp(want, kButtonW, kExportMostW / kTile * kTile);
+        button(Hit::Export, ExportX(exportW_), exportW_, texts_.exportAction, export_.enabled);
+    }
     button(Hit::Action, kActionX, kButtonW, texts_.action[static_cast<int>(mode_)], ActionEnabled());
     button(Hit::Cancel, kCancelX, kButtonW, texts_.cancel, true);
+}
+
+void SaveWindow::DrawTooltip(Painter &p, unsigned nowMs)
+{
+    if (hover_.hit != Hit::Export || !ExportShown() || export_.enabled || export_.note.empty()) {
+        onTip_ = false;
+        return;
+    }
+    if (!onTip_) {
+        onTip_ = true;
+        tipMs_ = nowMs;
+    }
+    if (nowMs - tipMs_ >= static_cast<unsigned>(Window::kTipDelayMs)) {
+        DrawTip(p, std::string(), export_.note, mouseX_, mouseY_, TipRoom{kX, kY, kX + kW, kY + kH});
+    }
 }
 
 SaveWindow::PreviewPlaces SaveWindow::Places() const

@@ -218,11 +218,30 @@ using Fill = void (*)(Feed &, DWORD address, DWORD size);
 // same address in both sides, filled by fill (null: small values) before each input, and the function's own for the
 // call. Its range in the game's reports is not checked (the contents of the buffer are the generator's only; the run
 // prints that once).
+//
+// The same rows say how such an argument is compared when a function being compared enters this one: it hands in the
+// address of a local of its own, and its two sides keep that local at different places. A stack argument, or this (a
+// copy of an object made on the stack), not of an Effect callee, whose value differs between the sides counts as the
+// same only when everything below holds; anything else is compared by value as all arguments are:
+//   - it has a row here;
+//   - in each side the whole buffer lies in the frame of the function being compared, or of a function it called (which
+//     of the two is not told apart): above the arguments of the entry and below the compared function's return address,
+//     or in its own argument slots;
+//   - every two buffers of that entry lie the same way to each other in both sides: apart in both, or at the same
+//     distance (two outputs in one place are seen);
+//   - unless writeOnly, the bytes in the buffer as the callee is entered are the same in the two sides (by a 32-bit
+//     hash over every such buffer of the entry). For this they always are, also where its value is the same in both
+//     sides; a writeOnly row of it makes the run invalid.
+// Every use in a call that counts as the same is counted and printed with the callee's name. What the callee leaves in the buffer is seen only through
+// what the function does with it.
 struct BufferArg {
     const char *name; // the registration's switch name
     int arg;
     DWORD size;
     Fill fill;
+    // On every path the callee writes each byte of the buffer it reads before it reads it (from its disassembly; the
+    // game layer says where at the row). Then what was there before cannot matter.
+    bool writeOnly = false;
 };
 
 // A dword in which an Effect callee leaves the address of a local variable of its own (it stores a pointer to a buffer
@@ -282,6 +301,10 @@ struct ArgEntries {
 // the list leaves out, or the function's address held as a 32-bit value anywhere in the exe (a call through a pointer
 // the list cannot show). A report of the game's with the argument outside lo .. hi is INVALID (the declaration is
 // too narrow), as is any input a generator gives outside it. Only for a function whose every call site has been read.
+// endsOnly: only the end values are kept inside; the function's own inputs may give the argument outside lo .. hi and are
+// compared as ever (for an argument that is always the same in the game, whose values beside it would multiply the
+// combinations, of a function that can be compared on others all the same). The output says how many of the reports'
+// combinations were left out, and what the function's own inputs gave the argument.
 struct CallSite {
     DWORD address;       // the call (or jump) instruction's address
     const char *reading; // why the value passed there is inside the range (the instructions that make it)
@@ -292,6 +315,7 @@ struct ArgRange {
     std::int32_t lo, hi;
     const CallSite *sites;
     int siteCount;
+    bool endsOnly = false;
 };
 
 // One cell of a row of paired arguments: the values lo .. hi (both included; one value: lo = hi), for a call site that
@@ -330,16 +354,21 @@ struct UnreachedMark {
 // ours' (a difference). Before each compared call the state is renumbered so that the records the game had now lie
 // past its own counts, and every listed argument is moved with it (1 .. count-1 and shift+1 .. shift+count-1 change
 // places, anything else stays); after the call it is renumbered back. A function compared so must have had compared
-// calls with such a number, else the run is INCOMPLETE. Only the registrations listed are compared in this run (it
-// takes no snapshots and no game reports: both name the records by the game's own numbers and addresses).
+// calls that went past the game's counts, else the run is INCOMPLETE: a call counts when a listed argument is a record
+// number past its table's count, or when the original, while it ran, read or wrote a page that lies wholly past the
+// records the game has room for in a grown table (those pages are guarded while the original runs: the first access is
+// noted). Only the registrations listed are compared in this run (it takes no snapshots and no game reports: both name
+// the records by the game's own numbers and addresses).
 struct LargerArg {
     const char *name; // the registration's switch name
-    int arg;          // the stack argument (from 0) that is a record number
-    std::int32_t count, shift;
+    int arg; // the stack argument (from 0) that is a record number; -1: none (the records reached through the state)
+    std::int32_t count, shift; // (with arg -1: not read)
 };
 struct Larger {
-    DWORD (*bytes)();                  // the memory the moved tables take, all of it
-    bool (*prepare)(std::string *why); // moves the tables (into the memory core::relocate is given) and checks the counts
+    DWORD (*bytes)(); // the memory the moved tables take, all of it
+    // Moves the tables (into the memory core::relocate is given) and checks the counts. gameCounts: a test of that
+    // check, the tables moved into the larger layout with the game's own counts (which must be refused).
+    bool (*prepare)(bool gameCounts, std::string *why);
     // Renumbers the state in place (done twice: what was there), the game's memory reached through at (a game address
     // as the code uses it, the moved tables' new places included).
     void (*renumber)(unsigned char *(*at)(DWORD gameAddress));
@@ -387,8 +416,11 @@ struct HeapUse {
 };
 // The memory for the heap objects: reserved by the parent only for a run that has some (nothing else is ever there),
 // above the image, the arena and the larger tables' room, below the range around kNoThis, and apart from where the
-// game's own allocations lay in its snapshots (0x4000000 .. 0x16000000).
-constexpr DWORD kHeapBase = 0x20000000, kHeapSize = 0x2000000;
+// game's own allocations lay in its snapshots (0x4000000 .. 0x16000000). 8 MB, not more: a run that has heap objects
+// keeps two copies of all of it (the committed and the loaded state) in the child's own memory, which is only what
+// lies above this program's image and holds every snapshot too; with 32 MB the full run ended in bad_alloc at its
+// start. Objects that do not fit make the run invalid, so a function that needs more is told, not compared on less.
+constexpr DWORD kHeapBase = 0x20000000, kHeapSize = 0x800000;
 
 // The game's own heap objects (core/diag/trace.h HeapRow): with a snapshot the trace writes a .heap (<name>.<tick>.heap
 // next to <name>.<tick>.snap) holding each object's bytes at the address it had in the game. A function given a kind
@@ -509,6 +541,10 @@ struct TestOptions {
     bool noAllOurs = false;       // leave out the second pass (a row that shows what the first alone sees)
     bool noLeadToOurs = false;    // the second pass leaves every entry leading to the original (must be seen)
     long losePatchAt = 0;         // the entry patches in the image taken out at this call of a function (must be seen)
+    std::vector<std::string> tryOut; // a try-out: the inputs of these functions end once each is caught
+    unsigned long long roomExtra = 0; // the check for enough address space asks for this much more (must be seen)
+    bool skewPatch = false;       // the first entry patch leads one byte past its stub (must be seen)
+    bool endUnlisted = false;     // the table of end values is not given the first argument's values (must be seen)
     bool trial = false;           // the first function is a trial (its "ours" is its own address)
     DWORD trialPatchAt = 0;       // with these bytes changed while ours' side runs (0: none)
     std::vector<std::uint8_t> trialOld, trialNew;
@@ -529,6 +565,10 @@ struct TestOptions {
     // the rows of a larger run without a game (no tables moved: the renumbering is none, the arguments are moved).
     bool larger = false;
     std::vector<LargerArg> largerArgs;
+    // With largerArgs: what a run with a game takes from the moved tables. largerOld: old places of moved tables
+    // (nobody may write them); largerPast: memory past the records the game has (its whole pages guarded while the
+    // original runs).
+    std::vector<std::pair<DWORD, DWORD>> largerOld, largerPast;
     // Heap objects (HeapObjects): the kinds, and which functions are given which.
     std::vector<HeapObjects> heapObjects;
     std::vector<HeapUse> heapUses;
@@ -557,6 +597,16 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &options, std::stri
 std::vector<std::vector<std::int32_t>> PairwiseEnds(const std::vector<std::vector<std::int32_t>> &values,
                                                     const std::vector<std::int32_t> &lo,
                                                     const std::vector<std::int32_t> &hi);
+
+// The list of --game-reports-from, given as its bytes: its first line says how many lines follow, so that a list cut
+// short is not taken for a shorter one. False with why.
+bool ParseReportList(const std::vector<std::uint8_t> &bytes, std::vector<std::wstring> *reports, std::string *why);
+
+// Whether a declared region has the byte at a; and whether it has all 4,096 bytes from page on, without asking byte by
+// byte: only for a region without gaps (true: RegionHasByte is true for every one of them; false: one is not, or the
+// region has gaps and each byte must be asked).
+bool RegionHasByte(const Region &r, DWORD a);
+bool RegionHasPage(const Region &r, DWORD page);
 
 // The image's range: reserved by the parent with write watching? (false with why)
 bool ImageRangeReady(DWORD base, DWORD size, std::string *why);

@@ -302,6 +302,35 @@ void Span(const Plan &p, bool larger, DWORD *low, DWORD *high)
     *high = (old.back().from + old.back().size + kPage - 1) & ~(kPage - 1);
 }
 
+// What a second unchecked 16-bit number inside a record can add, one that counts bytes or words (relocate.h Table).
+constexpr long long kSecondNumber = 0x10000;
+
+// Whether a number of 16 bits, counted from a table's new start (of a matrix whose rows grow: from any row's), and a
+// second one inside the record, can name an address in the old place of the tables: Map() would then move that
+// address again (relocate.h Table). The name of the first such table, or nullptr. In this process's addresses, which
+// do not wrap where a game address of the offline tests' copies can.
+const char *ReachesOldPlace(const Plan &p, bool larger, const std::vector<Placed> &placed)
+{
+    using Wide = long long;
+    const Wide oldLow = reinterpret_cast<DWORD>(Ptr(p.tables[0].from));
+    const Wide oldHigh = oldLow + (p.tables[p.tableCount - 1].to - p.tables[0].from);
+    for (int i = 0; i < p.tableCount; ++i) {
+        const Wide start = reinterpret_cast<DWORD>(Ptr(placed[i].from));
+        Wide lastRow = start;
+        for (int k = 0; larger && k < p.enlarge->rowsCount; ++k) {
+            const Rows &r = p.enlarge->rows[k];
+            if (r.table == i) {
+                lastRow = start + static_cast<Wide>(r.rows - 1) * r.newBytes;
+            }
+        }
+        const Wide reach = 32768 * static_cast<Wide>(p.tables[i].entry) + kSecondNumber;
+        if (start - reach < oldHigh && lastRow + reach > oldLow) {
+            return p.tables[i].name;
+        }
+    }
+    return nullptr;
+}
+
 // Step 2: reserve the span and commit the tables' pages. Returns where each table goes (empty: failed).
 std::vector<Placed> Reserve(const Plan &p, bool larger, std::string *why)
 {
@@ -325,6 +354,12 @@ std::vector<Placed> Reserve(const Plan &p, bool larger, std::string *why)
         return {};
     }
     const std::vector<Placed> placed = Place(p, larger, p.tables[0].from + shift);
+    if (const char *table = ReachesOldPlace(p, larger, placed)) {
+        *why = "the new place " + Hex(newLow) + " is too near the old one: a 16-bit number of table " + table +
+               " could reach it";
+        Free();
+        return {};
+    }
     for (int i = 0; i < p.tableCount; ++i) {
         const DWORD a = placed[i].from & ~(kPage - 1);
         const DWORD b = (placed[i].from + placed[i].size + kPage - 1) & ~(kPage - 1);
@@ -364,7 +399,7 @@ void Restore(std::vector<Unprotect> &undo)
 
 } // namespace
 
-Mode Requested()
+Mode Requested(Mode unset)
 {
     // The test runner pads every variable of a traced run with spaces to one length (the environment's layout moves
     // the game's own allocations), so the value may be several hundred characters long.
@@ -372,7 +407,7 @@ Mode Requested()
     wchar_t v[kChars];
     DWORD n = GetEnvironmentVariableW(L"IMPRESSIONS_LIMIT_TABLES", v, kChars);
     if (n == 0) {
-        return Mode::kOff;
+        return unset;
     }
     if (n >= kChars) {
         core_log("limit tables: IMPRESSIONS_LIMIT_TABLES is longer than %lu characters: not a mode, nothing moved",
@@ -381,6 +416,9 @@ Mode Requested()
     }
     while (n > 0 && v[n - 1] == L' ') {
         --n;
+    }
+    if (n == 0) {
+        return unset;
     }
     v[n] = 0;
     char shown[64] = "";
@@ -391,7 +429,7 @@ Mode Requested()
             return m.mode;
         }
     }
-    if (n > 0 && std::strcmp(shown, "off") != 0) { // off: the baseline of the moved runs, asked for by name
+    if (std::strcmp(shown, "off") != 0) { // off: the game's own tables, asked for by name
         std::string names;
         for (const ModeInfo &m : kModes) {
             names += std::string(names.empty() ? "" : ", ") + m.name;

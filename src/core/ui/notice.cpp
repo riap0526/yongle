@@ -33,10 +33,12 @@ int g_queued = 0;
 std::atomic<int> g_zoom{-1}; // the zoom to show (-1: nothing new)
 
 bool g_waiting = false; // the last frame did not show the boxes (logged once per wait)
+int g_shownFrames = kSettleFrames; // frames in a row that show the boxes, up to kSettleFrames
 
 void Flush(void *)
 {
     if (!g_game.showsBoxes()) {
+        g_shownFrames = 0;
         // The game clears its boxes on this screen: the texts and the zoom wait. Too old ones are dropped.
         const DWORD now = GetTickCount();
         AcquireSRWLockExclusive(&g_lock);
@@ -59,6 +61,9 @@ void Flush(void *)
             core_log("%s: %d message(s) not shown (waited %lu s for the city)", g_game.logPrefix, dropped,
                      kHoldMs / 1000);
         }
+        return;
+    }
+    if (g_shownFrames < kSettleFrames && ++g_shownFrames < kSettleFrames) {
         return;
     }
     g_waiting = false;
@@ -112,7 +117,15 @@ void Post(const char *text, bool red)
         return;
     }
     AcquireSRWLockExclusive(&g_lock);
-    if (g_queued < kQueue) {
+    bool waiting = false;
+    for (int k = 0; k < g_queued && !waiting; ++k) {
+        waiting = std::strncmp(g_queue[k].text, text, kTextSize - 1) == 0;
+        if (waiting) {
+            g_queue[k].at = GetTickCount(); // said again: its wait starts again
+            g_queue[k].red = g_queue[k].red || red;
+        }
+    }
+    if (!waiting && g_queued < kQueue) {
         std::snprintf(g_queue[g_queued].text, kTextSize, "%s", text);
         g_queue[g_queued].at = GetTickCount();
         g_queue[g_queued++].red = red;
@@ -137,6 +150,7 @@ void ResetForTest()
     g_attached.store(false);
     g_game = Game{"notice", Game::Red::kNone, nullptr, nullptr, nullptr};
     g_waiting = false;
+    g_shownFrames = kSettleFrames;
     AcquireSRWLockExclusive(&g_lock);
     g_queued = 0;
     ReleaseSRWLockExclusive(&g_lock);

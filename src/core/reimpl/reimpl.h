@@ -375,8 +375,9 @@ struct Game {
     void (*notify)(const char *text); // one line on the game's screen (a difference, a fault of ours)
     std::wstring settings;            // our settings file (full path): its SHA-256 in the report
     // The registrations that may be installed when the tables lie in the larger layout (core/hook/relocate.h): those
-    // that take each table's place and count when they use them (core/hook/limit_table.h) and were compared so. Any
-    // other one asked for stays the game's own there, and the log names it. None: nothing is installed there.
+    // that take each table's place and count when they use them (core/hook/limit_table.h) and were compared so, and
+    // those that reach no moved table. Any other one asked for stays the game's own there, and the log names it. None:
+    // nothing is installed there.
     const Replaced *const *larger;
     int largerCount;
     Game(const char *name_, const Replaced *const *list_, int count_, unsigned long dataLow_,

@@ -7,6 +7,7 @@
 #include "core/display/virtual_display.h"
 #include "core/options/options_host.h"
 #include "core/options/pause_menu.h"
+#include "core/options/menu_text.h"
 #include "core/options/save_host.h"
 #include "core/settings/settings.h"
 
@@ -21,6 +22,7 @@ namespace co = core::options;
 namespace oh = core::options::options_host;
 namespace pm = core::options::pause_menu;
 namespace sh = core::options::save_host;
+namespace sf = core::options::save_files;
 
 // ---------------------------------------------------------------------------------------------------------------
 // What the hosts use from the rest of the core, faked
@@ -100,7 +102,12 @@ public:
 FakePainter g_painter;
 int g_redraws = 0;
 
-void Origin(int *x, int *y) { *x = *y = 0; }
+int Origin_x = 0, Origin_y = 0;
+void Origin(int *x, int *y)
+{
+    *x = Origin_x;
+    *y = Origin_y;
+}
 void BeginDraw() { g_painter.texts.clear(); }
 void Redraw() { ++g_redraws; }
 void Click() {}
@@ -168,7 +175,82 @@ bool Confirm(co::SaveMode mode, const char *name)
 
 const sh::SaveGame kSave(kPause, &Folder, &City, &Last, &Texts, &Confirm, core::options::save_files::ExtraLetters{},
                          co::Font::Disabled,
-                         &Frame, nullptr, nullptr, nullptr);
+                         &Frame, nullptr, nullptr, nullptr, nullptr);
+
+// The game layer's word on a load that was not done: with a reason the window opens again, without one it does not.
+std::string g_refusal;
+int g_refusedAsked = 0;
+bool RefusedLoad(std::string *why)
+{
+    ++g_refusedAsked;
+    *why = g_refusal;
+    return !g_refusal.empty();
+}
+const sh::SaveGame kSaveR(kPause, &Folder, &City, &Last, &Texts, &Confirm, core::options::save_files::ExtraLetters{},
+                         co::Font::Disabled,
+                         &Frame, nullptr, nullptr, nullptr, nullptr, &RefusedLoad);
+
+// The export (a game with files of another extension): Big.svx went past the counts, the others can be exported; the
+// bytes are the file's name; the game's question answers g_askYes.
+bool g_askYes = false, g_bytesFail = false, g_checkFault = false;
+int g_asks = 0, g_checks = 0;
+sh::Exportable Check_(const std::string &path)
+{
+    ++g_checks;
+    if (g_checkFault) {
+        *static_cast<volatile int *>(nullptr) = 1;
+    }
+    return path.find("Big.svx") != std::string::npos    ? sh::Exportable::WentPast
+           : path.find("Colony.svx") != std::string::npos ? sh::Exportable::HomeMissing
+                                                          : sh::Exportable::Yes;
+}
+bool Bytes(const std::string &path, std::vector<unsigned char> *out, std::string *why)
+{
+    if (g_bytesFail) {
+        *why = "made to fail";
+        return false;
+    }
+    const std::string text = "EXPORTED " + path;
+    out->assign(text.begin(), text.end());
+    return true;
+}
+bool Ask()
+{
+    ++g_asks;
+    return g_askYes;
+}
+const sh::ExportGame kExport(&Check_, &Bytes, &Ask);
+const sh::SaveGame kSaveX(kPause, &Folder, &City, &Last, &Texts, &Confirm, core::options::save_files::ExtraLetters{},
+                          co::Font::Disabled, &Frame, ".svx", nullptr, nullptr, &kExport);
+
+std::string Content(const char *name)
+{
+    std::string s;
+    if (FILE *f = std::fopen((std::string(kDir) + name).c_str(), "rb")) {
+        char b[256];
+        size_t n = 0;
+        while ((n = std::fread(b, 1, sizeof b, f)) > 0) {
+            s.append(b, n);
+        }
+        std::fclose(f);
+    }
+    return s;
+}
+
+FILETIME WriteTimeOf(const char *name)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    GetFileAttributesExA((std::string(kDir) + name).c_str(), GetFileExInfoStandard, &a);
+    return a.ftLastWriteTime;
+}
+
+bool HasStart(const char *start)
+{
+    for (const auto &s : g_painter.texts) {
+        if (s.rfind(start, 0) == 0) return true;
+    }
+    return false;
+}
 
 void Touch(const char *name, int minutesAgo)
 {
@@ -181,6 +263,36 @@ void Touch(const char *name, int minutesAgo)
     FILETIME ft{t.LowPart, t.HighPart};
     SetFileTime(h, nullptr, nullptr, &ft);
     CloseHandle(h);
+}
+
+// A file with these bytes and this last write time.
+void Put(const char *name, const std::string &bytes, FILETIME written)
+{
+    const std::string path = std::string(kDir) + name;
+    HANDLE h = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD done = 0;
+    WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &done, nullptr);
+    SetFileTime(h, nullptr, nullptr, &written);
+    CloseHandle(h);
+}
+
+FILETIME Plus(FILETIME t, long long ticks)
+{
+    ULARGE_INTEGER u{{t.dwLowDateTime, t.dwHighDateTime}};
+    u.QuadPart += static_cast<ULONGLONG>(ticks);
+    return FILETIME{u.LowPart, u.HighPart};
+}
+
+// The export's Recycle Bin: a recycled file is renamed to "<name>.binned" (the real Recycle Bin is never used).
+sf::Removed g_recycleAnswer = sf::Removed::Recycled;
+int g_recycles = 0;
+sf::Removed FakeRecycle(const std::string &path)
+{
+    ++g_recycles;
+    if (g_recycleAnswer == sf::Removed::Recycled) {
+        MoveFileExA(path.c_str(), (path + ".binned").c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+    return g_recycleAnswer;
 }
 
 void Send(UINT m, WPARAM w, int x = 0, int y = 0)
@@ -203,6 +315,7 @@ int main()
     Touch("Sparta.sav", 5);
     Touch("Troy.sav", 60);
     core::diag::InstallExceptionLog(); // an error under a guard is caught, as in the DLL
+    sf::SetRecycleBinAheadForTest(false); // no thread of the shell in this folder, but in its own check below
     sh::RegisterSettings();
     oh::Attach(kOptions);
     sh::Attach(kSave);
@@ -331,10 +444,289 @@ int main()
     Send(WM_KEYDOWN, VK_RETURN);
     sh::RunPending();
     Check(g_previewAtConfirm, "preview: also in the picture under the game's own \"overwrite?\" box");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    // Opened from the File menu: the menu is still in the picture at the window's first drawing. The game draws its
+    // screen again without it; under the game's box it must not be back, and where the window was is as it was before.
+    Origin_x = 80;
+    Origin_y = 48; // the window at the picture's top left, 800 x 576 of its 800 x 600
+    const size_t outside = 590 * 1600 + 20, inside = 300 * 1600 + 20;
+    g_frame[outside] = g_frame[inside] = 0x11; // the menu, and what is under the window
+    sh::Open(co::SaveMode::Save);
+    Draw();
+    g_frame[outside] = 0x22; // the game's next drawing
+    g_frame[inside] = 0x33;  // the window's
+    Draw();
+    Send(WM_KEYDOWN, VK_RETURN);
+    Check(!sh::IsOpen() && g_frame[outside] == 0x22 && g_frame[inside] == 0x11,
+          "under: put back only where the window was, the rest as the game has drawn it since");
+    sh::RunPending();
+    Origin_x = Origin_y = 0;
     g_confirmDone = true;
     Send(WM_KEYDOWN, VK_ESCAPE);
     g_frameOn = false;
     g_city = "New Atlantis.";
+
+    // A load that was not done: a game layer without a word on it closes the window; with a reason the window opens
+    // again, the same file selected, the reason in place of the title; one refused in the city closes it.
+    auto load = [&](const char *filter, bool done) {
+        for (const char *c = filter; *c; ++c) {
+            Send(WM_CHAR, static_cast<unsigned char>(*c));
+        }
+        Draw();
+        g_confirmDone = done;
+        Send(WM_KEYDOWN, VK_RETURN);
+        sh::RunPending();
+        g_confirmDone = true;
+        Draw();
+    };
+    sh::Open(co::SaveMode::Load);
+    load("Troy", false);
+    Check(!sh::IsOpen() && g_confirmName == "Troy", "load not done: a game layer without a word on it: closed");
+    sh::Attach(kSaveR);
+    g_refusal = "Can't open: this save is damaged.";
+    sh::Open(co::SaveMode::Load);
+    load("Troy", false);
+    Check(sh::IsOpen() && g_refusedAsked == 1 && g_painter.Has(g_refusal.c_str()) &&
+              !g_painter.Has("Loading adventure") && g_painter.Has("Troy.sav"),
+          "load refused: the window again, the reason in place of the title");
+    int asked = g_confirms;
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    Draw();
+    Check(g_confirms == asked + 1 && g_confirmName == "Troy" && !sh::IsOpen(),
+          "load refused: the same file was selected; read this time, the window stays closed");
+    Check(g_refusedAsked == 1, "load done: the game layer is not asked why");
+    sh::Open(co::SaveMode::Load);
+    load("Troy", false);
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    sh::RunPending();
+    Check(!sh::IsOpen(), "load refused, then Esc: closed, nothing more");
+    g_refusal.clear();
+    sh::Open(co::SaveMode::Load);
+    load("Troy", false);
+    Check(!sh::IsOpen() && g_refusedAsked == 3, "load refused where the game layer told the player: closed");
+    asked = g_refusedAsked;
+    sh::Open(co::SaveMode::Save);
+    g_refusal = "not for a save";
+    g_confirmDone = false;
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    g_confirmDone = true;
+    Draw();
+    Check(sh::IsOpen() && g_refusedAsked == asked && !g_painter.Has("not for a save"),
+          "save declined: the window again as ever, the game layer not asked");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    sh::Attach(kSave);
+
+    // The export: a game without it shows no button.
+    sh::Open(co::SaveMode::Load);
+    Draw();
+    Check(!g_painter.Has("Export for the original game"), "export: a game without it has no button");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    // The Recycle Bin's parts are loaded ahead when a game with files of another extension opens the Save window.
+    sf::SetRecycleBinAheadForTest(true);
+    sh::Open(co::SaveMode::Save);
+    Check(!sf::WaitForRecycleBinAhead(0), "ahead: a game with .sav files only: nothing loaded");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    sh::Attach(kSaveX);
+    sh::Open(co::SaveMode::Load);
+    Check(!sf::WaitForRecycleBinAhead(0), "ahead: the Load window: nothing loaded");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    sh::Open(co::SaveMode::Save);
+    Check(sf::WaitForRecycleBinAhead(60000), "ahead: the Save window: loaded on a thread of its own");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    sh::Open(co::SaveMode::Save);
+    Check(sf::WaitForRecycleBinAhead(60000), "ahead: ... and every time it opens");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    sf::SetRecycleBinAheadForTest(false);
+    g_checks = 0;
+    Touch("Athens.svx", 1); // the newest: selected when Load opens; Athens.sav is there too
+    Touch("Big.svx", 2);
+    Touch("Delos.svx", 3);
+    const FILETIME athensTime = WriteTimeOf("Athens.svx");
+    const int exportX = 300, exportY = co::SaveWindow::kY + co::SaveWindow::kH - 41 + 12; // its middle
+    auto clickExport = [&] {
+        Send(WM_LBUTTONDOWN, 0, exportX, exportY);
+        Send(WM_LBUTTONUP, 0, exportX, exportY);
+    };
+    auto onExport = [&] { // the cursor on the button for as long as its tooltip takes
+        Draw();
+        Send(WM_MOUSEMOVE, 0, exportX, exportY);
+        Draw();
+        Sleep(150);
+        Draw();
+    };
+    sh::Open(co::SaveMode::Load);
+    Draw();
+    Check(g_painter.Has("Athens.svx") && g_painter.Has("Export for the original game") && g_checks == 1,
+          "export: a file of the other extension selected: the button, its answer asked once");
+    Draw();
+    Check(g_checks == 1, "export: the answer kept while the same file stays selected");
+    // Athens.sav is there: the game's question first; No leaves it, the window opens again on the file.
+    const std::string before = Content("Athens.sav");
+    g_askYes = false;
+    clickExport();
+    Check(!sh::IsOpen() && g_asks == 0, "export: the click closes the window; nothing done yet");
+    sh::RunPending();
+    Draw();
+    Check(g_asks == 1 && Content("Athens.sav") == before && sh::IsOpen() && g_painter.Has("Loading adventure"),
+          "export: a .sav of the name is there: the game's question; No: nothing written, the window again");
+    g_askYes = true;
+    clickExport();
+    sh::RunPending();
+    Draw();
+    const FILETIME exportedTime = WriteTimeOf("Athens.sav");
+    Check(g_asks == 2 && Content("Athens.sav") == "EXPORTED test_save_host_tmp\\Athens.svx" &&
+              CompareFileTime(&exportedTime, &athensTime) == 0,
+          "export: Yes: Athens.sav replaced with the game layer's bytes, the .svx's time to the 100 ns");
+    Check(sh::IsOpen() && g_painter.Has(co::menu_text::kExported) &&
+              g_painter.Has("Athens.svx") && g_painter.Has("Athens.sav"),
+          "export: the window again on the file, the line in place of the title, the new .sav listed");
+    // A file without a .sav of its name: no question.
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    sh::Open(co::SaveMode::Load);
+    Send(WM_CHAR, 'D'); // the filter: Delos.svx selected
+    Draw();
+    clickExport();
+    sh::RunPending();
+    Check(g_asks == 2 && Content("Delos.sav") == "EXPORTED test_save_host_tmp\\Delos.svx",
+          "export: no .sav of the name: written without a question");
+    // A city that went past the counts: the button greyed out, why below the preview; a click does nothing.
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    sh::Open(co::SaveMode::Load);
+    Send(WM_CHAR, 'B');
+    onExport();
+    Check(g_painter.Has("Big.svx") && g_painter.Has("Export for the original game") && HasStart("Can't export:"),
+          "export: a city that went past the counts: the button greyed out with why");
+    Send(WM_MOUSEMOVE, 0, 10, 10);
+    Draw();
+    Check(!HasStart("Can't export:"), "export: ... why only while the cursor is on the button");
+    clickExport();
+    Check(sh::IsOpen(), "export: ... its click does nothing");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    Touch("Colony.svx", 4);
+    sh::Open(co::SaveMode::Load);
+    Send(WM_CHAR, 'C');
+    onExport();
+    Check(g_painter.Has("Colony.svx") && HasStart("Can't export: its home city"),
+          "export: a colony saved without its home city: greyed out with why");
+    DeleteFileA((std::string(kDir) + "Colony.svx").c_str());
+    // The game layer's bytes fail: nothing written, the window says so.
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    DeleteFileA((std::string(kDir) + "Delos.sav").c_str());
+    sh::Open(co::SaveMode::Load);
+    Send(WM_CHAR, 'D');
+    Draw();
+    g_bytesFail = true;
+    clickExport();
+    sh::RunPending();
+    Draw();
+    g_bytesFail = false;
+    Check(GetFileAttributesA((std::string(kDir) + "Delos.sav").c_str()) == INVALID_FILE_ATTRIBUTES &&
+              g_painter.Has("The file could not be exported."),
+          "export: it fails: nothing written, the window says so");
+    // The time cannot be set after the old .sav was replaced: the new one is removed, so that no .sav newer than the
+    // file stays; the window says it failed.
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    Touch("Delos.sav", 40); // older than Delos.svx: the filter still selects the .svx
+    sh::Open(co::SaveMode::Load);
+    Send(WM_CHAR, 'D');
+    Draw();
+    sh::SetExportTimeFailsForTest(true);
+    clickExport();
+    sh::RunPending();
+    Draw();
+    sh::SetExportTimeFailsForTest(false);
+    Check(g_asks == 3 && GetFileAttributesA((std::string(kDir) + "Delos.sav").c_str()) == INVALID_FILE_ATTRIBUTES &&
+              g_painter.Has("The file could not be exported."),
+          "export: the time cannot be set: the new .sav removed, the window says so");
+    // A .sav of the name newer than the .svx (the game wrote it by itself after ours failed): into the Recycle Bin
+    // before it is replaced; when it cannot go there, it stays and nothing is written. Older or the same second: replaced.
+    {
+        sh::SetExportRecycleForTest(&FakeRecycle);
+        const std::string svx = std::string(kDir) + "Delos.svx", sav = std::string(kDir) + "Delos.sav";
+        const std::string binned = sav + ".binned", exported = "EXPORTED test_save_host_tmp\\Delos.svx";
+        // Delos.svx at a whole second, so that "the same second" below is one.
+        const FILETIME was = WriteTimeOf("Delos.svx");
+        const uint64_t wasTicks = (static_cast<uint64_t>(was.dwHighDateTime) << 32) | was.dwLowDateTime;
+        const FILETIME svxTime = Plus(was, -static_cast<long long>(wasTicks % 10000000u));
+        Put("Delos.svx", "", svxTime);
+        const long long minute = 600000000ll;
+        std::string why;
+        Put("Delos.sav", "NEWER", Plus(svxTime, minute));
+        g_recycleAnswer = sf::Removed::Recycled;
+        g_recycles = 0;
+        Check(sh::ExportFile(svx, sav, &why) && g_recycles == 1 && Content("Delos.sav.binned") == "NEWER" &&
+                  Content("Delos.sav") == exported,
+              "export: a newer .sav: into the Recycle Bin first, then replaced");
+        DeleteFileA(binned.c_str());
+        Put("Delos.sav", "NEWER", Plus(svxTime, minute));
+        g_recycleAnswer = sf::Removed::NoRecycleBin;
+        Check(!sh::ExportFile(svx, sav, &why) && why.find("no Recycle Bin") != std::string::npos &&
+                  Content("Delos.sav") == "NEWER" && GetFileAttributesA(binned.c_str()) == INVALID_FILE_ATTRIBUTES,
+              "export: a newer .sav on a drive without a Recycle Bin: kept, nothing written");
+        g_recycleAnswer = sf::Removed::Failed;
+        Check(!sh::ExportFile(svx, sav, &why) && why.find("failed") != std::string::npos &&
+                  Content("Delos.sav") == "NEWER",
+              "export: a newer .sav the Recycle Bin did not take: kept, nothing written");
+        g_recycleAnswer = sf::Removed::Recycled;
+        g_recycles = 0;
+        Put("Delos.sav", "OLDER", Plus(svxTime, -minute));
+        Check(sh::ExportFile(svx, sav, &why) && g_recycles == 0 && Content("Delos.sav") == exported,
+              "export: an older .sav: replaced, not into the Recycle Bin");
+        Put("Delos.sav", "SAME SECOND", Plus(svxTime, 9000000)); // 0.9 s later, the same second
+        Check(sh::ExportFile(svx, sav, &why) && g_recycles == 0 && Content("Delos.sav") == exported,
+              "export: a .sav of the same second (an earlier export): replaced, not into the Recycle Bin");
+        // In the window: the line says where the newer one went, or why nothing was written.
+        Put("Delos.sav", "NEWER", Plus(svxTime, minute));
+        sh::Open(co::SaveMode::Load);
+        Send(WM_CHAR, 'D');
+        Send(WM_KEYDOWN, VK_DOWN); // Delos.sav is the newest of the two: the .svx is the next row
+        Draw();
+        clickExport();
+        sh::RunPending();
+        Draw();
+        Check(Content("Delos.sav.binned") == "NEWER" && Content("Delos.sav") == exported &&
+                  g_painter.Has(co::menu_text::kExportedRecycled),
+              "export: in the window, a newer .sav recycled: the line says so");
+        DeleteFileA(binned.c_str());
+        Send(WM_KEYDOWN, VK_ESCAPE);
+        Put("Delos.sav", "NEWER", Plus(svxTime, minute));
+        g_recycleAnswer = sf::Removed::NoRecycleBin;
+        sh::Open(co::SaveMode::Load);
+        Send(WM_CHAR, 'D');
+        Send(WM_KEYDOWN, VK_DOWN);
+        Draw();
+        clickExport();
+        sh::RunPending();
+        Draw();
+        Check(Content("Delos.sav") == "NEWER" &&
+                  g_painter.Has(co::menu_text::kExportNotRecycled),
+              "export: in the window, a newer .sav that cannot be recycled: kept, the line says why");
+        g_recycleAnswer = sf::Removed::Recycled;
+        sh::SetExportRecycleForTest(nullptr);
+        DeleteFileA(sav.c_str());
+        DeleteFileA(binned.c_str());
+    }
+    // An error in the game layer's answer: only the export is gone, the window stays.
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    sh::Open(co::SaveMode::Load);
+    Send(WM_CHAR, 'D'); // Delos.svx selected: its answer is asked at the next drawing, and it faults
+    g_checkFault = true;
+    Draw();
+    g_checkFault = false;
+    Draw();
+    Check(sh::IsOpen() && sh::Available() && g_painter.Has("Delos.svx") &&
+              !g_painter.Has("Export for the original game"),
+          "export: an error in it switches only the export off; the window goes on");
+    std::string why;
+    Check(!sh::ExportFile(std::string(kDir) + "Delos.svx", std::string(kDir) + "Delos.sav", &why) && !why.empty(),
+          "export: ... ExportFile too");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    for (const char *f : {"Athens.svx", "Big.svx", "Delos.svx", "Delos.sav"}) {
+        DeleteFileA((std::string(kDir) + f).c_str());
+    }
+    sh::Attach(kSave);
     sh::Open(co::SaveMode::Delete); // open again for the error below
 
     // An error while drawing: closed, and the game's own dialog from then on.

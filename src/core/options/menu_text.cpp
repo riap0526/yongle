@@ -124,5 +124,18 @@ const char *const kSaveMission = "%s, mission %d";
 const char *const kThousands = ",";
 const char *const kSaveDateBefore = "%s %d %s";
 const char *const kSaveDateAfter = "%s %s %d";
+// The export: the button (beside Load), the reasons in its tooltip, the lines in
+// place of the title (one line of at most 752 pixels, not measured: Zeus's title letters are wide. No file name in
+// them; the window stays on the file and shows it).
+const char *const kSaveExport = "Export for the original game";
+const char *const kExportWentPast = "Can't export: this city once went past the original game's limits.";
+const char *const kExportHomeWentPast = "Can't export: its home city once went past the original game's limits.";
+const char *const kExportHomeTooLarge = "Can't export: its home city is too large for the original game's save.";
+const char *const kExportHomeMissing = "Can't export: its home city is not in this save.";
+const char *const kExportDamaged = "Can't export: this save is damaged.";
+const char *const kExported = "Exported for the original game as a .sav file.";
+const char *const kExportedRecycled = "Exported. The old .sav is in the Recycle Bin.";
+const char *const kExportNotRecycled = "Not exported: the old .sav can't be replaced.";
+const char *const kExportFailed = "The file could not be exported.";
 
 } // namespace core::options::menu_text

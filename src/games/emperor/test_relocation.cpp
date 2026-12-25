@@ -146,6 +146,59 @@ bool LoadExe(const char *path)
     return true;
 }
 
+// A place far from the copy of the exe's image, as the system gives the game one (there tens of MB lie between them; here
+// the first free memory is right behind the copy, in reach of the longest records). Freed by the next call.
+void *ReserveFar(DWORD bytes)
+{
+    static void *last = nullptr;
+    if (last) {
+        VirtualFree(last, 0, MEM_RELEASE);
+        last = nullptr;
+    }
+    for (DWORD at = reinterpret_cast<DWORD>(g_image) + 0x4000000; !last && at < 0x70000000; at += 0x1000000) {
+        last = VirtualAlloc(reinterpret_cast<void *>(at & ~0xffffu), bytes, MEM_RESERVE, PAGE_NOACCESS);
+    }
+    return last;
+}
+
+// The first free place behind the copy of the exe's image: in reach of the longest records. Freed by the next call.
+void *ReserveNear(DWORD bytes)
+{
+    static void *last = nullptr;
+    if (last) {
+        VirtualFree(last, 0, MEM_RELEASE);
+        last = nullptr;
+    }
+    const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(g_image);
+    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(g_image + dos->e_lfanew);
+    const DWORD end = (reinterpret_cast<DWORD>(g_image) + nt->OptionalHeader.SizeOfImage + 0xffff) & ~0xffffu;
+    for (DWORD at = end; !last && at < end + 0x800000; at += 0x10000) {
+        last = VirtualAlloc(reinterpret_cast<void *>(at), bytes, MEM_RESERVE, PAGE_NOACCESS);
+    }
+    return last;
+}
+
+// Too near the old place: nothing moved, not a byte of the code or the data written.
+void TooNear(const char *path)
+{
+    rl::SetReserveForTest(&ReserveNear);
+    for (rl::Mode mode : {rl::Mode::kEnlarged, rl::Mode::kEnlargedReserved}) {
+        if (!LoadExe(path)) {
+            Check(false, "too near: the exe read");
+            break;
+        }
+        const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(g_image);
+        const DWORD size = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(g_image + dos->e_lfanew)->OptionalHeader.SizeOfImage;
+        const std::vector<BYTE> before(g_image, g_image + size);
+        const bool moved = rl::Run(emperor::relocation::Plan(), mode, true, true);
+        Check(!moved && cs::g_movedCount == 0 && !cs::g_largerLayout && !cs::g_largerMemory &&
+                  std::memcmp(before.data(), g_image, size) == 0,
+              "too near the old place: nothing moved");
+        rl::ResetForTest();
+    }
+    rl::SetReserveForTest(&ReserveFar);
+}
+
 void SetEnv(const wchar_t *value)
 {
     SetEnvironmentVariableW(L"IMPRESSIONS_LIMIT_TABLES", value);
@@ -955,6 +1008,8 @@ int main(int argc, char **argv)
     core::diag::InstallExceptionLog(); // Guarded's handler (the save check's fault)
     Switch();
     if (argc == 3 && std::strcmp(argv[1], "--exe") == 0) {
+        TooNear(argv[2]);
+        rl::SetReserveForTest(&ReserveFar);
         RealExe(argv[2], rl::Mode::kEnlargedLayout);
         RealExe(argv[2], rl::Mode::kEnlarged);
         RealExe(argv[2], rl::Mode::kEnlargedGuarded);

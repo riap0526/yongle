@@ -15,14 +15,16 @@
 namespace core::save::replace {
 
 // The steps, for the log and for the tests that make one of them fail.
-enum class Step { None, Part, Create, Write, Flush, ReadBack, Backup, Replace };
+// Fault: not a step of the write; the game layer's writer faults on purpose (a hardware exception), to test what
+// follows when a feature is switched off after a fault.
+enum class Step { None, Part, Create, Write, Flush, ReadBack, Backup, Replace, Fault };
 const char *StepName(Step s);
 
 // A test makes this step fail once it is reached (Step::None: none). Step::Part is the game layer's own step (the
 // file the game writes for us), asked with Failing.
 void SetFailForTest(Step s);
 // The step named by the environment variable IMPRESSIONS_SAVE_FAIL ("part", "create", "write", "flush", "readback",
-// "backup", "replace"; anything else or none: Step::None). For the automatic runs that check what a player sees.
+// "backup", "replace", "fault"; anything else or none: Step::None). For the automatic runs that check what a player sees.
 Step FailFromEnvironment();
 bool Failing(Step s);
 
@@ -32,10 +34,22 @@ bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *o
 bool ReadStart(const std::string &path, size_t count, std::vector<unsigned char> *out);
 bool Exists(const std::string &path);
 
+// How long each step of a Write took, in milliseconds (for the log: what a save costs on top of the game's own).
+struct Times {
+    double write = 0;    // creating the temporary file and writing it
+    double flush = 0;    // FlushFileBuffers and closing it
+    double readBack = 0; // reading it back and comparing
+    double replace = 0;  // the backup copy, when asked, and the move into place
+};
+
+// Milliseconds since an earlier Now(): QueryPerformanceCounter.
+double Now();
+
 // Writes bytes as path, as described above. backup: when path is there, it is copied to "<path>.bak" first (the copy
 // replaces an older one; failing to make it fails the whole write). False: why says which step and why, the old file
-// is as it was.
-bool Write(const std::string &path, const std::vector<unsigned char> &bytes, bool backup, std::string *why);
+// is as it was. times, when given, gets each step's time.
+bool Write(const std::string &path, const std::vector<unsigned char> &bytes, bool backup, std::string *why,
+           Times *times = nullptr);
 
 // The other file of the same name (the save in the other format), after a save: removed for good (a name the game
 // writes by itself, so that it never reads an older one), or into the Recycle Bin (a name the player gave). Returns

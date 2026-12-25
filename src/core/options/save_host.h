@@ -7,7 +7,8 @@
 // file or a name. Load and Save close it and, at the start of the next game loop pass (RunPending, so the game's
 // function runs as it does from its own dialog), hand the name to the game: reading, saving, the game's own question
 // before saving over a file and going back to the city are the game's. A save the player declined (No to "overwrite?")
-// opens the window again with the name. Delete moves the file into the Recycle Bin here (core/options/save_files) and
+// opens the window again with the name. So does a Load the game layer refused where it cannot tell the player itself
+// (Refused_fn: at a menu, not in the city): the file selected and the reason in place of the title. Delete moves the file into the Recycle Bin here (core/options/save_files) and
 // the window stays open; a drive without a Recycle Bin keeps the file. Cancel closes the window: the game is where it
 // was (the city, or the campaign menu).
 //
@@ -18,7 +19,11 @@
 // Failure: opening, input, drawing and the hand-over run under the guard "save window (core/options/save_host)";
 // when it trips the window closes, the screen is drawn again and Open returns false from then on (the game layer then
 // calls the game's own dialog). The preview has a guard of its own (core/options/save_preview_loader): when it trips,
-// only the preview is gone.
+// only the preview is gone. So has the export ("save window's export"): when it trips, only the export button is gone.
+//
+// Export (ExportGame): Load's button for a file of the other extension; the export runs at the next game loop pass, as
+// a load or a save does (the game's question box runs a loop of its own), then the window opens again on that file with
+// a line saying what happened.
 //
 // The clipboard (the name and filter boxes' Ctrl+C, X, V): Windows' own, as Unicode text; a clipboard that cannot be
 // opened (another program holds it) or holds no text is as an empty one (logged).
@@ -27,6 +32,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "core/options/options_host.h"
 #include "core/options/pause_menu.h"
@@ -36,6 +42,35 @@
 #include "core/options/save_window.h"
 
 namespace core::options::save_host {
+
+// Whether a save of the other extension can be exported to one the original game reads (and why not).
+enum class Exportable {
+    Yes,
+    Damaged,      // it does not check out
+    WentPast,     // the city ever had more than the original game's counts
+    HomeWentPast, // a colony's home city did
+    HomeTooLarge, // a colony's home city is larger than the original game's save takes along with it
+    HomeMissing,  // a colony's home city is not in the file: the original game would have none to go back to
+};
+
+// The export (Load window): a file of the other extension is written as "<name>.sav", the same bytes the original
+// game itself would have written for that city, with the file's last write time (so that, while the game layer reads
+// the newer of the two and the other one in the same second, the other one is still read). A ".sav" of that name is
+// replaced only after the game's own question for saving over a file. The game layer gives:
+struct ExportGame {
+    using Check_fn = Exportable (*)(const std::string &path); // path: the folder and the file (its whole bytes read)
+    // The bytes for the original game, or false with why (for the log): what Check says, and the bytes.
+    using Bytes_fn = bool (*)(const std::string &path, std::vector<unsigned char> *out, std::string *why);
+    using Ask_fn = bool (*)(); // the game's own "saving over a file?" question: true for Yes
+
+    ExportGame(Check_fn check, Bytes_fn bytes, Ask_fn askReplace) : check(check), bytes(bytes), askReplace(askReplace)
+    {
+    }
+
+    Check_fn check;
+    Bytes_fn bytes;
+    Ask_fn askReplace;
+};
 
 struct SaveGame {
     using Text_fn = std::string (*)();
@@ -47,14 +82,18 @@ struct SaveGame {
     // The file the player chose to load (the folder and the file, with its extension), just before Confirm hands
     // its name to the game: when both extensions are there, the game layer reads this one.
     using Chosen_fn = void (*)(const std::string &path);
+    // After a Load that Confirm says was not done (called once each time). True with why: nothing was read, the game is
+    // still at the menu the window was opened from, and the window opens again with why for the player. False: there is
+    // nothing to show here (the game layer has told the player in the city, or the game said something itself).
+    using Refused_fn = bool (*)(std::string *why);
 
     SaveGame(const pause_menu::PauseGame &pause, Text_fn folder, Text_fn cityName, Text_fn lastName, Texts_fn texts,
              Confirm_fn confirm, save_files::ExtraLetters extra, Font messageFont,
              options_host::OptionsGame::Frame_fn frame, const char *otherExtension, Classify_fn classify,
-             Chosen_fn chosen)
+             Chosen_fn chosen, const ExportGame *exporting, Refused_fn refused = nullptr)
         : pause(pause), folder(folder), cityName(cityName), lastName(lastName), texts(texts), confirm(confirm),
           extra(extra), messageFont(messageFont), frame(frame), otherExtension(otherExtension), classify(classify),
-          chosen(chosen)
+          chosen(chosen), exporting(exporting), refused(refused)
     {
     }
 
@@ -70,6 +109,8 @@ struct SaveGame {
     const char *otherExtension; // also listed (".svx": a larger city's save), or nullptr: only ".sav"
     Classify_fn classify;       // for those files (nullptr with no other extension)
     Chosen_fn chosen;           // nullptr: the game layer does not need it
+    const ExportGame *exporting; // the export of the other extension's files; nullptr: none (no button)
+    Refused_fn refused;          // nullptr: a Load that was not done closes the window
 };
 
 // The selected save's preview (core/options/save_preview_loader): the game layer's reader and minimap pictures; on
@@ -122,7 +163,22 @@ void HandleMessage(UINT m, WPARAM w, LPARAM l, int x, int y);
 // Before the game's frame is presented: draws the window over it (options_host passes it on while this is open).
 void OnPresent(unsigned long caller);
 
-// The start of each game loop pass: hands a chosen name to the game (see the header).
+// The start of each game loop pass: hands a chosen name to the game (see the header), or exports a file.
 void RunPending();
+
+// The export itself, without the window or the question (the window's export after the player said Yes; an automatic
+// run's check): writes "<folder><name>.sav" from the file at path (the folder and the file) through core/save/replace
+// and gives it the file's last write time. False with why: nothing written (a .sav that was there stays, unless only
+// the time could not be set: then the new one is removed, so that no .sav newer than the file is left). A .sav there
+// that is newer than the file (a later second) goes to the Recycle Bin first; when it cannot, it stays and nothing is
+// written.
+bool ExportFile(const std::string &path, const std::string &target, std::string *why);
+
+// For the offline tests: while on, setting the exported file's time fails.
+void SetExportTimeFailsForTest(bool on);
+// For the offline tests: what moves a newer .sav into the Recycle Bin before an export replaces it (nullptr: the real
+// one, save_files::ToRecycleBin).
+using Recycle_fn = core::options::save_files::Removed (*)(const std::string &path);
+void SetExportRecycleForTest(Recycle_fn recycle);
 
 } // namespace core::options::save_host

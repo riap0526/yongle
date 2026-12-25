@@ -75,6 +75,7 @@ const char *StepName(Step s)
     case Step::ReadBack: return "readback";
     case Step::Backup: return "backup";
     case Step::Replace: return "replace";
+    case Step::Fault: return "fault";
     }
     return "?";
 }
@@ -86,15 +87,16 @@ void SetFailForTest(Step s)
 
 Step FailFromEnvironment()
 {
-    wchar_t v[32] = {};
-    const DWORD n = GetEnvironmentVariableW(L"IMPRESSIONS_SAVE_FAIL", v, 32);
-    if (n == 0 || n >= 32) {
+    wchar_t v[512] = {}; // a test runner pads its variables, up to 400 characters
+    const DWORD n = GetEnvironmentVariableW(L"IMPRESSIONS_SAVE_FAIL", v, 512);
+    if (n == 0 || n >= 512) {
         return Step::None;
     }
     for (DWORD i = n; i > 0 && v[i - 1] == L' '; --i) {
-        v[i - 1] = 0; // a test runner pads its variables
+        v[i - 1] = 0;
     }
-    for (Step s : {Step::Part, Step::Create, Step::Write, Step::Flush, Step::ReadBack, Step::Backup, Step::Replace}) {
+    for (Step s : {Step::Part, Step::Create, Step::Write, Step::Flush, Step::ReadBack, Step::Backup, Step::Replace,
+                   Step::Fault}) {
         const char *name = StepName(s);
         bool same = std::wcslen(v) == std::strlen(name);
         for (size_t i = 0; same && name[i]; ++i) {
@@ -168,10 +170,25 @@ bool ReadStart(const std::string &path, size_t count, std::vector<unsigned char>
     return true;
 }
 
-bool Write(const std::string &path, const std::vector<unsigned char> &bytes, bool backup, std::string *why)
+double Now()
 {
+    static LARGE_INTEGER frequency{};
+    if (frequency.QuadPart == 0) {
+        QueryPerformanceFrequency(&frequency);
+    }
+    LARGE_INTEGER c{};
+    QueryPerformanceCounter(&c);
+    return static_cast<double>(c.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
+}
+
+bool Write(const std::string &path, const std::vector<unsigned char> &bytes, bool backup, std::string *why,
+           Times *times)
+{
+    Times local;
+    Times &t = times ? *times : local;
     const std::string tmp = path + ".tmp";
     bool ok = false;
+    double at = Now();
     {
         Handle h(CreateFileA(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (Failing(Step::Create) || !h.Ok()) {
@@ -180,20 +197,29 @@ bool Write(const std::string &path, const std::vector<unsigned char> &bytes, boo
         else if (Failing(Step::Write) || !WriteBytes(h.Get(), bytes.data(), bytes.size())) {
             ok = Fail(why, Step::Write, "cannot write " + tmp + " (" + Error() + ")");
         }
-        else if (!FlushFileBuffers(h.Get()) || !h.Close() || Failing(Step::Flush)) {
-            ok = Fail(why, Step::Flush, "cannot flush or close " + tmp + " (" + Error() + ")");
-        }
         else {
-            ok = true;
+            const double written = Now();
+            t.write = written - at;
+            at = written;
+            if (!FlushFileBuffers(h.Get()) || !h.Close() || Failing(Step::Flush)) {
+                ok = Fail(why, Step::Flush, "cannot flush or close " + tmp + " (" + Error() + ")");
+            }
+            else {
+                ok = true;
+            }
+            t.flush = Now() - at;
         }
     }
     if (ok) {
+        at = Now();
         std::vector<unsigned char> back;
         std::string readWhy;
         if (!ReadAll(tmp, bytes.size(), &back, &readWhy) || back != bytes || Failing(Step::ReadBack)) {
             ok = Fail(why, Step::ReadBack, readWhy.empty() ? tmp + " does not read back as written" : readWhy);
         }
+        t.readBack = Now() - at;
     }
+    at = Now();
     if (ok && backup && Exists(path) &&
         (Failing(Step::Backup) || !CopyFileA(path.c_str(), (path + ".bak").c_str(), FALSE))) {
         ok = Fail(why, Step::Backup, "cannot copy " + path + " to .bak (" + Error() + ")");
@@ -201,6 +227,9 @@ bool Write(const std::string &path, const std::vector<unsigned char> &bytes, boo
     if (ok && (Failing(Step::Replace) ||
                !MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))) {
         ok = Fail(why, Step::Replace, "cannot put " + tmp + " in place of " + path + " (" + Error() + ")");
+    }
+    if (ok) {
+        t.replace = Now() - at;
     }
     if (!ok) {
         DeleteFileA(tmp.c_str());

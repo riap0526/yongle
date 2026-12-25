@@ -93,7 +93,7 @@ core::relocate::Mode Requested(bool *capped)
     if (*capped) {
         return Mode::kEnlarged;
     }
-    const Mode mode = core::relocate::Requested();
+    const Mode mode = core::relocate::Requested(Mode::kOff); // the game's own counts unless a test asks
     switch (mode) {
     case Mode::kOff:
     case Mode::kEnlarged:

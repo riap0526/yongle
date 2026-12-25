@@ -156,11 +156,45 @@ int main()
     notice::OnFrame();
     notice::OnFrame();
     Check(g_boxes.empty() && g_zooms.empty(), "no boxes on this screen: nothing handed over, nothing dropped");
+    // The city's first frames can still be in the menus' display mode; the switch clears every box.
     g_shows = true;
+    for (int k = 1; k < notice::kSettleFrames; ++k) {
+        notice::OnFrame();
+    }
+    Check(g_boxes.empty() && g_zooms.empty(), "back on the city, its first frames: still waiting");
     notice::OnFrame();
     Check(g_boxes.size() == 2 && g_boxes[0].text == "saved" && g_boxes[1].text == "busy" && g_boxes[1].red &&
               g_zooms.size() == 1 && g_zooms[0] == 125,
-          "back on the city: both texts in order (red kept) and the zoom");
+          "back on the city, settled: both texts in order (red kept) and the zoom");
+    notice::Post("at once");
+    notice::OnFrame();
+    Check(g_boxes.size() == 3 && g_boxes[2].text == "at once", "still on the city: the next text at once");
+    Clear();
+
+    // A screen without boxes in between: the count starts again.
+    g_shows = false;
+    notice::Post("twice", true);
+    notice::OnFrame();
+    g_shows = true;
+    for (int k = 1; k < notice::kSettleFrames; ++k) {
+        notice::OnFrame();
+    }
+    g_shows = false;
+    notice::OnFrame();
+    g_shows = true;
+    notice::OnFrame();
+    Check(g_boxes.empty(), "off the city again before it settled: the count starts again");
+    // The same text while it waits: one box; another text has its own.
+    notice::Post("twice");
+    notice::Post("other");
+    for (int k = 1; k < notice::kSettleFrames; ++k) {
+        notice::OnFrame();
+    }
+    Check(g_boxes.size() == 2 && g_boxes[0].text == "twice" && g_boxes[0].red && g_boxes[1].text == "other",
+          "the same text posted while it waits: one box, still red; the other text its own");
+    notice::Post("twice");
+    notice::OnFrame();
+    Check(g_boxes.size() == 3, "the same text after it was shown: a box again");
     Clear();
 
     // A fault in the game layer's box: the feature off, then the caption line; frames hand nothing over.

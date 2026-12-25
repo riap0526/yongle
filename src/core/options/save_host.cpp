@@ -3,6 +3,7 @@
 #include "core/diag/guard.h"
 #include "core/log.h"
 #include "core/options/menu_text.h"
+#include "core/save/replace.h"
 #include "core/settings/settings.h"
 #include "core/ui/settings_view.h"
 
@@ -36,11 +37,26 @@ bool g_fromPause = false;     // the window open now came from it
 // A name to hand to the game at the next game loop pass.
 struct Pending {
     bool due = false;
+    bool exporting = false; // the file to export (Load), not to read
     SaveMode mode = SaveMode::Load;
     std::string name;
     std::string file; // Load: the chosen file
+    int first = 0;    // the list's first row shown, for the window opened again (after an export, a refused load)
 };
 Pending g_pending;
+
+// The export: its own guard (a fault leaves the window without the button), and the selected file's answer, kept
+// while the same file (by its time and size) stays selected.
+core::diag::Feature g_exportFeature{"save window's export (core/options/save_host)"};
+struct ExportSeen {
+    bool valid = false;
+    std::string path;
+    uint64_t written = 0, size = 0;
+    Exportable result = Exportable::Damaged;
+};
+ExportSeen g_exportSeen;
+bool g_timeFailsForTest = false; // the export's time cannot be set (SetExportTimeFailsForTest)
+core::options::save_files::Removed (*g_recycle)(const std::string &) = &core::options::save_files::ToRecycleBin;
 
 namespace pl = core::options::save_preview_loader;
 
@@ -67,8 +83,8 @@ sf::Order SortSetting()
     return std::strcmp(v, "name") == 0 ? sf::Order::Name : sf::Order::Newest;
 }
 
-// The picture under the window, kept at its first drawing and put back when it closes (some of the games' screens draw
-// only part of the screen again; core/options/options_host does the same).
+// The picture under the window, kept at its first drawing and put back where the window was when it closes (some of the
+// games' screens draw only part of the screen again).
 struct Under {
     options_host::GameFrame frame;
     std::vector<unsigned char> rows;
@@ -114,9 +130,18 @@ void PutUnderBack()
     const options_host::GameFrame &k = g_under.frame;
     if (g_game->frame(&f) && Usable(f) && f.pixels == k.pixels && f.pitch == k.pitch && f.width == k.width &&
         f.height == k.height && f.screen == k.screen) {
-        const size_t row = static_cast<size_t>(f.width) * 2;
-        for (int y = 0; y < f.height; ++y) {
-            std::memcpy(f.pixels + static_cast<size_t>(f.pitch) * y, &g_under.rows[row * y], row);
+        // Only where the window was: the rest is as the game has drawn it since. The kept picture is older there: opened
+        // from the File menu it still has the menu, which showed again under the game's "overwrite?" box.
+        int ox = 0, oy = 0;
+        g_game->pause.origin(&ox, &oy);
+        const int x0 = std::clamp(ox + SaveWindow::kX, 0, f.width);
+        const int x1 = std::clamp(ox + SaveWindow::kX + SaveWindow::kW, x0, f.width);
+        const int y0 = std::clamp(oy + SaveWindow::kY, 0, f.height);
+        const int y1 = std::clamp(oy + SaveWindow::kY + SaveWindow::kH, y0, f.height);
+        const size_t row = static_cast<size_t>(f.width) * 2, from = static_cast<size_t>(x0) * 2;
+        for (int y = y0; y < y1; ++y) {
+            std::memcpy(f.pixels + static_cast<size_t>(f.pitch) * y + from, &g_under.rows[row * y] + from,
+                        static_cast<size_t>(x1 - x0) * 2);
         }
     }
     DropUnder();
@@ -347,6 +372,9 @@ struct OpenArgs {
     SaveMode mode;
     std::string name; // Save: the name to start with ("": the default)
     bool given;
+    std::string select = {};  // Load, given: the file selected again (after an export or a refused load)
+    std::string message = {}; // ... and the line in place of the title ("": none)
+    int first = -1;      // given: the list's first row shown (-1: where the window last had it)
 };
 
 void OpenNow(void *p)
@@ -367,6 +395,7 @@ void OpenNow(void *p)
     t.noPreview = mt::kSaveNoPreview;
     t.population = mt::kSavePopulation;
     t.funds = mt::kSaveFunds;
+    t.exportAction = mt::kSaveExport;
     g_game->texts(&t);
     g_window.SetTexts(t);
     g_window.SetClipboard(Clipboard{&ClipboardGet, &ClipboardSet});
@@ -394,11 +423,18 @@ void OpenNow(void *p)
         name = a.mode == SaveMode::Save ? StartName(&source) : std::string();
     }
     g_nextFromPause = false;
-    const int shownFrom = g_window.FirstRow();
+    const int shownFrom = a.first >= 0 ? a.first : g_window.FirstRow();
     g_window.Open(a.mode, files, SortSetting(), name);
     if (a.given) {
+        if (!a.select.empty()) {
+            g_window.SelectFile(a.select);
+        }
         g_window.ShowFrom(shownFrom); // back after a declined save: the list where it was, not scrolled anew
+        if (!a.message.empty()) {
+            g_window.ShowMessage(a.message);
+        }
     }
+    g_exportSeen = ExportSeen{}; // the files may have changed
     g_window.Touch(GetTickCount());
     DropUnder();
     g_takeUnder = true;
@@ -409,6 +445,10 @@ void OpenNow(void *p)
              g_fromPause ? " from the pause menu" : "", static_cast<int>(files.size()), Folder().c_str(), max);
     if (a.mode == SaveMode::Save) {
         core_log("save window: the name to start with: \"%s\" (%s)", name.c_str(), source);
+        if (g_game->otherExtension) {
+            // Saving under the name of a .sav moves that one into the Recycle Bin while the game waits.
+            sf::LoadRecycleBinAhead(Folder());
+        }
     }
 }
 
@@ -447,6 +487,209 @@ void Delete(const std::string &file)
     g_window.SetFiles(Files());
 }
 
+bool EndsWithNoCase(const std::string &s, const char *tail)
+{
+    const size_t n = std::strlen(tail);
+    return s.size() >= n && _stricmp(s.c_str() + s.size() - n, tail) == 0;
+}
+
+const char *ExportNote(Exportable r)
+{
+    switch (r) {
+    case Exportable::Yes: return "";
+    case Exportable::WentPast: return mt::kExportWentPast;
+    case Exportable::HomeWentPast: return mt::kExportHomeWentPast;
+    case Exportable::HomeTooLarge: return mt::kExportHomeTooLarge;
+    case Exportable::HomeMissing: return mt::kExportHomeMissing;
+    default: return mt::kExportDamaged;
+    }
+}
+
+const char *ExportName(Exportable r)
+{
+    switch (r) {
+    case Exportable::Yes: return "can be exported";
+    case Exportable::WentPast: return "not exported: the city went past the original game's counts";
+    case Exportable::HomeWentPast: return "not exported: its home city went past the original game's counts";
+    case Exportable::HomeTooLarge: return "not exported: its home city is too large for the original game's save";
+    case Exportable::HomeMissing: return "not exported: a colony whose home city is not in the save";
+    default: return "not exported: it does not check out";
+    }
+}
+
+// The export button for the selected file (Load, a file of the other extension), the answer kept for the same file.
+void UpdateExportNow(void *)
+{
+    SaveExport x;
+    const sf::Entry *e = g_window.SelectedEntry();
+    if (g_game->exporting && g_game->otherExtension && g_window.Mode() == SaveMode::Load && e &&
+        EndsWithNoCase(e->file, g_game->otherExtension)) {
+        x.offered = true;
+        if (e->openable) { // one that cannot be read has its own line already
+            const std::string path = Folder() + e->file;
+            if (!g_exportSeen.valid || g_exportSeen.path != path || g_exportSeen.written != e->written ||
+                g_exportSeen.size != e->size) {
+                g_exportSeen = ExportSeen{true, path, e->written, e->size, g_game->exporting->check(path)};
+                core_log("save window: %s %s", path.c_str(), ExportName(g_exportSeen.result));
+            }
+            x.enabled = g_exportSeen.result == Exportable::Yes;
+            x.note = ExportNote(g_exportSeen.result);
+        }
+    }
+    g_window.SetExport(std::move(x));
+}
+
+void UpdateExport()
+{
+    if (!core::diag::Enabled(g_exportFeature) || !core::diag::Guarded(g_exportFeature, &UpdateExportNow, nullptr)) {
+        if (g_window.Export().offered) {
+            core_log("save window: the export is switched off after an error; the window goes on without it");
+        }
+        g_window.SetExport(SaveExport{});
+    }
+}
+
+struct ExportArgs {
+    std::string path, target;
+    std::string why;
+    bool ok = false;
+    bool recycled = false;    // a newer file of the target's name went to the Recycle Bin first
+    bool notRecycled = false; // ... or could not, and nothing was written
+};
+
+// The target's last write time is a later second than the file's: a save the game wrote by itself after the file (the
+// fallback when our write failed). The same second is not newer: an earlier export gave the target the file's time.
+bool NewerThan(const WIN32_FILE_ATTRIBUTE_DATA &target, const WIN32_FILE_ATTRIBUTE_DATA &file)
+{
+    auto seconds = [](const FILETIME &t) {
+        return ((static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 10000000u;
+    };
+    return seconds(target.ftLastWriteTime) > seconds(file.ftLastWriteTime);
+}
+
+void ExportFileNow(void *p)
+{
+    ExportArgs &a = *static_cast<ExportArgs *>(p);
+    if (!g_game || !g_game->exporting) {
+        a.why = "no export in this game";
+        return;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA from{};
+    if (!GetFileAttributesExA(a.path.c_str(), GetFileExInfoStandard, &from)) {
+        a.why = "its time cannot be read (error " + std::to_string(GetLastError()) + ")";
+        return;
+    }
+    std::vector<unsigned char> bytes;
+    if (!g_game->exporting->bytes(a.path, &bytes, &a.why)) {
+        return;
+    }
+    // A newer target holds later play than the file: it goes to the Recycle Bin before it is replaced. Where Windows
+    // would delete it for good instead, or the move fails, it stays and nothing is written (as for the other file of a
+    // save's name, core/save/replace's RemoveOther).
+    WIN32_FILE_ATTRIBUTE_DATA old{};
+    if (GetFileAttributesExA(a.target.c_str(), GetFileExInfoStandard, &old) && NewerThan(old, from)) {
+        const sf::Removed r = g_recycle(a.target);
+        if (r != sf::Removed::Recycled) {
+            a.notRecycled = true;
+            a.why = std::string("a newer ") + a.target + " is kept: " +
+                    (r == sf::Removed::NoRecycleBin ? "the drive has no Recycle Bin" : "the move to the Recycle Bin failed");
+            return;
+        }
+        a.recycled = true;
+        core_log("save window: the newer %s moved to the Recycle Bin before the export", a.target.c_str());
+    }
+    if (!core::save::replace::Write(a.target, bytes, false, &a.why)) {
+        return;
+    }
+    // The same last write time as the file: of the two, the game layer reads the other one in the same second.
+    const HANDLE h = CreateFileA(a.target.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    const bool timed = h != INVALID_HANDLE_VALUE && !g_timeFailsForTest &&
+                       SetFileTime(h, nullptr, nullptr, &from.ftLastWriteTime);
+    const DWORD error = GetLastError();
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+    }
+    if (!timed) {
+        DeleteFileA(a.target.c_str()); // never a .sav newer than the file it came from
+        a.why = "its time could not be set (error " + std::to_string(error) + "); the new file is removed";
+        return;
+    }
+    a.ok = true;
+    core_log("save window: %s exported as %s (%lu bytes)", a.path.c_str(), a.target.c_str(),
+             static_cast<unsigned long>(bytes.size()));
+}
+
+bool ExportFileGuarded(ExportArgs *a)
+{
+    if (!core::diag::Enabled(g_exportFeature)) {
+        a->why = "the export is off after an error";
+        return false;
+    }
+    if (!core::diag::Guarded(g_exportFeature, &ExportFileNow, a)) {
+        a->why = "an error while exporting; the export is off from now on";
+        return false;
+    }
+    return a->ok;
+}
+
+// The export the window asked for, at the game loop pass: the window drawn into the game's picture first (the game's
+// question box shows over it, as for a save), the question when a .sav of the name is there, then the export.
+struct ExportRun {
+    std::string name, file;
+    bool asked = false, declined = false, ok = false;
+    std::string why;
+};
+
+void ExportAskNow(void *p)
+{
+    ExportRun &r = *static_cast<ExportRun *>(p);
+    const std::string target = Folder() + r.name + ".sav";
+    if (GetFileAttributesA(target.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        options_host::GameFrame f;
+        if (g_game->frame(&f) && Usable(f)) {
+            g_game->pause.beginDraw();
+            g_window.Draw(g_game->pause.painter, GetTickCount());
+            Preview(true);
+        }
+        r.asked = true;
+        r.declined = !g_game->exporting->askReplace();
+    }
+}
+
+void RunExport(const Pending &p)
+{
+    ExportRun r;
+    r.name = p.name;
+    r.file = p.file;
+    if (!core::diag::Enabled(g_exportFeature) || !core::diag::Guarded(g_exportFeature, &ExportAskNow, &r)) {
+        r.declined = true;
+        r.why = "the export is off after an error";
+    }
+    std::string message;
+    if (r.declined) {
+        core_log("save window: %s not exported (%s)", p.file.c_str(),
+                 r.why.empty() ? "the player declined to replace the .sav" : r.why.c_str());
+        message = r.why.empty() ? std::string() : mt::kExportFailed;
+    }
+    else {
+        ExportArgs a;
+        a.path = Folder() + p.file;
+        a.target = Folder() + p.name + ".sav";
+        if (ExportFileGuarded(&a)) {
+            message = a.recycled ? mt::kExportedRecycled : mt::kExported;
+        }
+        else {
+            core_log("save window: %s NOT exported: %s", a.path.c_str(), a.why.c_str());
+            message = a.notRecycled ? mt::kExportNotRecycled : mt::kExportFailed;
+        }
+    }
+    OpenArgs o{SaveMode::Load, std::string(), true};
+    o.select = p.file;
+    o.message = message;
+    o.first = p.first;
+    OpenWith(o);
+}
+
 // What the window asked for after an input.
 void Act()
 {
@@ -462,6 +705,16 @@ void Act()
         }
         break;
     case SaveRequest::Delete: Delete(r.name); break;
+    case SaveRequest::Export:
+        g_pending = Pending{};
+        g_pending.due = true;
+        g_pending.exporting = true;
+        g_pending.mode = SaveMode::Load;
+        g_pending.name = r.name;
+        g_pending.file = r.file;
+        g_pending.first = g_window.FirstRow();
+        Close("Export");
+        break;
     case SaveRequest::Confirm: {
         if (r.mode == SaveMode::Load) {
             // The list was made when the window opened: the file may be gone since.
@@ -479,6 +732,7 @@ void Act()
         g_pending.mode = r.mode;
         g_pending.name = r.name;
         g_pending.file = r.file;
+        g_pending.first = g_window.FirstRow();
         Close(r.mode == SaveMode::Save ? "Save" : "Load");
         break;
     }
@@ -501,6 +755,7 @@ void HandleNow(void *p)
     if (msg.m != WM_MOUSEMOVE) {
         g_window.Touch(GetTickCount()); // the text cursor shown at once after a key or a click
     }
+    UpdateExport(); // the button as it is for the file selected now
     switch (msg.m) {
     case WM_MOUSEMOVE: g_window.MouseMove(x, y); break;
     case WM_LBUTTONDOWN:
@@ -530,9 +785,11 @@ void DrawNow(void *)
         TakeUnder();
     }
     Preview(false);
+    UpdateExport();
     g_game->pause.beginDraw();
     g_window.Draw(g_game->pause.painter, GetTickCount());
     Preview(true);
+    g_window.DrawTooltip(g_game->pause.painter, GetTickCount());
     g_game->pause.redraw(); // the screen under the window is drawn again next frame
 }
 
@@ -541,6 +798,8 @@ struct Handover {
     std::string name;
     std::string file;
     bool done = false;
+    bool refused = false; // Load, not done: the window again, with why
+    std::string why = {};
 };
 
 void HandOverNow(void *p)
@@ -559,6 +818,9 @@ void HandOverNow(void *p)
         g_game->chosen(Folder() + h.file);
     }
     h.done = g_game->confirm(h.mode, h.name.c_str());
+    if (!h.done && h.mode == SaveMode::Load && g_game->refused) {
+        h.refused = g_game->refused(&h.why);
+    }
 }
 
 } // namespace
@@ -667,7 +929,14 @@ void RunPending()
     if (!g_pending.due || !g_attached) {
         return;
     }
+    if (g_pending.exporting) {
+        const Pending p = g_pending;
+        g_pending = Pending{};
+        RunExport(p);
+        return;
+    }
     Handover h{g_pending.mode, g_pending.name, g_pending.file};
+    const int first = g_pending.first;
     g_pending = Pending{};
     if (!core::diag::Guarded(g_feature, &HandOverNow, &h)) {
         Reset();
@@ -675,16 +944,51 @@ void RunPending()
         return;
     }
     core_log("save window: %s \"%s\" %s", ModeName(h.mode), h.name.c_str(),
-             h.done ? "done by the game" : "not done by the game (the player declined)");
+             h.done                       ? "done by the game"
+             : h.mode == SaveMode::Save ? "not done by the game (the player declined)"
+             : h.refused                ? "not read: the window opens again and says why"
+                                        : "not read");
     if (!h.done && h.mode == SaveMode::Save) {
         OpenWith(OpenArgs{SaveMode::Save, h.name, true}); // back to the window, the name as it was
     }
     else if (h.done && h.mode == SaveMode::Save) {
         BackToPause();
     }
+    else if (h.refused) {
+        OpenArgs o{SaveMode::Load, std::string(), true};
+        o.select = h.file;
+        o.message = h.why;
+        o.first = first;
+        OpenWith(o);
+    }
     else {
         g_fromPause = false; // a load goes to the city
     }
+}
+
+bool ExportFile(const std::string &path, const std::string &target, std::string *why)
+{
+    ExportArgs a;
+    a.path = path;
+    a.target = target;
+    const bool ok = ExportFileGuarded(&a);
+    if (!ok) {
+        core_log("save window: %s NOT exported: %s", path.c_str(), a.why.c_str());
+    }
+    if (why) {
+        *why = a.why;
+    }
+    return ok;
+}
+
+void SetExportTimeFailsForTest(bool on)
+{
+    g_timeFailsForTest = on;
+}
+
+void SetExportRecycleForTest(Recycle_fn recycle)
+{
+    g_recycle = recycle ? recycle : &core::options::save_files::ToRecycleBin;
 }
 
 } // namespace core::options::save_host

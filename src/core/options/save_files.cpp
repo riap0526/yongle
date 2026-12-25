@@ -12,6 +12,41 @@
 namespace core::options::save_files {
 namespace {
 
+// LoadRecycleBinAhead: its thread, and the file (written only while no thread runs).
+bool g_aheadOn = true;
+HANDLE g_aheadThread = nullptr;
+std::wstring g_aheadFile;
+
+void LoadAhead()
+{
+    // An empty one there already was left by a run that ended meanwhile; one with anything in it is not ours.
+    const HANDLE h = CreateFileW(g_aheadFile.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                                 nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return; // the folder cannot be written
+    }
+    LARGE_INTEGER size{};
+    const bool empty = GetFileSizeEx(h, &size) && size.QuadPart == 0;
+    CloseHandle(h);
+    if (!empty) {
+        return;
+    }
+    std::wstring from = g_aheadFile;
+    from.push_back(L'\0'); // a list, ending in two zeros
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.c_str();
+    op.fFlags = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI; // no FOF_ALLOWUNDO: for good
+    SHFileOperationW(&op);
+    DeleteFileW(g_aheadFile.c_str()); // when the shell did not
+}
+
+DWORD WINAPI AheadThread(void *)
+{
+    LoadAhead();
+    return 0;
+}
+
 // The game's path buffer (100 bytes) holds the folder, the name, ".sav" (4) and the ending zero (1).
 constexpr int kPathBuffer = 100, kExtAndZero = 5;
 
@@ -368,6 +403,46 @@ Removed ToRecycleBin(const std::string &path)
         return Removed::Failed;
     }
     return GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES ? Removed::Recycled : Removed::Failed;
+}
+
+void LoadRecycleBinAhead(const std::string &folder)
+{
+    if (!g_aheadOn) {
+        return;
+    }
+    if (g_aheadThread) {
+        if (WaitForSingleObject(g_aheadThread, 0) != WAIT_OBJECT_0) {
+            return; // the last one still runs
+        }
+        CloseHandle(g_aheadThread);
+        g_aheadThread = nullptr;
+    }
+    wchar_t wide[MAX_PATH], full[MAX_PATH];
+    if (MultiByteToWideChar(CP_ACP, 0, (folder + "recycle_bin.tmp").c_str(), -1, wide, MAX_PATH) == 0) {
+        return;
+    }
+    const DWORD n = GetFullPathNameW(wide, MAX_PATH, full, nullptr); // the thread must not depend on the folder
+    if (n == 0 || n >= MAX_PATH || std::wcspbrk(full, L"?*") != nullptr) {
+        return;
+    }
+    g_aheadFile = full;
+    g_aheadThread = CreateThread(nullptr, 0, &AheadThread, nullptr, 0, nullptr);
+}
+
+void SetRecycleBinAheadForTest(bool on)
+{
+    g_aheadOn = on;
+}
+
+bool WaitForRecycleBinAhead(unsigned long ms)
+{
+    if (!g_aheadThread) {
+        return false;
+    }
+    const bool done = WaitForSingleObject(g_aheadThread, ms) == WAIT_OBJECT_0;
+    CloseHandle(g_aheadThread);
+    g_aheadThread = nullptr;
+    return done;
 }
 
 } // namespace core::options::save_files

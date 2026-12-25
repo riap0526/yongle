@@ -163,6 +163,15 @@ template <typename T> T *At(DWORD address)
     return reinterpret_cast<T *>(Map(address) + g_imageShift);
 }
 
+// The game's memory at the address itself, never moved: for a table that stays where it is, indexed by a value from
+// the game's state. The game's instruction for it names a table that was not moved, so its code was left alone and
+// reads that address even when the index takes it into the old place of a moved table; At() would follow the value
+// to the new place and read something else.
+template <typename T> T *AtFixed(DWORD address)
+{
+    return reinterpret_cast<T *>(address + g_imageShift);
+}
+
 struct Site {
     const char *name;
     DWORD address;

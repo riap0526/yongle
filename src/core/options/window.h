@@ -80,6 +80,15 @@ public:
 
 constexpr int kKnobSize = 16;
 
+// A text in lines no wider than maxW, broken at spaces and at each '\n'.
+std::vector<std::string> WrapText(Painter &p, const std::string &text, int maxW, Font f);
+// A tooltip beside the cursor, where Emperor places the game's own; kept within the window it is for (x0, y0 to x1, y1).
+// red: its first lines, in the font that stands out ("" none).
+struct TipRoom {
+    int x0, y0, x1, y1;
+};
+void DrawTip(Painter &p, const std::string &red, const std::string &text, int mouseX, int mouseY, const TipRoom &room);
+
 // How a row reads and changes its value. get: the value in effect; set: called by Apply (only when the draft
 // differs). Check: 0 / 1; Choice: the index; Slider: the number (autoValue below min means "automatic").
 struct Value {
@@ -301,7 +310,6 @@ private:
     void Answer(bool keep);
     void KeyPressed(int vk, unsigned mods);
     std::string KeyText(int code) const;
-    std::vector<std::string> Wrap(Painter &p, const std::string &text, int maxW, Font f);
     DraftValue &DraftOf(int row) { return drafts_[page_][category_][row]; }
 
     std::vector<Page> pages_;

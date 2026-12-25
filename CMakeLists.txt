@@ -155,6 +155,7 @@ set(CORE_SOURCES
     src/core/options/save_minimap_sg3.cpp
     src/core/options/save_preview_loader.cpp
     src/core/save/svx.cpp
+    src/core/save/svx_files.cpp
     src/core/save/replace.cpp
     src/core/ui/scroll_repeat.cpp
     src/core/ui/dropdown_hit.cpp
@@ -171,11 +172,17 @@ set(CORE_SOURCES
     src/core/lang/pack.cpp
     src/core/lang/hooks.cpp
     src/core/lang/glyphs.cpp
+    src/core/lang/cjk/utf8.cpp
+    src/core/lang/cjk/font_file.cpp
+    src/core/lang/cjk/face.cpp
+    src/core/lang/cjk/font_set.cpp
+    src/core/lang/cjk/text.cpp
+    src/core/lang/cjk/draw.cpp
 )
 # core/options/save_host and what it needs, for the offline tests that build it (with a game layer or a fake one).
 set(SAVE_HOST_SOURCES src/core/options/save_host.cpp src/core/options/save_window.cpp src/core/options/save_files.cpp
     src/core/options/save_preview_loader.cpp src/core/options/save_minimap.cpp src/core/options/save_minimap_sg3.cpp
-    src/core/assets/sg3.cpp src/core/platform/affinity.cpp)
+    src/core/assets/sg3.cpp src/core/platform/affinity.cpp src/core/save/replace.cpp)
 add_library(ddraw SHARED proxy/ddraw/ddraw.c proxy/ddraw/ddraw.def ${CORE_SOURCES} ${GAME_SOURCES})
 # Augustus code (AGPL-3.0): third_party/augustus/README.md. Compiled as part of the DLL.
 add_library(augustus_core STATIC third_party/augustus/src/core/speed.c)
@@ -633,6 +640,14 @@ target_include_directories(test_lang PRIVATE src)
 target_link_options(test_lang PRIVATE -static)
 target_link_libraries(test_lang PRIVATE minhook)
 
+# Offline test of core/lang/cjk (a language's own font: the file's checks, the pictures, widths, lines, drawing). stb_truetype
+# is the copy Dear ImGui brings (the header only).
+add_executable(test_cjk proxy/ddraw/test_cjk.cpp src/core/lang/cjk/utf8.cpp src/core/lang/cjk/font_file.cpp
+    src/core/lang/cjk/face.cpp src/core/lang/cjk/font_set.cpp src/core/lang/cjk/text.cpp src/core/lang/cjk/draw.cpp
+    src/core/diag/guard.cpp src/core/log.cpp)
+target_include_directories(test_cjk PRIVATE src third_party/imgui)
+target_link_options(test_cjk PRIVATE -static)
+
 # Offline test of the settings model (core/settings + core/config): load, requests, callbacks, saving.
 add_executable(test_settings proxy/ddraw/test_settings.cpp src/core/config.cpp src/core/log.cpp src/core/diag/guard.cpp
     src/core/platform/files.cpp
@@ -676,7 +691,7 @@ target_link_options(test_save_files PRIVATE -static)
 
 # Offline test of core/save/svx and core/save/replace: the larger cities' save file and writing it without losing the
 # old one.
-add_executable(test_svx proxy/ddraw/test_svx.cpp src/core/save/svx.cpp src/core/save/replace.cpp
+add_executable(test_svx proxy/ddraw/test_svx.cpp src/core/save/svx.cpp src/core/save/svx_files.cpp src/core/save/replace.cpp
     src/core/options/save_files.cpp)
 target_include_directories(test_svx PRIVATE src)
 target_link_libraries(test_svx PRIVATE julius_zip)
@@ -684,7 +699,7 @@ target_link_options(test_svx PRIVATE -static)
 
 # Offline test of core/options/save_window: the Load / Save / Delete window with a fake painter.
 add_executable(test_save_window proxy/ddraw/test_save_window.cpp src/core/options/save_window.cpp
-    src/core/options/save_files.cpp)
+    src/core/options/save_files.cpp src/core/options/window.cpp src/core/ui/hotkey.cpp)
 target_include_directories(test_save_window PRIVATE src)
 target_link_options(test_save_window PRIVATE -static)
 

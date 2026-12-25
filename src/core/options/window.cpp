@@ -1042,7 +1042,7 @@ void Window::Scrollbar(Painter &p)
     p.Thumb(sx + 3, sy + 30 + (maxFirst > 0 ? first_ * span / maxFirst : 0));
 }
 
-std::vector<std::string> Window::Wrap(Painter &p, const std::string &text, int maxW, Font f)
+std::vector<std::string> WrapText(Painter &p, const std::string &text, int maxW, Font f)
 {
     std::vector<std::string> lines;
     std::string cur;
@@ -1077,27 +1077,13 @@ std::vector<std::string> Window::Wrap(Painter &p, const std::string &text, int m
     return lines;
 }
 
-void Window::Tooltip(Painter &p)
+void DrawTip(Painter &p, const std::string &redText, const std::string &text, int mouseX, int mouseY, const TipRoom &room)
 {
-    if (!tipShown_) {
-        return;
-    }
-    std::string text = TipText();
-    if (text.empty()) {
-        return;
-    }
-    // A restart row, or a value that takes effect after a restart: the red line first, then the description.
     std::vector<std::string> red;
-    const Row &r = Current().rows[tip_.index];
-    bool restart = r.restart;
-    if (tip_.hit == Hit::ChoiceValue) {
-        const int v = DraftOf(tip_.index).value;
-        restart = restart || (v >= 0 && v < static_cast<int>(r.choiceRestart.size()) && r.choiceRestart[v]);
+    if (!redText.empty()) {
+        red = WrapText(p, redText, kTipRedW, Font::Disabled); // one line where it fits (the larger font)
     }
-    if (restart && !restartTip_.empty()) {
-        red = Wrap(p, restartTip_, kTipRedW, Font::Disabled); // one line where it fits (the larger font)
-    }
-    std::vector<std::string> lines = Wrap(p, text, kTipW, Font::Small);
+    std::vector<std::string> lines = WrapText(p, text, kTipW, Font::Small);
     int w = 0;
     for (const auto &l : red) {
         w = std::max(w, p.TextWidth(l.c_str(), Font::Disabled));
@@ -1108,15 +1094,15 @@ void Window::Tooltip(Painter &p)
     w += 12;
     int redH = static_cast<int>(red.size()) * kTipRedLine + (red.empty() ? 0 : 2);
     int h = redH + static_cast<int>(lines.size()) * kTipLine + 8;
-    int x = mouseX_ + kTipDx, y = mouseY_ + kTipDy;
-    if (x + w > kWidth - 4) {
-        x = mouseX_ - kTipDx - w;
+    int x = mouseX + kTipDx, y = mouseY + kTipDy;
+    if (x + w > room.x1 - 4) {
+        x = mouseX - kTipDx - w;
     }
-    if (y + h > kHeight - 4) {
-        y = mouseY_ - kTipAbove - h;
+    if (y + h > room.y1 - 4) {
+        y = mouseY - kTipAbove - h;
     }
-    x = std::clamp(x, 4, std::max(4, kWidth - 4 - w));
-    y = std::clamp(y, 4, std::max(4, kHeight - 4 - h));
+    x = std::clamp(x, room.x0 + 4, std::max(room.x0 + 4, room.x1 - 4 - w));
+    y = std::clamp(y, room.y0 + 4, std::max(room.y0 + 4, room.y1 - 4 - h));
     p.TipBox(x, y, w, h);
     for (size_t k = 0; k < red.size(); ++k) {
         p.Text(red[k].c_str(), x + 6, y + 5 + static_cast<int>(k) * kTipRedLine, Font::Disabled);
@@ -1124,6 +1110,25 @@ void Window::Tooltip(Painter &p)
     for (size_t k = 0; k < lines.size(); ++k) {
         p.Text(lines[k].c_str(), x + 6, y + 5 + redH + static_cast<int>(k) * kTipLine, Font::Small);
     }
+}
+
+void Window::Tooltip(Painter &p)
+{
+    if (!tipShown_) {
+        return;
+    }
+    std::string text = TipText();
+    if (text.empty()) {
+        return;
+    }
+    // A restart row, or a value that takes effect after a restart: the red line first, then the description.
+    const Row &r = Current().rows[tip_.index];
+    bool restart = r.restart;
+    if (tip_.hit == Hit::ChoiceValue) {
+        const int v = DraftOf(tip_.index).value;
+        restart = restart || (v >= 0 && v < static_cast<int>(r.choiceRestart.size()) && r.choiceRestart[v]);
+    }
+    DrawTip(p, restart ? restartTip_ : std::string(), text, mouseX_, mouseY_, TipRoom{0, 0, kWidth, kHeight});
 }
 
 void Window::Draw(Painter &p)

@@ -5,6 +5,7 @@
 #include "core/hook/relocate.h"
 #include "core/platform/exe_identity.h"
 #include "core/reimpl/offline/code_map.h"
+#include "core/reimpl/offline/end_table.h"
 
 #include <MinHook.h>
 #include <shellapi.h>
@@ -15,7 +16,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
+#include <new>
 #include <unordered_set>
 
 namespace core::reimpl::offline {
@@ -168,7 +171,7 @@ constexpr int kEventArgs = kMaxArgs;
 // How many entries one call's record holds (--max-events). A call that makes more is not compared: its run is INVALID,
 // never a comparison of the first entries only. The default is large enough for a call that puts several thousand
 // loads into storage one at a time (each one enters a few callees); the largest a run may ask for keeps the two
-// records under about 150 MB.
+// records under about 170 MB.
 constexpr size_t kDefaultMaxEvents = 65536;
 constexpr size_t kLargestMaxEvents = size_t{1} << 20;
 size_t g_maxEvents = kDefaultMaxEvents;
@@ -178,6 +181,9 @@ struct Event {
     u16 id;   // the callee's entry patch, or the import slot
     u32 args[kEventArgs];
     u32 result; // an import with a model: what it gave back
+    u32 top;    // a callee: the first address above its stack arguments
+    u32 held;   // a callee: the bytes in its caller buffers it may read first, as a hash (BufferArg)
+    u32 heldThis; // ... and those of the object this points to, when that is one
 };
 struct EventLog {
     size_t n = 0, dropped = 0;
@@ -209,8 +215,19 @@ struct Patch {
     bool record = false; // a callee of the function being compared
     bool effect = false; // an Effect callee: each argument recorded as its way says; what it writes counted apart
     ArgRecord ways[kMaxArgs] = {};
+    DWORD bufferSize[kMaxArgs] = {};  // each stack argument that is a caller buffer (BufferArg): its size, or 0
+    bool bufferRead[kMaxArgs] = {};   // ... and the callee may read it before it writes it
+    DWORD thisBuffer = 0;             // this is a caller buffer (always one it may read first): its size, or 0
     u8 patched[8] = {};  // the entry's bytes with the patch in
 };
+
+// Whether size bytes at a lie in the frame of the call c, seen from an entry whose stack arguments end at top: above
+// them and below the call's return address, or in the call's own argument slots.
+bool InCallFrame(u32 a, u32 size, u32 top, const CallBlock &c)
+{
+    const u32 back = c.espBefore - 4, slotsEnd = c.espBefore + 4 * c.nargs;
+    return (a >= top && a <= back && size <= back - a) || (a >= c.espBefore && a <= slotsEnd && size <= slotsEnd - a);
+}
 
 // Effect callees (of once-only registrations). What such a callee writes while it runs need not be in the caller's
 // declared memory: it is counted, not judged. So the written pages are taken at each entry of an outermost Effect
@@ -351,12 +368,64 @@ bool CoverageHit(DWORD address)
     return true;
 }
 
+// A larger run: the pages that lie wholly past the records the game has room for in a grown table, guarded while the
+// original runs. The first access of each of them (a read or a write, by the original or a callee it calls) takes
+// its guard off (the system does) and is let go on as it would; the first of all is noted. The guards are put on
+// before the write watch is reset and taken off after it is read: a change of protection must not fall between the
+// two, where it could count as a write.
+struct PastPages {
+    DWORD lo, hi;
+};
+std::vector<PastPages> g_pastPages;
+volatile LONG g_pastArmed = 0;
+DWORD g_pastHit = 0; // the address of the first access in the running call (0: none)
+
+void DisarmPast()
+{
+    for (const PastPages &p : g_pastPages) {
+        DWORD old = 0;
+        VirtualProtect(reinterpret_cast<void *>(static_cast<std::uintptr_t>(p.lo)), p.hi - p.lo, PAGE_READWRITE, &old);
+    }
+    g_pastArmed = 0;
+}
+
+// False when a page could not be guarded (the run cannot count what it reaches).
+bool ArmPast()
+{
+    g_pastHit = 0;
+    bool ok = true;
+    for (const PastPages &p : g_pastPages) {
+        DWORD old = 0;
+        ok = VirtualProtect(reinterpret_cast<void *>(static_cast<std::uintptr_t>(p.lo)), p.hi - p.lo,
+                            PAGE_READWRITE | PAGE_GUARD, &old) &&
+             ok;
+    }
+    g_pastArmed = 1;
+    return ok;
+}
+
 LONG CALLBACK Handler(EXCEPTION_POINTERS *e)
 {
     if (!g_offlineInCall || GetCurrentThreadId() != g_workerThread) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     const EXCEPTION_RECORD *r = e->ExceptionRecord;
+    if (r->ExceptionCode == STATUS_GUARD_PAGE_VIOLATION && g_pastArmed && r->NumberParameters >= 2) {
+        const DWORD at = static_cast<DWORD>(r->ExceptionInformation[1]);
+        for (const PastPages &p : g_pastPages) {
+            if (at >= p.lo && at < p.hi) {
+                if (!g_pastHit) {
+                    g_pastHit = at;
+                }
+                // Taking a guard off counts as a write to the write watch. A read is the first access of its page in
+                // this call (any earlier one would have met the guard), so nothing was written there before it.
+                if (r->ExceptionInformation[0] == 0) {
+                    ResetWriteWatch(reinterpret_cast<void *>(static_cast<std::uintptr_t>(at & ~(kPage - 1))), kPage);
+                }
+                return EXCEPTION_CONTINUE_EXECUTION; // (the guard of that page is gone: the access is done again)
+            }
+        }
+    }
     if (r->ExceptionCode == EXCEPTION_BREAKPOINT && !g_cover.empty()) {
         const DWORD at = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(r->ExceptionAddress));
         if (CoverageHit(at)) {
@@ -436,8 +505,26 @@ __attribute__((force_align_arg_pointer)) void __cdecl CalleeEntered(u32 i, const
             e.args[n] = h;
         }
     }
+    e.top = static_cast<u32>(reinterpret_cast<std::uintptr_t>(frame + 10 + std::max(p.args, 0)));
+    e.held = 2166136261u;
+    for (int k = 0; k < n; ++k) {
+        const u32 at = frame[10 + k];
+        if (p.bufferRead[k] && InCallFrame(at, p.bufferSize[k], e.top, g_offlineCall)) {
+            for (u32 b = 0; b < p.bufferSize[k]; ++b) {
+                e.held = (e.held ^ *reinterpret_cast<const u8 *>(static_cast<std::uintptr_t>(at + b))) * 16777619u;
+            }
+        }
+    }
+    e.heldThis = 2166136261u;
     if (p.thiscall) {
-        e.args[n++] = frame[6];
+        const u32 self = frame[6];
+        if (p.thisBuffer && InCallFrame(self, p.thisBuffer, e.top, g_offlineCall)) {
+            for (u32 b = 0; b < p.thisBuffer; ++b) {
+                e.heldThis =
+                    (e.heldThis ^ *reinterpret_cast<const u8 *>(static_cast<std::uintptr_t>(self + b))) * 16777619u;
+            }
+        }
+        e.args[n++] = self;
     }
     e.count = static_cast<u8>(n);
     e.result = 0;
@@ -479,6 +566,8 @@ __attribute__((force_align_arg_pointer)) int __cdecl ImportEntered(u32 slot, con
             }
             e->count = static_cast<u8>(n);
             e->result = 0;
+            e->top = 0;
+            e->held = 0;
         }
     }
     if (im.bytes < 0 || im.model < 0) {
@@ -956,6 +1045,7 @@ struct Side {
     long fxSamePages = 0, fxEffectBytes = 0, fxEntered = 0;
     LeftAddress fxLeft[kMaxStackAddresses];
     u32 fxOuterEntry = 0;
+    DWORD pastHit = 0; // a larger run, the original's side: its first access past the game's records (0: none)
 };
 
 struct Diff {
@@ -987,10 +1077,14 @@ struct Stats {
     long effectEntered = 0, effectBytes = 0;
     // By entry of the game's StackAddress list: the calls in which the dword differed and counted as the same.
     long stackLeft[kMaxStackAddresses] = {};
+    // By callee (its entry patch): the entries whose caller buffers were at other addresses and counted as the same
+    // (BufferArg).
+    std::map<u16, long> frameEntries;
     // A coverage run: the calls of the original, by how they ended.
     long coverCalls = 0, coverReturned = 0;
-    // A larger run (--larger): the compared calls with a record number past the game's own count.
-    long pastCount = 0;
+    // A larger run (--larger): the compared calls that went past the game's own counts, and of them, how many by a
+    // listed argument and how many (without one) by the original reaching the memory past the game's records.
+    long pastCount = 0, pastByArg = 0, pastByReach = 0;
     u32 tailSentinel = kSentinel;
 };
 
@@ -999,6 +1093,7 @@ struct CalleeInfo {
     std::string name;
     int args = -1; // the stack arguments recorded (-1: only that it was entered)
     CalleeThis self = CalleeThis::kNone; // a Twice callee's this (CalleeArgs)
+    bool readsBuffer = false; // it may read one of its caller buffers before it writes it (BufferArg)
 };
 
 struct Fn {
@@ -1008,10 +1103,12 @@ struct Fn {
     Stats all;                 // the pass where every registration is ours in ours' side
     std::vector<CalleeInfo> callees; // each callee of reg->calls
     int ownPatch = -1;               // the patch at its own entry, when the run patches entries
+    bool tryOut = false;             // a try-out ends its inputs once it is caught (Session::TryOutDone)
+    bool oursCallee = false;         // one of its callees is a registration
     // The game's end values (offline.h), counted apart: in the first pass, and in the pass where every registration
     // is ours.
     Stats ends, endsAll;
-    std::vector<s32> endValues;   // the combinations, the registration's arguments each
+    EndTable endValues;            // the combinations, the registration's arguments each
     std::vector<char> endCompared; // each combination compared in the first pass
     // Each combination with an argument outside the game's range on which both sides faulted the same way in the
     // first pass (offline.h: not taken as not compared when it is never compared).
@@ -1036,6 +1133,9 @@ struct Fn {
     bool pairedPairwise = false;
     std::vector<std::string> pairedMissing;
     unsigned long long endsTooMany = 0; // a report's combinations when there were more than this program feeds
+    // What the ranges for the end values only leave out: of so many combinations of the reports' (one that two reports
+    // give counted twice), so many are not fed.
+    unsigned long long endsLeftOut = 0, endsLeftOutOf = 0;
     unsigned long long endsPairwiseOf = 0; // every combination (all reports), when that was too many: pairwise instead
     int endReports = 0;
     bool gameRange = false; // the union of the reports' ranges, for the domain of the end values
@@ -1070,6 +1170,46 @@ struct Fn {
     long realPhases = 0, realObjects = 0, realPages = 0, realPartial = 0, realUnkept = 0, realFaults = 0;
     unsigned long long realBytes = 0;
 };
+
+// The entries of each callee whose caller buffers counted as the same at other addresses, in f's calls: with only f
+// ours, and with every registration ours (the game's end values in both). Read after the run, when the patches are gone:
+// what the report says of a callee is from f.callees.
+struct FrameUse {
+    std::string name;
+    bool reads;
+    long own, all;
+};
+std::vector<FrameUse> FrameUses(const Fn &f)
+{
+    struct Count {
+        long own = 0, all = 0;
+    };
+    std::map<u16, Count> uses;
+    const auto take = [&](const Stats &st, long Count::*to) {
+        for (const auto &[id, n] : st.frameEntries) {
+            if (n == 0) {
+                continue;
+            }
+            uses[id].*to += n;
+        }
+    };
+    take(f.st, &Count::own);
+    take(f.ends, &Count::own);
+    take(f.all, &Count::all);
+    take(f.endsAll, &Count::all);
+    std::vector<FrameUse> list;
+    for (const auto &[id, u] : uses) {
+        FrameUse use{"?", false, u.own, u.all};
+        for (const CalleeInfo &c : f.callees) {
+            if (c.patch == id) {
+                use.name = c.name;
+                use.reads = c.readsBuffer;
+            }
+        }
+        list.push_back(use);
+    }
+    return list;
+}
 
 struct GameRange {
     std::string file;
@@ -1131,12 +1271,13 @@ s32 EntryValue(const ArgEntries &e, s32 k)
 }
 
 // An input with an argument outside its declared range (ArgRange): what to say (in a buffer of its own), else null.
-const char *OutsideDeclaredRange(const Fn &f, const Input &in)
+// ends: it is one of the game's end values (a range for those only does not hold the others).
+const char *OutsideDeclaredRange(const Fn &f, const Input &in, bool ends)
 {
     static char line[200];
     for (int a = 0; a < f.reg->convention.args && a < kMaxArgs; ++a) {
         const ArgRange *r = f.ranges[a];
-        if (r && (in.args[a] < r->lo || in.args[a] > r->hi)) {
+        if (r && (ends || !r->endsOnly) && (in.args[a] < r->lo || in.args[a] > r->hi)) {
             std::snprintf(line, sizeof(line), "an input gives argument %d %ld, outside its declared range %ld .. %ld",
                           a + 1, static_cast<long>(in.args[a]), static_cast<long>(r->lo), static_cast<long>(r->hi));
             return line;
@@ -1289,6 +1430,31 @@ public:
     bool heapLoseCell = false, heapAsSnapshot = false;
     void (*renumber)(unsigned char *(*at)(DWORD)) = nullptr;
     bool curPast = false; // the running input gives a record number past the game's count
+    // A larger run: the old places of the moved tables (nobody's: from core::site's moved ranges, or the self-test's),
+    // and the memory past the records the game has in each grown table (whose whole pages are guarded while the
+    // original runs: g_pastPages).
+    std::vector<std::pair<DWORD, DWORD>> oldPlaces, pastRanges;
+    void SetPast(const std::vector<std::pair<DWORD, DWORD>> &old, const std::vector<std::pair<DWORD, DWORD>> &past)
+    {
+        oldPlaces = old;
+        pastRanges = past;
+        g_pastPages.clear();
+        for (const auto &r : past) {
+            const DWORD lo = (r.first + kPage - 1) / kPage * kPage, hi = r.second / kPage * kPage;
+            if (hi > lo) {
+                g_pastPages.push_back({lo, hi});
+            }
+        }
+    }
+    bool InOldPlace(DWORD a) const
+    {
+        for (const auto &r : oldPlaces) {
+            if (a >= r.first && a < r.second) {
+                return true;
+            }
+        }
+        return false;
+    }
     // Bytes of the image that are not the exe's while the run is on: the callees' entry patches and a coverage
     // run's breakpoints. They are part of the committed state and come back whenever the image is put back whole.
     struct OverlayByte {
@@ -1306,6 +1472,10 @@ public:
     bool farInputs = false;
     int inputMode = 0;     // 0: the game layer's generators; 1: the generic one; 2: the one that reads the code
     long stopAfter = 0;    // a function's inputs end after this many differences (0: never)
+    std::vector<std::string> tryOut; // a try-out: the functions whose inputs end once they are caught (TryOutDone)
+    unsigned long long roomExtra = 0; // a test switch: this much more asked for by the check of the address space
+    bool skewPatch = false;           // a test switch: the first entry patch leads one byte past its stub
+    bool endUnlisted = false;         // a test switch: the table of end values lacks the first argument's values
     int newMarks = 0;
     std::vector<CodeMap> coverMaps; // a coverage run: the code of each row
     std::vector<std::string> coverRows;
@@ -2243,6 +2413,12 @@ public:
         // The time limit. Ours is given four times what the original took on top of it: an original that needed
         // nearly the whole limit must not make ours "stuck" for being a little slower.
         InterlockedExchange(&g_callLimitMs, static_cast<LONG>(g_timeoutMs) + (ours ? 4 * originalMs : 0));
+        // A larger run: what the original reaches past the game's records (nothing of the tool's touches those pages
+        // while they are guarded).
+        const bool armPast = larger && !ours && !g_pastPages.empty();
+        if (armPast && !ArmPast()) {
+            Fail("the pages past the game's records cannot be guarded");
+        }
         ResetWatch();
         const LONGLONG began = Now();
         InterlockedExchange64(&g_callStart, began);
@@ -2250,6 +2426,7 @@ public:
         const EntryRegs entry{c.eaxIn, c.ecxIn, c.edxIn};
         t_entry = ours ? &entry : nullptr;
         OfflineCall();
+        side->pastHit = armPast ? g_pastHit : 0;
         if (!ours) {
             originalMs = static_cast<LONG>((Now() - began) * 1000 / Freq());
         }
@@ -2287,6 +2464,9 @@ public:
         }
         else {
             Pages(&side->pages);
+        }
+        if (armPast) {
+            DisarmPast();
         }
         g_fxStretch = nullptr;
     }
@@ -2467,21 +2647,47 @@ public:
         return false;
     }
 
+    // The declared regions as they lie in this run (moved for the larger layout): one place for all that ask, so that a
+    // page taken as a whole and a byte asked by itself cannot go by different ones.
+    std::pair<const Region *, int> DeclaredWrites() const
+    {
+        const Implementation &im = cur->reg->impl;
+        return cur->placedOn ? std::pair<const Region *, int>(cur->placed.data(), static_cast<int>(cur->placed.size()))
+                             : std::pair<const Region *, int>(im.writes, im.writeCount);
+    }
+
     bool InDeclared(DWORD a) const
     {
         if (InExtra(a)) {
             return true;
         }
-        const Implementation &im = cur->reg->impl;
-        const Region *ws = cur->placedOn ? cur->placed.data() : im.writes;
-        const int wn = cur->placedOn ? static_cast<int>(cur->placed.size()) : im.writeCount;
+        const auto [ws, wn] = DeclaredWrites();
         for (int i = 0; i < wn; ++i) {
-            const Region &r = ws[i];
-            if (a < r.address) {
-                continue;
+            if (RegionHasByte(ws[i], a)) {
+                return true;
             }
-            const DWORD off = a - r.address;
-            if (r.stride ? (off / r.stride < r.count && off % r.stride < r.size) : off < r.size) {
+        }
+        return false;
+    }
+
+    // One declared region, caller buffer or block of this side's has the whole page: then InDeclared is true for each
+    // of its bytes. (False says nothing: the bytes are asked one by one.)
+    bool PageInOneDeclared(u32 p) const
+    {
+        const DWORD at = base + p * kPage;
+        for (int i = 0; curInput && i < curInput->bufferCount; ++i) {
+            if (RegionHasPage({curInput->buffers[i].address, curInput->buffers[i].size}, at)) {
+                return true;
+            }
+        }
+        for (int i = 0; curSide && i < curSide->blockCount; ++i) {
+            if (RegionHasPage({curSide->blocks[i].address, curSide->blocks[i].size}, at)) {
+                return true;
+            }
+        }
+        const auto [ws, wn] = DeclaredWrites();
+        for (int i = 0; i < wn; ++i) {
+            if (RegionHasPage(ws[i], at)) {
                 return true;
             }
         }
@@ -2493,9 +2699,7 @@ public:
         if (PageHasExtra(p)) {
             return true;
         }
-        const Implementation &im = cur->reg->impl;
-        const Region *ws = cur->placedOn ? cur->placed.data() : im.writes;
-        const int wn = cur->placedOn ? static_cast<int>(cur->placed.size()) : im.writeCount;
+        const auto [ws, wn] = DeclaredWrites();
         const DWORD lo = base + p * kPage, hi = lo + kPage;
         for (int i = 0; i < wn; ++i) {
             const Region &r = ws[i];
@@ -2544,6 +2748,9 @@ public:
                     first = base + p * kPage;
                 }
                 continue;
+            }
+            if (PageInOneDeclared(p)) {
+                continue; // (a function that fills a large table would have thousands of bytes asked for nothing)
             }
             for (DWORD k = 0; k < kPage; ++k) {
                 if (now[k] != was[k] && !InDeclared(base + p * kPage + k)) {
@@ -2598,6 +2805,20 @@ public:
         return "";
     }
 
+    // A try-out only (--try-out; its result is no evidence): whether this pass of a named function needs no more
+    // inputs. Its own pass: a difference is there. The pass with every registration ours: a call was compared, and one
+    // of its callees was entered as ours; until then it goes on, to the last input when that never comes, because the
+    // verdict is then INVALID and not a difference found. Nothing is excused for having stopped early: what Decide
+    // refuses about a function (compared 0 times, stuck too often) is not so at the time it stops.
+    bool TryOutDone(const Fn &f, bool everyOurs) const
+    {
+        if (!f.tryOut || f.st.differences == 0 || f.st.compared == 0 || f.st.voided * 100 > f.st.calls) {
+            return false;
+        }
+        return !everyOurs || (f.all.compared > 0 && f.all.voided * 100 <= f.all.calls &&
+                              (!f.oursCallee || f.all.ledToOurs > 0));
+    }
+
     Stats &CurStats()
     {
         return endPass ? (allOurs ? cur->endsAll : cur->ends) : (allOurs ? cur->all : cur->st);
@@ -2614,16 +2835,63 @@ public:
         return t + ")";
     }
 
-    // "" when the two sides entered the same callees and reached the same imports, in the same order with the same
-    // arguments; otherwise what differs first.
-    std::string EventsDiffer(const EventLog &o, const EventLog &n) const
+    // Whether two entries of the same callee whose arguments differ count as the same: every argument that differs is
+    // the address of a caller buffer (every condition of BufferArg).
+    bool SameButFrame(const Event &a, const Event &b, const CallBlock &ca, const CallBlock &cb) const
     {
+        if (a.kind != 0 || a.id >= g_patches.size()) {
+            return false;
+        }
+        const Patch &p = g_patches[a.id];
+        if (p.effect || p.args < 0) {
+            return false;
+        }
+        // (this, when recorded, comes after them.)
+        const int stack = std::min(p.args, static_cast<int>(a.count) - (p.thiscall ? 1 : 0));
+        const auto size = [&](int i) { return i < stack ? p.bufferSize[i] : p.thisBuffer; };
+        for (int i = 0; i < a.count; ++i) {
+            if (a.args[i] == b.args[i]) {
+                continue;
+            }
+            if (!size(i) || !InCallFrame(a.args[i], size(i), a.top, ca) ||
+                !InCallFrame(b.args[i], size(i), b.top, cb)) {
+                return false;
+            }
+        }
+        for (int i = 0; i < a.count; ++i) {
+            for (int k = i + 1; size(i) && k < a.count; ++k) {
+                const auto apart = [&](const Event &e) {
+                    return e.args[i] + size(i) <= e.args[k] || e.args[k] + size(k) <= e.args[i];
+                };
+                if (size(k) && !(apart(a) && apart(b)) && a.args[k] - a.args[i] != b.args[k] - b.args[i]) {
+                    return false;
+                }
+            }
+        }
+        return a.held == b.held && a.heldThis == b.heldThis;
+    }
+
+    // "" when the two sides entered the same callees and reached the same imports, in the same order with the same
+    // arguments; otherwise what differs first. framed: the callees of the entries that count as the same by
+    // SameButFrame.
+    std::string EventsDiffer(const Side &so, const Side &sn, std::vector<u16> *framed) const
+    {
+        const EventLog &o = so.log, &n = sn.log;
         const size_t common = std::min(o.n, n.n);
         for (size_t i = 0; i < common; ++i) {
             const Event &a = o.e[i], &b = n.e[i];
-            if (a.kind != b.kind || a.id != b.id || a.count != b.count ||
-                std::memcmp(a.args, b.args, sizeof(u32) * a.count) != 0) {
-                return "call " + std::to_string(i + 1) + ": the original " + EventText(a) + ", ours " + EventText(b);
+            const bool same = a.kind == b.kind && a.id == b.id && a.count == b.count;
+            const bool sameArgs = same && std::memcmp(a.args, b.args, sizeof(u32) * a.count) == 0;
+            // (The copies this points to may lie at the same place by chance: what is in them is compared all the same.)
+            if (sameArgs && (a.kind != 0 || a.heldThis == b.heldThis)) {
+                continue;
+            }
+            if (same && SameButFrame(a, b, so.call, sn.call)) {
+                framed->push_back(a.id);
+            }
+            else {
+                return "call " + std::to_string(i + 1) + ": the original " + EventText(a) + ", ours " + EventText(b) +
+                       (sameArgs ? ", something else in the object this points to" : "");
             }
         }
         if (o.n != n.n || o.dropped != n.dropped) {
@@ -2714,9 +2982,8 @@ public:
         for (size_t i = 0; i < pages.size(); ++i) {
             const DWORD lo = base + pages[i] * kPage, hi = lo + kPage;
             const u8 *now = contents ? contents[i] : img + pages[i] * kPage;
-            for (int k = 0; k < core::site::g_movedCount; ++k) {
-                const core::site::MovedRange &m = core::site::g_moved[k];
-                const DWORD from = std::max(lo, m.from), to = std::min(hi, m.to);
+            for (const auto &m : oldPlaces) {
+                const DWORD from = std::max(lo, m.first), to = std::min(hi, m.second);
                 for (DWORD a = from; a < to; ++a) {
                     if (now[a - lo] != initial[a - base]) {
                         return a;
@@ -2731,6 +2998,9 @@ public:
     // alike), the record numbers among the arguments moved the same way; renumbered back afterwards.
     bool Compare(const Input &in)
     {
+        if (TryOutDone(*cur, allOurs)) {
+            return false;
+        }
         if (!larger) {
             return CompareOne(in);
         }
@@ -2753,6 +3023,9 @@ public:
         Input moved = in;
         curPast = false;
         for (const LargerArg &l : cur->largerArgs) {
+            if (l.arg < 0) {
+                continue; // (a row without an argument: the function reaches the records through the state)
+            }
             s32 &v = moved.args[l.arg];
             v = v >= 1 && v < l.count ? v + l.shift : v > l.shift && v < l.shift + l.count ? v - l.shift : v;
             curPast = curPast || v >= l.count;
@@ -2807,7 +3080,7 @@ public:
         }
         // An argument with a declared range: inside it, in the domain or not (the declaration says the game gives
         // nothing else, so a generator that does disagrees with it).
-        if (const char *why = OutsideDeclaredRange(*cur, in)) {
+        if (const char *why = OutsideDeclaredRange(*cur, in, endPass)) {
             Fail(std::string(cur->reg->name) + ": " + why);
             return false;
         }
@@ -3057,7 +3330,7 @@ public:
         for (size_t i = 0; i < so.log.n && i < sn.log.n; ++i) {
             const Event &a = so.log.e[i], &b = sn.log.e[i];
             if (a.kind != b.kind || a.id != b.id || a.count != b.count ||
-                std::memcmp(a.args, b.args, sizeof(u32) * a.count) != 0) {
+                (std::memcmp(a.args, b.args, sizeof(u32) * a.count) != 0 && !SameButFrame(a, b, so.call, sn.call))) {
                 break;
             }
             if (a.kind == 1 && a.result != b.result) {
@@ -3078,7 +3351,8 @@ public:
                      Hex(b.address) + ")");
             }
         }
-        const std::string eventsDiffer = EventsDiffer(so.log, sn.log);
+        std::vector<u16> framed;
+        const std::string eventsDiffer = EventsDiffer(so, sn, &framed);
         st.sameValuePages += sameO;
         st.pagesWritten += static_cast<long>(so.pages.size());
         if (skipRestoreOnce && !sn.pages.empty() &&
@@ -3133,7 +3407,12 @@ public:
             differs = true;
         }
         else if (stateDiff) {
-            Record(in, ("the memory written differs" + looksLeft).c_str(), so, sn, stateDiff);
+            // (A byte in the old place of a moved table: the original leaves it, so that is ours writing there.)
+            Record(in,
+                   ("the memory written differs" +
+                    (larger && InOldPlace(stateDiff) ? std::string(" (in the old place of a moved table)") : looksLeft))
+                       .c_str(),
+                   so, sn, stateDiff);
             differs = true;
         }
         else if (oo == kNormal) {
@@ -3193,6 +3472,9 @@ public:
         for (size_t i = 0; i < g_stackAddresses.size(); ++i) {
             st.stackLeft[i] += (allowed >> i) & 1u;
         }
+        for (const u16 id : framed) {
+            st.frameEntries[id] += !differs; // (a call that differs in anything counts none)
+        }
         if (oo == kNormal && on == kNormal) {
             ++st.compared;
             if (st.comparedByPhase.size() <= static_cast<size_t>(phaseIndex)) {
@@ -3200,7 +3482,11 @@ public:
             }
             ++st.comparedByPhase[static_cast<size_t>(phaseIndex)];
             ++(in.inDomain ? st.comparedInDomain : st.comparedOutOfDomain);
-            st.pastCount += larger && curPast;
+            // A larger run: the call went past the game's counts by a listed argument, or the original reached the
+            // memory past the game's records.
+            st.pastCount += larger && (curPast || so.pastHit);
+            st.pastByArg += larger && curPast;
+            st.pastByReach += larger && !curPast && so.pastHit;
             st.ledToOurs += g_ledToOurs; // (of ours' side, which ran last; also when the call differs)
             const int na = std::min(cur->slots, kSlots);
             for (int i = 0; i < na; ++i) {
@@ -3324,7 +3610,7 @@ DWORD Feed::Object(int k) const
 void Feed::KeepDeclaredRanges(Input &in) const
 {
     for (int a = 0; a < s_->cur->reg->convention.args && a < kMaxArgs; ++a) {
-        if (const ArgRange *r = s_->cur->ranges[a]) {
+        if (const ArgRange *r = s_->cur->ranges[a]; r && !r->endsOnly) {
             const std::uint32_t span = static_cast<std::uint32_t>(r->hi) - static_cast<std::uint32_t>(r->lo) + 1u;
             const std::uint32_t off = static_cast<std::uint32_t>(in.args[a]) - static_cast<std::uint32_t>(r->lo);
             in.args[a] = static_cast<s32>(static_cast<std::uint32_t>(r->lo) + (span ? off % span : off));
@@ -3832,6 +4118,13 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                                   std::to_string(own) + " call(s), with every registration ours " + std::to_string(all));
             }
         }
+        for (const FrameUse &u : FrameUses(f)) {
+            details.push_back(std::string("  ") + f.reg->name + ": CALLER BUFFER of " + u.name +
+                              ": at another place of the frame and counts as the same (" +
+                              (u.reads ? "what was in those it may read first was compared" : "written before it is read") + ") in " +
+                              std::to_string(u.own) + " entry(ies), with every registration ours " +
+                              std::to_string(u.all));
+        }
         if (st.eaxOutsideMask || st.ecxDiffs || st.edxDiffs || st.flagsDiffs) {
             std::snprintf(line, sizeof(line),
                           "  %s: counted apart: eax outside the mask %ld, ecx %ld, edx %ld, flags %ld\n", f.reg->name,
@@ -4054,8 +4347,18 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                                   (f.gameRange ? "the game's " + std::to_string(f.gameMin[a]) + " .. " +
                                                      std::to_string(f.gameMax[a]) + " inside it"
                                                : std::string("no report of the game's gives it")) +
-                                  "; end values kept inside it");
+                                  "; end values kept inside it" +
+                                  (!r->endsOnly ? std::string()
+                                   : f.st.argSeen ? " (the function's own inputs are not: " + std::to_string(f.st.argMin[a]) +
+                                                        " .. " + std::to_string(f.st.argMax[a]) + ")"
+                                                  : std::string(" (the function's own inputs are not; it had none)")));
             }
+        }
+        if (f.endsLeftOut) {
+            details.push_back(std::string("  ") + f.reg->name + ": END VALUES LEFT OUT: " + std::to_string(f.endsLeftOut) +
+                              " of the reports' " + std::to_string(f.endsLeftOutOf) +
+                              " combination(s), outside the ranges declared for the end values only (one that two "
+                              "reports give counted twice)");
         }
         // The game's end values: every combination compared at least once (in the first pass).
         if (f.endsPairwiseOf) {
@@ -4089,7 +4392,7 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             auto values = [&](size_t k) {
                 std::string s = "(";
                 for (int a = 0; a < n; ++a) {
-                    s += (a ? ", " : "") + std::to_string(f.endValues[k * static_cast<size_t>(n) + a]);
+                    s += (a ? ", " : "") + std::to_string(f.endValues.At(k, a));
                 }
                 return s + ")";
             };
@@ -4199,7 +4502,7 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                             neverText += std::string(neverText.empty() ? "" : ", ") + "(";
                             for (int a = 0; a < n; ++a) {
                                 neverText +=
-                                    (a ? ", " : "") + std::to_string(f.endValues[k * static_cast<size_t>(n) + a]);
+                                    (a ? ", " : "") + std::to_string(f.endValues.At(k, a));
                             }
                             neverText += ")";
                         }
@@ -4306,15 +4609,18 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
             s.notes.push_back("the game's reports name " + g.first + ", not compared here");
         }
     }
-    // A larger run: how many compared calls of each function gave a record number past the game's own count (none: the
-    // larger layout was not tried, whatever else was compared).
+    // A larger run: how many compared calls of each function went past the game's own counts, by a record number among
+    // the listed arguments or by the original reaching the memory past the game's records (none: the larger layout was
+    // not tried, whatever else was compared).
     for (const Fn &f : s.fns) {
         if (!s.larger) {
             break;
         }
         details.push_back(std::string("  ") + f.reg->name + ": " + std::to_string(f.st.pastCount) + " of " +
                           std::to_string(f.st.compared) +
-                          " compared calls with a record number past the game's count (the larger tables)");
+                          " compared calls with a record number past the game's count (the larger tables: " +
+                          std::to_string(f.st.pastByArg) + " by an argument, " + std::to_string(f.st.pastByReach) +
+                          " by the original reaching a page past the game's records)");
         if (f.st.pastCount == 0) {
             incomplete.push_back(std::string(f.reg->name) + " past the game's count");
         }
@@ -4414,10 +4720,14 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                                            " approved as not reachable") +
                  ")";
     }
+    // A try-out's verdict line is its own, so that whatever reads a run's verdict finds none.
+    if (!s.tryOut.empty()) {
+        v.line = "TRY-OUT" + v.line.substr(std::strlen("OFFLINE"));
+    }
     out += v.line + "\n";
     *text = out;
     if (json) {
-        std::string j = "{\"format\":1,\"complete\":true";
+        std::string j = std::string("{\"format\":1,\"complete\":") + (s.tryOut.empty() ? "true" : "false,\"try_out\":true");
         j += ",\"exe_sha256\":" + JsonString(cfg.exeSha);
         j += ",\"seed\":" + std::to_string(s.seed) + ",\"scale\":" + std::to_string(s.scale);
         j += ",\"reserved\":" + JsonString(cfg.reserved);
@@ -4492,9 +4802,20 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                      ",\"all_ours_calls\":" + std::to_string(f.all.stackLeft[k] + f.endsAll.stackLeft[k]) + "}";
             }
             j += "]";
+            j += ",\"caller_buffers_moved\":[";
+            const std::vector<FrameUse> uses = FrameUses(f);
+            for (size_t k = 0; k < uses.size(); ++k) {
+                j += std::string(k ? "," : "") + "{\"callee\":" + JsonString(uses[k].name) +
+                     ",\"entries\":" + std::to_string(uses[k].own) +
+                     ",\"all_ours_entries\":" + std::to_string(uses[k].all) + "}";
+            }
+            j += "]";
             j += ",\"seconds\":" + std::to_string(st.seconds);
+            j += ",\"all_ours_seconds\":" + std::to_string(f.all.seconds);
             if (s.larger) {
-                j += ",\"past_count\":" + std::to_string(st.pastCount);
+                j += ",\"past_count\":" + std::to_string(st.pastCount) +
+                     ",\"past_by_arg\":" + std::to_string(st.pastByArg) +
+                     ",\"past_by_reach\":" + std::to_string(st.pastByReach);
             }
             j += ",\"marks\":[";
             for (size_t k = 0; k < st.marks.size(); ++k) {
@@ -4536,6 +4857,9 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                  std::to_string(endsCompared) + ",\"faulted_outside\":" + std::to_string(endsFaultedOutside) +
                  ",\"reports\":" + std::to_string(f.endReports) + ",\"too_many\":" +
                  std::to_string(f.endsTooMany) + ",\"pairwise_of\":" + std::to_string(f.endsPairwiseOf) +
+                 (f.endsLeftOut ? ",\"left_out\":" + std::to_string(f.endsLeftOut) + ",\"left_out_of\":" +
+                                      std::to_string(f.endsLeftOutOf)
+                                : std::string()) +
                  ",\"differences\":" +
                  std::to_string(f.ends.differences + f.endsAll.differences) + "}";
             j += ",\"diffs\":[";
@@ -4570,6 +4894,21 @@ void WritePatchStub(u8 *s, int i)
     d(reinterpret_cast<u32>(&CalleeEntered) - (reinterpret_cast<u32>(p) + 4));
     b({0x83, 0xc4, 0x08, 0x61, 0x9d, 0xff, 0x25}); // add esp, 8; popad; popfd; jmp [g_patchTarget + 4 i]
     d(reinterpret_cast<u32>(&g_patchTarget[i]));
+}
+
+// Whether the code at an entry jumps to the stub: a near jump, or a short one to a near jump just before the entry.
+bool LeadsTo(const u8 *entry, const u8 *stub)
+{
+    const u8 *at = entry;
+    if (at[0] == 0xeb) {
+        at += 2 + static_cast<signed char>(at[1]);
+    }
+    if (at[0] != 0xe9) {
+        return false;
+    }
+    std::int32_t rel = 0;
+    std::memcpy(&rel, at + 1, 4);
+    return at + 5 + rel == stub;
 }
 
 // Patches the entry of every callee named in a registration's Calls, and of every registration, when any function
@@ -4687,6 +5026,37 @@ void InstallPatches(Session &s, const RunConfig &cfg)
         bytesMatch(r->name, r->address, r->expect);
         add(r->address, r->name, -1, false, r->impl.fn);
     }
+    // The callees' caller buffers. (Declare checks the rows of the functions being compared; a run of every function
+    // checks them all.)
+    for (const BufferArg &b : cfg.bufferArgs) {
+        const auto take = [&](const Replaced *r) {
+            for (Patch &p : g_patches) {
+                if (std::strcmp(r->name, b.name) != 0 || p.address != r->address) {
+                    continue;
+                }
+                if (b.arg >= 0 && b.arg < kMaxArgs) {
+                    p.bufferSize[b.arg] = b.size;
+                    p.bufferRead[b.arg] = !b.writeOnly;
+                }
+                else if (b.arg == -1) {
+                    p.thisBuffer = b.size;
+                }
+            }
+        };
+        for (const Replaced *r : cfg.registrations) {
+            take(r);
+        }
+        for (const Fn &f : s.fns) {
+            take(f.reg);
+        }
+    }
+    for (Fn &f : s.fns) {
+        for (CalleeInfo &c : f.callees) {
+            const Patch &p = g_patches[static_cast<size_t>(c.patch)];
+            c.readsBuffer = p.thisBuffer != 0 ||
+                            std::any_of(std::begin(p.bufferRead), std::end(p.bufferRead), [](bool b) { return b; });
+        }
+    }
     // The dwords a stack address may be left in: each in the image, its callee an Effect callee of a registration (a
     // mistyped name would otherwise allow nothing without a word). One that is not is not followed. The same dword may
     // be listed for two callees; two dwords that share bytes may not.
@@ -4801,15 +5171,26 @@ void InstallPatches(Session &s, const RunConfig &cfg)
         u8 *stub = g_patchCode + 32 * i;
         WritePatchStub(stub, static_cast<int>(i));
         void *target = reinterpret_cast<void *>(static_cast<std::uintptr_t>(p.address));
-        if (MH_CreateHook(target, stub, &p.trampoline) != MH_OK || MH_EnableHook(target) != MH_OK) {
+        if (MH_CreateHook(target, stub, &p.trampoline) != MH_OK || MH_QueueEnableHook(target) != MH_OK) {
             s.Fail("the entry of " + p.name + " at " + Hex(p.address) + " could not be patched");
             break;
         }
         g_patchTarget[i] = p.trampoline;
+    }
+    // All of them in one go: MinHook lists every thread of the machine once for each time it is told to write, and
+    // one entry at a time that list took nearly all of a short run's time. Each entry is looked at afterwards.
+    if (s.invalid.empty() && MH_ApplyQueued() != MH_OK) {
+        s.Fail("the entry patches could not be written");
+    }
+    if (s.skewPatch && s.invalid.empty() && s.Owned(g_patches[0].address, 8)) {
+        ++s.img[g_patches[0].address - s.base + 1];
+    }
+    for (size_t i = 0; s.invalid.empty() && i < g_patches.size(); ++i) {
+        Patch &p = g_patches[i];
+        const u8 *target = reinterpret_cast<const u8 *>(static_cast<std::uintptr_t>(p.address));
         std::memcpy(p.patched, target, 8);
-        if (*static_cast<const u8 *>(target) != 0xe9 && *static_cast<const u8 *>(target) != 0xeb) {
+        if (!LeadsTo(target, g_patchCode + 32 * i)) {
             s.Fail("the entry of " + p.name + " does not start with the patch's jump");
-            break;
         }
     }
     FlushInstructionCache(GetCurrentProcess(), g_patchCode, kMaxPatches * 32);
@@ -4824,10 +5205,13 @@ void InstallPatches(Session &s, const RunConfig &cfg)
 
 void RemovePatches(Session &s)
 {
+    const auto target = [](const Patch &p) { return reinterpret_cast<void *>(static_cast<std::uintptr_t>(p.address)); };
     for (const Patch &p : g_patches) {
-        void *target = reinterpret_cast<void *>(static_cast<std::uintptr_t>(p.address));
-        MH_DisableHook(target);
-        MH_RemoveHook(target);
+        MH_QueueDisableHook(target(p));
+    }
+    MH_ApplyQueued();
+    for (const Patch &p : g_patches) {
+        MH_RemoveHook(target(p));
     }
     g_patches.clear();
     g_fx.on = false;
@@ -4900,16 +5284,18 @@ void MapCoverage(Session &s)
 // two reports once. When every combination of the reports would be more than this program feeds (a report that
 // alone is more, or the reports one after another going past it), each report gets the pairwise combinations instead
 // (PairwiseEnds); pairwise ones going past it are left out and the function's end values are INCOMPLETE.
-void PrepareEnds(Fn &f, const RunConfig &cfg)
+void PrepareEnds(Session &s, Fn &f, const RunConfig &cfg)
 {
     const int n = std::min(f.slots, kSlots);
-    std::vector<std::vector<s32>> combos;
+    EndTable &combos = f.endValues;
+    combos.Start(n);
     struct Report {
         std::string file;
         std::vector<std::vector<s32>> values;
         std::vector<s32> lo, hi;
         unsigned long long count = 1; // every combination (at most the limit plus one)
         unsigned long long all = 1;   // every combination (at most 2^62)
+        unsigned long long open = 1;  // the same without the ranges for the end values only
     };
     std::vector<Report> reports;
     s32 glo[kSlots], ghi[kSlots];
@@ -4925,6 +5311,7 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
         values.resize(static_cast<size_t>(n));
         unsigned long long &count = r.count;
         for (int a = 0; a < n; ++a) {
+            size_t leftOut = 0; // the values a range for the end values only takes away
             if (f.bufferSlot[a]) {
                 // A caller buffer: one value, replaced by the buffer when fed.
                 glo[a] = ghi[a] = 0;
@@ -4938,6 +5325,7 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
                 const ArgEntries *e = !self && a < kMaxArgs ? f.entries[a] : nullptr;
                 // (An argument with a declared range: kept inside it.)
                 const ArgRange *ranged = !self && a < kMaxArgs ? f.ranges[a] : nullptr;
+                std::vector<long long> left;
                 for (long long base : {static_cast<long long>(glo[a]), static_cast<long long>(ghi[a])}) {
                     for (long long d = -1; d <= 1; ++d) {
                         const long long v = base + d;
@@ -4947,12 +5335,18 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
                                      : (v >= -2147483648ll && v <= 2147483647ll)) {
                             values[static_cast<size_t>(a)].push_back(static_cast<s32>(v));
                         }
+                        else if (ranged && ranged->endsOnly && v >= -2147483648ll && v <= 2147483647ll) {
+                            left.push_back(v);
+                        }
                     }
                 }
+                std::sort(left.begin(), left.end());
+                leftOut = static_cast<size_t>(std::unique(left.begin(), left.end()) - left.begin());
             }
             auto &v = values[static_cast<size_t>(a)];
             std::sort(v.begin(), v.end());
             v.erase(std::unique(v.begin(), v.end()), v.end());
+            r.open = std::min<unsigned long long>(r.open * (v.size() + leftOut), 1ull << 62);
             count = std::min<unsigned long long>(count * v.size(), g_maxEndCombos + 1);
             r.all = std::min<unsigned long long>(r.all * v.size(), 1ull << 62);
             r.lo.push_back(glo[a]);
@@ -4974,6 +5368,10 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
     unsigned long long fed = 0, every = 0;
     for (const Report &r : reports) {
         every = std::min<unsigned long long>(every + r.all, 1ull << 62);
+        if (r.open != r.all) {
+            f.endsLeftOut = std::min<unsigned long long>(f.endsLeftOut + (r.open - r.all), 1ull << 62);
+            f.endsLeftOutOf = std::min<unsigned long long>(f.endsLeftOutOf + r.open, 1ull << 62);
+        }
         if (r.count > g_maxEndCombos || fed + r.count > g_maxEndCombos) {
             pairwise = true;
         }
@@ -4984,25 +5382,31 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
     if (pairwise) {
         f.endsPairwiseOf = every;
     }
-    for (const Report &r : reports) {
-        const std::vector<std::vector<s32>> &values = r.values;
-        if (pairwise) {
-            const std::vector<std::vector<s32>> rows = PairwiseEnds(values, r.lo, r.hi);
-            if (combos.size() + rows.size() > g_maxEndCombos) {
-                f.endsTooMany = std::max<unsigned long long>(f.endsTooMany, rows.size());
-                continue;
-            }
-            combos.insert(combos.end(), rows.begin(), rows.end());
-            continue;
+    // The values each argument can have in the table: the reports', and the paired arguments' cells' ends (below).
+    for (int a = s.endUnlisted ? 1 : 0; a < n; ++a) {
+        for (const Report &r : reports) {
+            combos.Values(a, r.values[static_cast<size_t>(a)]);
         }
-        const unsigned long long count = r.count;
+    }
+    for (int i = 0; f.paired && !reports.empty() && i < f.paired->argCount; ++i) {
+        std::vector<s32> ends;
+        for (int k = 0; k < f.paired->rowCount; ++k) {
+            const PairedValue &c = f.paired->rows[static_cast<size_t>(k) * static_cast<size_t>(f.paired->argCount) +
+                                                  static_cast<size_t>(i)];
+            ends.push_back(c.lo);
+            ends.push_back(c.hi);
+        }
+        combos.Values(f.paired->args[i], ends);
+    }
+    // Every combination of the values, the last argument's changing first.
+    const auto each = [n](const std::vector<std::vector<s32>> &values, unsigned long long count, const auto &feed) {
         std::vector<size_t> at(static_cast<size_t>(n), 0);
+        std::vector<s32> c(static_cast<size_t>(n));
         for (unsigned long long k = 0; k < count; ++k) {
-            std::vector<s32> c(static_cast<size_t>(n));
             for (int a = 0; a < n; ++a) {
                 c[static_cast<size_t>(a)] = values[static_cast<size_t>(a)][at[static_cast<size_t>(a)]];
             }
-            combos.push_back(std::move(c));
+            feed(c);
             for (int a = n - 1; a >= 0; --a) {
                 if (++at[static_cast<size_t>(a)] < values[static_cast<size_t>(a)].size()) {
                     break;
@@ -5010,6 +5414,28 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
                 at[static_cast<size_t>(a)] = 0;
             }
         }
+    };
+    for (const Report &r : reports) {
+        const std::vector<std::vector<s32>> &values = r.values;
+        if (pairwise) {
+            const std::vector<std::vector<s32>> rows = PairwiseEnds(values, r.lo, r.hi);
+            if (combos.Rows() + rows.size() > g_maxEndCombos) {
+                f.endsTooMany = std::max<unsigned long long>(f.endsTooMany, rows.size());
+                continue;
+            }
+            for (const std::vector<s32> &c : rows) {
+                combos.Add(c);
+            }
+            continue;
+        }
+        // The same end values as an earlier report's: the same combinations, which the unique below would take out again.
+        // Left out here, because the program's address space is short (many reports of one save have equal ranges).
+        const Report *const end = &r;
+        if (std::any_of(static_cast<const Report *>(reports.data()), end,
+                        [&values](const Report &earlier) { return earlier.values == values; })) {
+            continue;
+        }
+        each(values, r.count, [&combos](const std::vector<s32> &c) { combos.Add(c); });
     }
     // Paired arguments: besides the combinations above, each report's end values with the paired arguments one of the
     // rows. A row's range of values (a cell lo .. hi) gives its two ends and the report's end values of that argument
@@ -5092,64 +5518,52 @@ void PrepareEnds(Fn &f, const RunConfig &cfg)
             for (const auto &v : values) {
                 count = std::min<unsigned long long>(count * v.size(), g_maxEndCombos + 1);
             }
-            std::vector<std::vector<s32>> rows;
-            if (combos.size() + count <= g_maxEndCombos) {
-                std::vector<size_t> at(static_cast<size_t>(n), 0);
-                for (unsigned long long k = 0; k < count; ++k) {
-                    std::vector<s32> c(static_cast<size_t>(n));
-                    for (int a = 0; a < n; ++a) {
-                        c[static_cast<size_t>(a)] = values[static_cast<size_t>(a)][at[static_cast<size_t>(a)]];
-                    }
-                    rows.push_back(std::move(c));
-                    for (int a = n - 1; a >= 0; --a) {
-                        if (++at[static_cast<size_t>(a)] < values[static_cast<size_t>(a)].size()) {
-                            break;
-                        }
-                        at[static_cast<size_t>(a)] = 0;
-                    }
-                }
-            }
-            else {
-                f.pairedPairwise = true;
-                rows = PairwiseEnds(values, lo, hi);
-                if (combos.size() + rows.size() > g_maxEndCombos) {
-                    f.pairedTooMany = std::max<unsigned long long>(f.pairedTooMany, rows.size());
-                    continue;
-                }
-            }
-            for (std::vector<s32> &c : rows) {
+            const auto put = [&combos, &subValue, p](std::vector<s32> c) {
                 const int row = c[static_cast<size_t>(p->args[0])];
                 for (int i = 0; i < p->argCount; ++i) {
                     c[static_cast<size_t>(p->args[i])] = subValue(row, i);
                 }
-                combos.push_back(std::move(c));
+                combos.Add(c);
+            };
+            if (combos.Rows() + count <= g_maxEndCombos) {
+                each(values, count, put);
+            }
+            else {
+                f.pairedPairwise = true;
+                const std::vector<std::vector<s32>> rows = PairwiseEnds(values, lo, hi);
+                if (combos.Rows() + rows.size() > g_maxEndCombos) {
+                    f.pairedTooMany = std::max<unsigned long long>(f.pairedTooMany, rows.size());
+                    continue;
+                }
+                for (const std::vector<s32> &c : rows) {
+                    put(c);
+                }
             }
         }
     }
-    std::sort(combos.begin(), combos.end());
-    combos.erase(std::unique(combos.begin(), combos.end()), combos.end());
+    if (combos.Bad()) {
+        s.Fail(std::string(f.reg->name) + ": the table of its end values could not hold one of them");
+        combos.Start(n);
+    }
+    combos.SortUnique();
     if (p) {
-        f.endPaired.assign(combos.size(), 0);
-        f.endFaultUnpaired.assign(combos.size(), 0);
-        for (size_t k = 0; k < combos.size(); ++k) {
+        f.endPaired.assign(combos.Rows(), 0);
+        f.endFaultUnpaired.assign(combos.Rows(), 0);
+        for (size_t k = 0; k < combos.Rows(); ++k) {
             for (int row = 0; row < p->rowCount && !f.endPaired[k]; ++row) {
                 bool same = true;
                 for (int i = 0; i < p->argCount && same; ++i) {
-                    const s32 v = combos[k][static_cast<size_t>(p->args[i])];
+                    const s32 v = combos.At(k, p->args[i]);
                     same = cell(row, i).lo <= v && v <= cell(row, i).hi;
                 }
                 f.endPaired[k] = same;
             }
         }
     }
-    f.endValues.clear();
-    for (const auto &c : combos) {
-        f.endValues.insert(f.endValues.end(), c.begin(), c.end());
-    }
-    f.endCompared.assign(combos.size(), 0);
-    f.endFaultOutside.assign(combos.size(), 0);
-    f.endInside.assign(combos.size(), 0);
-    f.endInDomain.assign(combos.size(), 0);
+    f.endCompared.assign(combos.Rows(), 0);
+    f.endFaultOutside.assign(combos.Rows(), 0);
+    f.endInside.assign(combos.Rows(), 0);
+    f.endInDomain.assign(combos.Rows(), 0);
     f.endsOutByState.assign(cfg.snapshots.size() + 1, 0);
 }
 
@@ -5172,7 +5586,7 @@ void RunEnds(Session &s, Fn &f)
         }
         bool inside = true;
         for (int a = 0; a < n; ++a) {
-            const s32 v = f.endValues[k * static_cast<size_t>(n) + static_cast<size_t>(a)];
+            const s32 v = f.endValues.At(k, a);
             if (a < f.reg->convention.args) {
                 in.args[a] = a < kMaxArgs && f.entries[a] ? EntryValue(*f.entries[a], v) : v;
             }
@@ -5249,9 +5663,14 @@ void CheckNoThisRange(Session &s);
 // The game layer's ThisObjects and BufferArgs onto the functions of the run, each checked (a mistake there must not
 // pass as faults on both sides or as inputs nobody compares): a row naming no registration of the build, objects for a
 // function that is not __thiscall, rows out of order or overlapping, an object outside the exe's writable sections, a
-// buffer argument the function does not have, a buffer for this besides objects.
+// buffer argument the function does not have, a buffer for this besides objects or marked writeOnly.
 void Declare(Session &s, const RunConfig &cfg)
 {
+    for (const BufferArg &b : cfg.bufferArgs) {
+        if (b.arg == -1 && b.writeOnly) {
+            s.Fail(std::string(b.name) + ": this as a caller buffer is always compared by what is in it (writeOnly)");
+        }
+    }
     const auto known = [&](const char *name) {
         for (const Replaced *r : cfg.registrations) {
             if (std::strcmp(r->name, name) == 0) {
@@ -5550,6 +5969,58 @@ void DeclareRanges(Session &s, const RunConfig &cfg)
     }
 }
 
+// Whether what a run still takes once everything is read can be had: the two records of a call's entries, and room for
+// everything small. Tried, not computed: the free address space is in pieces. extra: a test switch.
+bool RoomLeft(unsigned long long extra)
+{
+    if (extra > 0x7fffffffu) {
+        return false;
+    }
+    const DWORD record = static_cast<DWORD>(g_maxEvents * sizeof(Event)) + (1u << 16);
+    void *got[3] = {};
+    bool all = true;
+    int k = 0;
+    for (DWORD n : {record, record, (4u << 20) + static_cast<DWORD>(extra)}) {
+        got[k] = VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        all = all && got[k++];
+    }
+    for (void *p : got) {
+        if (p) {
+            VirtualFree(p, 0, MEM_RELEASE);
+        }
+    }
+    return all;
+}
+
+// The largest free piece of this process's address space, in MB.
+unsigned LargestFreeMb()
+{
+    SYSTEM_INFO si{};
+    GetSystemInfo(&si);
+    const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(si.lpMaximumApplicationAddress);
+    std::size_t most = 0;
+    MEMORY_BASIC_INFORMATION m{};
+    for (std::uintptr_t a = 0; a < end && VirtualQuery(reinterpret_cast<void *>(a), &m, sizeof(m));) {
+        if (m.State == MEM_FREE) {
+            most = std::max<std::size_t>(most, m.RegionSize);
+        }
+        const std::uintptr_t next = reinterpret_cast<std::uintptr_t>(m.BaseAddress) + m.RegionSize;
+        if (next <= a) {
+            break;
+        }
+        a = next;
+    }
+    return static_cast<unsigned>(most >> 20);
+}
+
+// Memory that cannot be had ends the run with a verdict (without this the program ended without a word).
+void OutOfMemory()
+{
+    std::printf("OFFLINE: INVALID (this program ran out of address space)\n");
+    std::fflush(stdout);
+    ExitProcess(3);
+}
+
 void RunFunctions(Session &s, const RunConfig &cfg)
 {
     Declare(s, cfg);
@@ -5680,13 +6151,13 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             st->buckets.assign(static_cast<size_t>(kSlots) * kBuckets, 0);
         }
         if (!s.coverage) {
-            PrepareEnds(f, cfg);
+            PrepareEnds(s, f, cfg);
         }
     }
     s.importReached.assign(g_imports.size(), 0);
     s.importEnded.assign(g_imports.size(), 0);
     // A larger run: each function's declared memory where it lies now, and its arguments that are record numbers (each
-    // a stack argument of the function; a function without one is not for this run).
+    // a stack argument of the function, or none: a row with -1; a function without a row is not for this run).
     for (Fn &f : s.fns) {
         if (!s.larger) {
             break;
@@ -5700,7 +6171,9 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             if (std::strcmp(l.name, f.reg->name) != 0) {
                 continue;
             }
-            if (l.arg < 0 || l.arg >= f.reg->convention.args || l.arg >= kMaxArgs || l.count < 1 || l.shift < l.count) {
+            if (l.arg < -1 ||
+                (l.arg >= 0 &&
+                 (l.arg >= f.reg->convention.args || l.arg >= kMaxArgs || l.count < 1 || l.shift < l.count))) {
                 s.Fail(std::string("the record number of ") + l.name + ": argument " + std::to_string(l.arg) +
                        " (from 0) of " + std::to_string(f.reg->convention.args) + ", count " + std::to_string(l.count) +
                        ", shift " + std::to_string(l.shift));
@@ -5708,8 +6181,8 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             f.largerArgs.push_back(l);
         }
         if (f.largerArgs.empty()) {
-            s.Fail(std::string(f.reg->name) + ": compared in the larger layout without an argument that is a record "
-                                              "number");
+            s.Fail(std::string(f.reg->name) + ": compared in the larger layout without a row of the list for it (an "
+                                              "argument that is a record number, or none)");
         }
     }
     // The first bytes of every registration, before anything runs.
@@ -5720,6 +6193,32 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             s.Fail(std::string(f.reg->name) + ": the first bytes at " + Hex(f.reg->address) +
                    " are not the registration's");
         }
+    }
+    for (const std::string &name : s.tryOut) {
+        bool known = false;
+        for (Fn &f : s.fns) {
+            if (name == f.reg->name) {
+                known = f.tryOut = true;
+            }
+        }
+        for (const Replaced *r : cfg.registrations) {
+            known = known || name == r->name; // (compared by another process of the same run)
+        }
+        if (!known) {
+            s.Fail("a try-out of " + name + ", which is no registration of the build");
+        }
+    }
+    for (Fn &f : s.fns) {
+        for (int k = 0; k < f.reg->calls.count; ++k) {
+            f.oursCallee = f.oursCallee || f.reg->calls.list[k].kind == CalleeKind::kOurs;
+        }
+    }
+    if (!s.invalid.empty()) {
+        return;
+    }
+    if (!RoomLeft(s.roomExtra)) {
+        s.Fail("not enough address space left for the comparison (the largest free piece " +
+               std::to_string(LargestFreeMb()) + " MB): nothing was compared");
     }
     if (!s.invalid.empty()) {
         return;
@@ -5755,6 +6254,9 @@ void RunFunctions(Session &s, const RunConfig &cfg)
             }
             if (!s.invalid.empty() || s.reproDone) {
                 break;
+            }
+            if (s.TryOutDone(f, pass == 1)) {
+                continue;
             }
             prepare(f, phaseIndex);
             s.allOurs = pass == 1;
@@ -5986,6 +6488,7 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
         return v;
     }
     s.larger = !o.largerArgs.empty();
+    s.SetPast(o.largerOld, o.largerPast);
     s.skipRestoreOnce = o.skipRestoreOnce;
     s.breakSentinel = o.breakSentinel;
     s.dropPatches = o.dropPatches;
@@ -5994,6 +6497,10 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     s.noAllOurs = o.noAllOurs;
     s.noLeadToOurs = o.noLeadToOurs;
     s.losePatchAt = o.losePatchAt;
+    s.tryOut = o.tryOut;
+    s.roomExtra = o.roomExtra;
+    s.skewPatch = o.skewPatch;
+    s.endUnlisted = o.endUnlisted;
     s.inputMode = o.generic ? 1 : 0;
     if (!s.arena) {
         // As in a real run: without the memory after the image (or with memory in the gap before it) nothing is
@@ -6099,7 +6606,8 @@ void Usage()
         "                       [--report <file.json>] [--seed <n>] [--scale <n>] [--only <switch>] [--timeout <ms>]\n"
         "                       [--repro <switch> <phase> <input> [--save <file>]] [--max-seconds <n>]\n"
         "                       [--coverage] [--inputs own|generic|generic-wide|code] [--far] [--no-all-ours] [--stop-after <n>]\n"
-        "                       [--max-events <n>] [--list-registrations] [--larger]\n"
+        "                       [--max-events <n>] [--list-registrations] [--larger] [--try-out <switch>[,<switch>]...]\n"
+        "                       [--game-reports-from <file>]\n"
         "       offline_compare --self-test\n"
         "       offline_compare --hang-test\n"
         "--only takes one switch or several with commas. --coverage measures which of the original's code the\n"
@@ -6108,8 +6616,15 @@ void Usage()
         "write anywhere, this program's memory included; for finding out why a run does not end). --max-seconds ends a run that does not end (default 7200; the run is INVALID).\n"
         "--max-events is how many callee entries and import calls one call's record holds (default 65536); a call\n"
         "that makes more makes the run INVALID.\n"
+        "--game-reports-from names a UTF-8 file that lists the game's reports: \"game reports: <n>\", then n lines, a path\n"
+        "each (as --game-report for each, in that order; no limit on their number).\n"
+        "--try-out is for trying a deliberately wrong build: the inputs of the functions named end as soon as each is\n"
+        "caught (a difference, and for one that calls others an entry into a callee of ours; the other functions run to\n"
+        "their ends). Its last line is TRY-OUT: ..., the exit code 10 more than the verdict's: it is no evidence.\n"
         "--larger compares the game layer's list for it with the tables moved into the larger layout and record\n"
         "numbers past the game's counts (no --snapshot, --game-report, --coverage, --far, --inputs, --trial).\n"
+        "--larger-break run|counts tests its checks: the move given no memory, or the tables moved with the\n"
+        "game's own counts (each must end INVALID).\n"
         "       offline_compare --exe <the game's exe> --trial <address>:<cdecl|stdcall|thiscall>:<n>\n"
         "                       [--trial-patch <address>:<old hex>:<new hex>] [--trial-pointer <argument>:<size>]...\n"
         "                       [--trial-cover <address>]... [--model <dll>!<function>=<value>]... (and the above)\n"
@@ -6358,6 +6873,72 @@ bool WriteText(const std::wstring &path, const std::string &text)
     return ok && w == text.size() && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
 }
 
+} // namespace
+
+bool RegionHasByte(const Region &r, DWORD a)
+{
+    if (a < r.address) {
+        return false;
+    }
+    const DWORD off = a - r.address;
+    return r.stride ? (off / r.stride < r.count && off % r.stride < r.size) : off < r.size;
+}
+
+bool RegionHasPage(const Region &r, DWORD page)
+{
+    // Records with bytes between them that are not declared: asked byte by byte.
+    if (r.stride > r.size) {
+        return false;
+    }
+    const unsigned long long bytes = r.stride ? static_cast<unsigned long long>(r.stride) * r.count : r.size;
+    return page >= r.address && static_cast<unsigned long long>(page - r.address) + kPage <= bytes;
+}
+
+bool ParseReportList(const std::vector<std::uint8_t> &b, std::vector<std::wstring> *reports, std::string *why)
+{
+    std::vector<std::string> lines;
+    std::string line;
+    for (u8 c : b) {
+        if (c == '\n') {
+            lines.push_back(line);
+            line.clear();
+        }
+        else if (c != '\r') {
+            line += static_cast<char>(c);
+        }
+    }
+    const std::string head = "game reports: ";
+    if (!line.empty() || lines.empty() || lines[0].rfind(head, 0) != 0 ||
+        lines[0].substr(head.size()) != std::to_string(lines.size() - 1) || lines.size() < 2) {
+        *why = "it is not \"game reports: <n>\" and n lines";
+        return false;
+    }
+    for (size_t i = 1; i < lines.size(); ++i) {
+        const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, lines[i].data(),
+                                          static_cast<int>(lines[i].size()), nullptr, 0);
+        if (n <= 0) {
+            *why = "line " + std::to_string(i + 1) + " is empty or not UTF-8";
+            return false;
+        }
+        std::wstring w(static_cast<size_t>(n), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, lines[i].data(), static_cast<int>(lines[i].size()), w.data(), n);
+        reports->push_back(w);
+    }
+    return true;
+}
+
+namespace {
+
+bool ReadReportList(const std::wstring &path, std::vector<std::wstring> *reports, std::string *why)
+{
+    std::vector<u8> b;
+    if (!ReadFileBytes(path, &b)) {
+        *why = "it cannot be read";
+        return false;
+    }
+    return ParseReportList(b, reports, why);
+}
+
 int RunReal(const Game &game, const std::vector<std::wstring> &args)
 {
     std::wstring exe, report, only, save;
@@ -6368,7 +6949,12 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     int reproPhase = -1;
     long reproSeq = -1;
     bool coverage = false, farInputs = false, noAllOurs = false, listRegistrations = false, largerRun = false;
+    // --larger-break: a test of the checks before a larger run (run: the move is given too little memory and fails;
+    // counts: the tables moved with the game's own counts). Either must end the run INVALID.
+    int largerBreak = 0;
     long stopAfter = 0;
+    std::vector<std::string> tryOut;
+    bool roomBreak = false;
     int inputMode = 0;
     std::vector<ImportModel> models;
     std::vector<std::string> modelNames;
@@ -6476,6 +7062,23 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         else if (a == L"--exe") exe = next();
         else if (a == L"--snapshot") snaps.push_back(next());
         else if (a == L"--game-report") reports.push_back(next());
+        else if (a == L"--game-reports-from") {
+            const std::wstring from = next();
+            std::string why;
+            if (!ReadReportList(from, &reports, &why)) {
+                std::printf("OFFLINE: INVALID (the list of the game's reports %s: %s)\n", Narrow(from).c_str(), why.c_str());
+                return 3;
+            }
+        }
+        else if (a == L"--room-break") roomBreak = true; // (a test: more memory asked for than there can be)
+        else if (a == L"--try-out") {
+            const std::string t = Narrow(next());
+            for (size_t from = 0; from <= t.size();) {
+                const size_t comma = std::min(t.find(',', from), t.size());
+                tryOut.push_back(t.substr(from, comma - from));
+                from = comma + 1;
+            }
+        }
         else if (a == L"--report") report = next();
         else if (a == L"--seed") seed = static_cast<unsigned>(std::wcstoul(next().c_str(), nullptr, 10));
         else if (a == L"--scale") scale = std::max(1, static_cast<int>(std::wcstol(next().c_str(), nullptr, 10)));
@@ -6493,6 +7096,10 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         else if (a == L"--coverage") coverage = true;
         else if (a == L"--list-registrations") listRegistrations = true;
         else if (a == L"--larger") largerRun = true;
+        else if (a == L"--larger-break") {
+            const std::wstring b = next();
+            largerBreak = b == L"run" ? 1 : b == L"counts" ? 2 : -1;
+        }
         else if (a == L"--far") farInputs = true;
         else if (a == L"--no-all-ours") noAllOurs = true;
         else if (a == L"--stop-after") stopAfter = std::wcstol(next().c_str(), nullptr, 10);
@@ -6523,6 +7130,18 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         Usage();
         return 4;
     }
+    if (!tryOut.empty() && (coverage || farInputs || inputMode || noAllOurs || stopAfter || g_trial.on ||
+                            !reproName.empty())) {
+        std::printf("--try-out takes no --coverage, --far, --inputs, --no-all-ours, --stop-after, --trial or "
+                    "--repro\n");
+        Usage();
+        return 4;
+    }
+    std::set_new_handler(&OutOfMemory);
+    if (roomBreak) {
+        void *volatile all = ::operator new(0x7ff00000);
+        ::operator delete(all);
+    }
     const auto cfgOwned = std::make_unique<RunConfig>();
     RunConfig &cfg = *cfgOwned;
     cfg.exeSha = game.exeSha256;
@@ -6544,6 +7163,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     // --larger: the tables moved into the memory after the arena before anything else reads the image (the committed
     // and the loaded state are the moved ones); the old places and the room nobody uses hold the pattern.
     DWORD largerBytes = 0;
+    std::vector<std::pair<DWORD, DWORD>> largerOld, largerPast;
     if (largerRun) {
         std::string refuse;
         if (!game.larger) {
@@ -6554,6 +7174,9 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         }
         else if (coverage || farInputs || inputMode || g_trial.on || !save.empty()) {
             refuse = "--larger takes no --coverage, --far, --inputs, --trial or --save";
+        }
+        else if (largerBreak < 0) {
+            refuse = "--larger-break takes run or counts";
         }
         if (!refuse.empty()) {
             std::printf("%s\n", refuse.c_str());
@@ -6571,14 +7194,14 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         }
         std::memset(reinterpret_cast<void *>(static_cast<std::uintptr_t>(at)), 0xcd, largerBytes);
         g_largerAt = at;
-        g_largerBytes = largerBytes;
+        g_largerBytes = largerBreak == 1 ? 0 : largerBytes; // (--larger-break run: nothing to move into)
         core::relocate::SetReserveForTest(&LargerReserve);
         std::string lwhy;
-        const bool moved = game.larger->prepare(&lwhy);
+        const bool moved = game.larger->prepare(largerBreak == 2, &lwhy);
         core::relocate::SetReserveForTest(nullptr);
         if (!moved) {
             std::printf("OFFLINE: INVALID (%s; 0x%lx bytes asked for, 0x%lx reserved)\n", lwhy.c_str(), g_largerAsked,
-                        largerBytes);
+                        g_largerBytes);
             return 3;
         }
         if (core::site::g_movedCount <= 0 || core::site::g_movedNewLow < at ||
@@ -6593,6 +7216,16 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
                 return 3;
             }
             std::memset(reinterpret_cast<void *>(static_cast<std::uintptr_t>(r.from)), 0xcd, r.to - r.from);
+            // The old place, and the room past the copied records (what the game has room for now beyond its own).
+            largerOld.push_back({r.from, r.to});
+            const DWORD copied = r.to - r.from, room = core::site::g_rangeRoom ? core::site::g_rangeRoom[i] : copied;
+            if (room > copied) {
+                largerPast.push_back({r.from + r.shift + copied, r.from + r.shift + room});
+            }
+        }
+        if (largerPast.empty()) {
+            std::printf("OFFLINE: INVALID (no moved table has room past the game's records)\n");
+            return 3;
         }
     }
     cfg.reserved = ReservedSummary();
@@ -6673,6 +7306,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
             return 3;
         }
         s.larger = true;
+        s.SetPast(largerOld, largerPast);
         s.renumber = game.larger->renumber;
         cfg.largerArgs.assign(game.larger->args, game.larger->args + game.larger->argCount);
     }
@@ -6686,6 +7320,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     s.farInputs = farInputs;
     s.noAllOurs = noAllOurs;
     s.stopAfter = stopAfter;
+    s.tryOut = tryOut;
     s.inputMode = inputMode;
     g_session = &s;
     if (!s.arena) {
@@ -6881,6 +7516,9 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
                         noAllOurs ? " without the pass where every registration is ours;" : "",
                         stopAfter ? " a function's inputs end after its first differences;" : "");
         }
+        if (!tryOut.empty()) {
+            std::printf("this run: a try-out, NOT EVIDENCE: the inputs of a named function end once it is caught\n");
+        }
         if (largerRun) {
             std::printf("this run: the tables in the larger layout, %d moved ranges at 0x%lx .. 0x%lx (0x%lx bytes "
                         "watched from 0x%lx); before each call the state renumbered and the record numbers among the "
@@ -6938,12 +7576,8 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     if (trialCode >= 0) {
         return trialCode;
     }
-    switch (v.kind) {
-    case Verdict::kSame: return 0;
-    case Verdict::kDifferent: return 1;
-    case Verdict::kIncomplete: return 2;
-    default: return 3;
-    }
+    const int code = v.kind == Verdict::kSame ? 0 : v.kind == Verdict::kDifferent ? 1 : v.kind == Verdict::kIncomplete ? 2 : 3;
+    return tryOut.empty() ? code : 10 + code;
 }
 
 } // namespace

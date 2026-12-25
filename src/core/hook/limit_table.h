@@ -17,6 +17,9 @@
 //     move. The memory a replaced function declares (core/reimpl Region) is such a constant: it keeps the game's own
 //     address and count (kSomeTable.address, kSomeTable.count), which core/reimpl maps when it uses them.
 //   - A table that does not move needs none of this; its address never goes through Map().
+//   - At() maps the sum once more, by its value. The new place is so far from the old one that no 16-bit number brings
+//     the sum back there, nor one with a second one inside the record (core/hook/relocate.h, Table::entry); a 32-bit
+//     number that is broken still can.
 #pragma once
 
 #include "core/hook/site.h"

@@ -164,6 +164,37 @@ void Recycle()
     Check(!sf::Openable("caf?", 50) && !sf::Openable("a*", 50), "not openable: '?' or '*' (a name the listing could not spell)");
 }
 
+// The shell's parts loaded ahead: its own empty file made and gone again, every time it is asked for, nobody else's file touched.
+void RecycleBinAhead()
+{
+    const char *const dir = "test_save_files_ahead\\", *const file = "test_save_files_ahead\\recycle_bin.tmp";
+    auto there = [&] { return GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES; };
+    sf::SetRecycleBinAheadForTest(false);
+    sf::LoadRecycleBinAhead(dir);
+    Check(!sf::WaitForRecycleBinAhead(0), "ahead: switched off: nothing started");
+    sf::SetRecycleBinAheadForTest(true);
+    sf::LoadRecycleBinAhead(dir); // the folder is not there
+    Check(sf::WaitForRecycleBinAhead(60000), "ahead: a folder that is not there: ends by itself");
+    CreateDirectoryA("test_save_files_ahead", nullptr);
+    sf::LoadRecycleBinAhead(dir);
+    const bool loaded = GetModuleHandleA("propsys.dll") != nullptr;
+    Check(sf::WaitForRecycleBinAhead(60000) && !there(), "ahead: its file is gone again");
+    std::printf("  propsys.dll loaded: before the end %d, after %d\n", loaded,
+                GetModuleHandleA("propsys.dll") != nullptr);
+    HANDLE h = CreateFileA(file, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    CloseHandle(h);
+    sf::LoadRecycleBinAhead(dir);
+    Check(sf::WaitForRecycleBinAhead(60000) && !there(), "ahead: again, over an empty one an earlier run left: gone");
+    h = CreateFileA(file, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD wrote = 0;
+    WriteFile(h, "x", 1, &wrote, nullptr);
+    CloseHandle(h);
+    sf::LoadRecycleBinAhead(dir);
+    Check(sf::WaitForRecycleBinAhead(60000) && there(), "ahead: a file of that name with something in it: left alone");
+    DeleteFileA(file);
+    Check(RemoveDirectoryA("test_save_files_ahead"), "ahead: nothing left in the folder");
+}
+
 // Only with --recycle (by hand: it puts one small file into the user's Recycle Bin): a relative path recycled.
 void RecycleForReal()
 {
@@ -184,6 +215,7 @@ int main(int argc, char **argv)
     Listing();
     Dates();
     Recycle();
+    RecycleBinAhead();
     if (argc > 1 && std::strcmp(argv[1], "--recycle") == 0) {
         RecycleForReal();
     }

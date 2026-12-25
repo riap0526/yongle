@@ -10,8 +10,8 @@ constexpr std::uint64_t kValuesHash = 0x3261dbba42d0c3eeULL;
 constexpr DWORD kSlack = 0x10; // the farthest a field's value lies outside its table, rounded up
 
 const core::relocate::Table kTables[] = {
-    {"route_paths", 0x10345c0, 0x10ae6e0}, // 1000 x 500 bytes
-    {"route_figures", 0x10ae6e0, 0x10aeeb0}, // 1000 x 2 bytes
+    {"route_paths", 0x10345c0, 0x10ae6e0, 500}, // 1000 x 500 bytes
+    {"route_figures", 0x10ae6e0, 0x10aeeb0, 2}, // 1000 x 2 bytes
 };
 
 const core::site::MovedField kFields[] = {

@@ -1,6 +1,7 @@
 // Our Load / Save / Delete window (Yongle and Pericles), in place of the games' small file dialog: a list of the saves
 // with a scroll bar (the wheel too), the file's name and when it was saved on the right (room for a preview later),
-// a filter (Load, Delete) or the name (Save) above the list, a sort button and the action and Cancel buttons below.
+// a filter (Load, Delete) or the name (Save) above the list, a sort button and the action and Cancel buttons below;
+// in Load, for a file the owner offers it for, an export button before the action button (SetExport).
 // Laid out in the options window's coordinates (the game's 640 x 480 dialog origin), larger than it: 800 x 576
 // starting 80 left of and 48 above that origin, so it fits a 1024 x 768 screen.
 //
@@ -37,6 +38,15 @@ struct SaveTexts {
     std::string noPreview;   // the selected file has no preview
     std::string population;  // the preview's labels before the numbers
     std::string funds;
+    std::string exportAction; // the export button (Load only, for a file the owner offers it for)
+};
+
+// The export button for the selected file (Load only), as the owner has it now: shown, usable, and why not (a
+// tooltip on the button).
+struct SaveExport {
+    bool offered = false;
+    bool enabled = false;
+    std::string note;
 };
 
 // RGB565 pixels (0xf81f transparent), owned by the caller.
@@ -60,10 +70,10 @@ struct Clipboard {
 
 // What the window wants done (taken by the owner, see Take).
 struct SaveRequest {
-    enum Kind { None, Close, Confirm, Delete, SortChanged } kind = None;
+    enum Kind { None, Close, Confirm, Delete, SortChanged, Export } kind = None;
     SaveMode mode = SaveMode::Load;
-    std::string name; // Confirm: the name (no extension); Delete: the file's own name (with its extension)
-    std::string file; // Confirm in Load: the chosen file's own name (with its extension)
+    std::string name; // Confirm, Export: the name (no extension); Delete: the file's own name (with its extension)
+    std::string file; // Confirm in Load, Export: the chosen file's own name (with its extension)
 };
 
 class SaveWindow {
@@ -86,6 +96,8 @@ public:
         fundsIcon_ = funds;
     }
     void SetPreview(SavePreview p) { preview_ = std::move(p); }
+    void SetExport(SaveExport e) { export_ = std::move(e); }
+    const SaveExport &Export() const { return export_; }
 
     // Opens in a mode with the saves folder's files (already listed), sorted by order. name: Save's starting name.
     void Open(SaveMode mode, std::vector<save_files::Entry> files, save_files::Order order, const std::string &name);
@@ -94,6 +106,9 @@ public:
     // The list scrolled to start at row first (as far as it goes), the selected row still shown: opened again after a
     // declined save, the list stays where the player left it.
     void ShowFrom(int first);
+    // The row of this file (its own name with its extension) selected, when it is shown (opened again after an
+    // export: the same file).
+    void SelectFile(const std::string &file);
     // A line in place of the title until the next key or click (a file not there, a delete that did not happen).
     void ShowMessage(const std::string &text) { message_ = text; }
     // The font of that line (the game's own dialog shows its message in red, or in its title font).
@@ -130,6 +145,8 @@ public:
     void Draw(Painter &p, unsigned nowMs = 0);
     // The preview on the right (SetPreview), drawn after Draw (the owner guards it on its own).
     void DrawPreview(Painter &p);
+    // Why the export button does nothing, beside the cursor while it is on the button: over all the rest, so last.
+    void DrawTooltip(Painter &p, unsigned nowMs);
     // Where the preview's parts go (window coordinates), for the offline test.
     struct PreviewPlaces {
         int room = 0;     // the minimap's room's top (kMapRoom square, centred on the right side)
@@ -142,7 +159,7 @@ public:
     void Touch(unsigned nowMs) { caretMs_ = nowMs; } // a key or a click: the cursor shown from now
 
 private:
-    enum class Hit { None, Box, Clear, Row, ArrowUp, ArrowDown, Track, Thumb, Sort, Action, Cancel };
+    enum class Hit { None, Box, Clear, Row, ArrowUp, ArrowDown, Track, Thumb, Sort, Action, Cancel, Export };
     struct HitAt {
         Hit hit = Hit::None;
         int row = -1;   // Row: the shown row
@@ -157,7 +174,9 @@ private:
     int MaxFirst() const;
     int ThumbY() const;
     bool ActionEnabled() const;
+    bool ExportShown() const;
     void DoAction();
+    void DoExport();
     void ToggleSort();
     void Request(SaveRequest::Kind kind, std::string name = std::string());
     void Edit(); // after the box changed: Load / Delete filter, Save picks a file of that name
@@ -184,9 +203,14 @@ private:
     Clipboard clipboard_;
     PixelsRef populationIcon_, fundsIcon_;
     SavePreview preview_;
+    SaveExport export_;
+    int exportW_ = 240; // the export button's width, from its text at the last Draw
     int selected_ = -1, first_ = 0;
     std::string message_;
     HitAt hover_, pressed_;
+    int mouseX_ = 0, mouseY_ = 0;
+    bool onTip_ = false;    // the cursor was on the button at the last DrawTooltip, since tipMs_
+    unsigned tipMs_ = 0;
     bool dragging_ = false;
     int dragOffset_ = 0;
     int lastClickRow_ = -1;
