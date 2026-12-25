@@ -1,5 +1,5 @@
-// Yongle's larger tables, at the exe's entry point before any hook (core/hook/relocate.h). Off unless the environment
-// asks for it.
+// Yongle's larger tables, at the exe's entry point before any hook (core/hook/relocate.h). Every player gets them; the
+// game's own counts only when a test asks for them.
 //
 // Only the two route tables move (route_paths 0x10345c0, 1,000 x 500 bytes, and route_figures 0x10ae6e0, 1,000 x 2,
 // one right after the other): to memory of our own with room for 4,000 routes. The building list and the figure list
@@ -15,6 +15,7 @@
 #include "games/emperor/relocation.h"
 
 #include "games/emperor/larger_tables.h"
+#include "games/emperor/save_svx.h"
 
 #include "core/log.h"
 #include "core/platform/exe_identity.h"
@@ -93,7 +94,7 @@ core::relocate::Mode Requested(bool *capped)
     if (*capped) {
         return Mode::kEnlarged;
     }
-    const Mode mode = core::relocate::Requested(Mode::kOff); // the game's own counts unless a test asks
+    const Mode mode = core::relocate::Requested(Mode::kEnlarged); // the game's own counts only when a test asks
     switch (mode) {
     case Mode::kOff:
     case Mode::kEnlarged:
@@ -115,15 +116,26 @@ extern "C" void emperor_before_hooks(int at_exe_entry)
     using core::relocate::Mode;
     bool capped = false;
     const Mode mode = emperor::relocation::Requested(&capped);
+    const bool ours = emperor::save_svx::Wanted() && core::exe::Tested(); // our own save format, with or without them
     if (mode == Mode::kOff) {
+        if (ours) {
+            emperor::save_svx::Attach(false, true);
+        }
         return;
     }
     const bool counts = mode == Mode::kEnlarged || mode == Mode::kEnlargedGuarded;
-    if (counts && at_exe_entry && core::exe::Tested() && !emperor::larger_tables::SitesMatch()) {
+    const bool wanted = !counts || !at_exe_entry || !core::exe::Tested() ||
+                        (emperor::larger_tables::SitesMatch() && (!ours || emperor::save_svx::SitesMatch()));
+    if (!wanted) {
         core_log("limit tables: nothing moved: a place the larger tables need does not match");
-        return;
     }
-    if (core::relocate::Run(kPlan, mode, at_exe_entry != 0, core::exe::Tested()) && counts) {
-        emperor::larger_tables::Attach(capped);
+    if (wanted && core::relocate::Run(kPlan, mode, at_exe_entry != 0, core::exe::Tested()) && counts) {
+        const bool saves = emperor::larger_tables::Attach(capped, !ours);
+        if (ours) {
+            emperor::save_svx::Attach(true, saves);
+        }
+    }
+    else if (ours) {
+        emperor::save_svx::Attach(false, true);
     }
 }

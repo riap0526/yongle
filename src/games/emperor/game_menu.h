@@ -19,6 +19,12 @@ bool Available(); // the confirmations and the game's functions are there (bytes
 bool OkBoxMatches();
 void OkBox(const char *title, const char *text);
 
+// The game's own question before saving over a file ("File Exists", its texts and its box; game thread, outside the
+// input pass: the box runs a loop of its own). True only for Yes. AskSaveOverMatches: the box's bytes are the expected
+// ones (whatever the state of the above).
+bool AskSaveOverMatches();
+bool AskSaveOver();
+
 // The keys translator's Esc (a WM_KEYDOWN of VK_ESCAPE): true when handled here (the game does not get it).
 bool Escape(LPARAM lparam);
 

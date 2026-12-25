@@ -300,6 +300,71 @@ void Drawing()
     Check(n.Find("Loading") != nullptr, "draw: the title again after the next key");
 }
 
+// What an export did: below the preview, clear of its last line and of the buttons; the title stays.
+void ExportMessage()
+{
+    const int funds = Make(co::SaveMode::Load).Places().table + 24, bottom = co::SaveWindow::kY + co::SaveWindow::kH - 41;
+    co::SaveWindow w = Make(co::SaveMode::Load);
+    w.ShowExportMessage("Exported.", false);
+    FakePainter one;
+    w.Draw(one);
+    const Drawn *m = one.Find("Exported.");
+    Check(m && m->font == co::Font::Normal && one.Find("Loading") && one.Find("Loading")->font == co::Font::Title,
+          "export message: an export that worked in the normal font, the title as it was");
+    Check(m && m->y >= funds + 24 && m->y + 20 <= bottom && m->x > one.Find("Filter")->x + 400,
+          "export message: on the right, between the funds and the buttons");
+    w.ShowExportMessage("Not exported.", true);
+    FakePainter bad;
+    w.Draw(bad);
+    Check(bad.Find("Not exported.") && bad.Find("Not exported.")->font == co::Font::Disabled && bad.Find("Loading"),
+          "export message: one that failed in the font of a button that does nothing");
+    auto linesOf = [&](const char *text) {
+        w.ShowExportMessage(text, false);
+        FakePainter p;
+        w.Draw(p);
+        std::vector<Drawn> found; // on the right, below the map's room
+        for (const auto &o : p.texts) {
+            if (o.y > funds - 100 && o.y < bottom && o.x > one.Find("Filter")->x + 400) {
+                found.push_back(o);
+            }
+        }
+        return found;
+    };
+    const std::vector<Drawn> lines =
+        linesOf("A message of so many words that it needs more than one line on the right side.");
+    Check(lines.size() == 2 && lines[0].y >= funds + 24 && lines[1].y == m->y && lines[1].y == lines[0].y + 24,
+          "export message: a long one in two lines, the last where a short one is");
+    const std::vector<Drawn> most =
+        linesOf("A message of so very many words that it would need a good many more than two lines on the right side of "
+                "the window, where the population and the funds are just above it and the buttons just below.");
+    Check(most.size() == 2 && most[0].y >= funds + 24 && most[1].y == m->y,
+          "export message: one that would need more than two lines ends after the second");
+    w.ShowExportMessage("Exported. The old .sav file is in the Recycle Bin.", false); // the last word alone is too long
+    FakePainter even;
+    w.Draw(even);
+    Check(even.Find("Exported. The old .sav file") && even.Find("is in the Recycle Bin."),
+          "export message: two lines of about the same length");
+    auto shown = [&] {
+        FakePainter p;
+        w.Draw(p);
+        return p.Find("Exported.") != nullptr;
+    };
+    w.ShowExportMessage("Exported.", false);
+    w.MouseMove(RowX(), RowY(3));
+    Check(shown(), "export message: the mouse moving leaves it");
+    w.MouseDown(RowX(), RowY(3), 1000);
+    Check(!shown(), "export message: gone at the next click");
+    w.ShowExportMessage("Exported.", false);
+    w.Key(0x28, false);
+    Check(!shown(), "export message: gone at the next key");
+    w.ShowExportMessage("Exported.", false);
+    w.Char('A');
+    Check(!shown(), "export message: gone at the next letter");
+    w.ShowExportMessage("Exported.", false);
+    w.Open(co::SaveMode::Load, Files(), sf::Order::Newest, "");
+    Check(!shown(), "export message: gone when the window opens again");
+}
+
 // Why the export button does nothing: only while the cursor is on it, as a tooltip within the window.
 void ExportTip()
 {
@@ -494,6 +559,7 @@ int main()
     SameName();
     Drawing();
     ExportTip();
+    ExportMessage();
     Clipboard();
     Preview();
     std::printf("%s (%d failure(s))\n", g_failures ? "FAILED" : "PASSED", g_failures);

@@ -3,6 +3,7 @@
 // short, wrong headers, versions and sizes refused.
 //
 //   test_save_preview                                   the checks above
+//   test_save_preview --counts <file...>              the lengths of each save's building and figure list
 //   test_save_preview --dump <dir> [--plain] <file...>  each file's preview as text into <dir>\<name>.tiles.txt
 //                                                       (--plain: without the walk); compared with the reference
 //                                                       reader's by hand, not part of the checks
@@ -11,6 +12,7 @@
 #include "games/emperor/save_preview.h"
 
 #include "core/options/save_preview_dump.h"
+#include "core/save/svx.h"
 #include "games/emperor/save_walk.h"
 
 #include <cstdint>
@@ -150,10 +152,77 @@ bool Read(const Bytes &f, sp::Preview *p, std::string *why)
     return es::Read(f.data(), f.size(), p, why, nullptr);
 }
 
+// A file of ours around the game's save, as games/emperor/save_svx writes one for a city past the game's counts.
+Bytes Ours(const Bytes &game, int saves = 1)
+{
+    namespace svx = core::save::svx;
+    svx::Header h;
+    h.flags = svx::kStaysLarge;
+    h.highest[0] = 4100;
+    std::vector<svx::Section> sections;
+    for (int i = 0; i < saves; ++i) {
+        sections.push_back(svx::Pack(svx::Kind::Blocks, 0, 0, 0, game.data(), game.size(), nullptr));
+    }
+    const Bytes routes(500 * 3, 7);
+    sections.push_back(svx::Pack(svx::Kind::Records, 0x10345c0, 500, 1000, routes.data(), routes.size(), nullptr));
+    return svx::Build(es::kSvxMark, h, sections);
+}
+
+bool SamePreview(const sp::Preview &a, const sp::Preview &b)
+{
+    bool same = a.funds == b.funds && a.population == b.population && a.year == b.year && a.month == b.month &&
+                a.city == b.city && a.cityText == b.cityText && a.campaign == b.campaign && a.mapWidth == b.mapWidth &&
+                a.mapHeight == b.mapHeight && a.rotation == b.rotation && a.tiles.size() == b.tiles.size();
+    for (size_t i = 0; same && i < a.tiles.size(); ++i) {
+        same = a.tiles[i].kind == b.tiles[i].kind && a.tiles[i].value == b.tiles[i].value &&
+               a.tiles[i].add == b.tiles[i].add && a.tiles[i].rule == b.tiles[i].rule;
+    }
+    return same;
+}
+
+// A walk that found a list of 4,101 buildings, the last one in use.
+bool LongWalk(const Bytes &, es::Walked *out, std::string *)
+{
+    out->slots.assign(4101, es::Walked::Slot{});
+    out->slots[4100].used = true;
+    out->slots[4100].type = 0x21;
+    out->buildingCount = 4101;
+    out->slotsRead = true;
+    return false;
+}
+
+void OursChecks(const Made &m, const Bytes &file)
+{
+    sp::Preview game, ours;
+    std::string why;
+    const Bytes mine = Ours(file);
+    bool ok = Read(file, &game, &why) && Read(mine, &ours, &why);
+    Check(ok && SamePreview(game, ours), "a .svx: the preview of the same city's .sav");
+    int accepted = 0;
+    for (size_t n = 0; n < mine.size(); n += 4099) {
+        accepted += Read(Bytes(mine.begin(), mine.begin() + static_cast<long>(n)), &ours, &why);
+    }
+    Check(accepted == 0, "a .svx cut short at any place is refused");
+    Bytes bad = mine;
+    bad[bad.size() - 3] ^= 1; // in the extra routes, which the preview does not need
+    Check(!Read(bad, &ours, &why), "a .svx with one byte changed is refused, wherever it is");
+    Check(!Read(Ours(file, 2), &ours, &why) && !Read(Ours(file, 0), &ours, &why),
+          "a .svx with two saves of the game, or none, is refused");
+    // A building past the game's own 3,999.
+    Made past = m;
+    Put16(past.stream, past.i21 + 51984 + 2 * (113 * 228 + 114), 4100);
+    past.stream[past.i21 + 113 * 228 + 114] = 0x40; // its drawn tile
+    const Bytes larger = Ours(Container(past.stream));
+    ok = es::Read(larger.data(), larger.size(), &ours, &why, &LongWalk);
+    Check(ok && ours.tiles.size() == 4 && ours.tiles[1].kind == sp::Tile::Building && ours.tiles[1].value == 0x21,
+          "a .svx of a larger city: building 4,100 has its picture");
+}
+
 void Checks()
 {
     const Made m = MakeStream();
     const Bytes file = Container(m.stream);
+    OursChecks(m, file);
     sp::Preview p;
     std::string why;
     const bool ok = Read(file, &p, &why);
@@ -310,12 +379,38 @@ int DumpFiles(int argc, char **argv)
     return bad == 0 ? 0 : 1;
 }
 
+// The lists' lengths as the walk reads them (games/emperor/save_svx refuses a file with longer lists than it has room
+// for): 0 where the walk did not get past a list.
+int CountsOf(int argc, char **argv)
+{
+    int bad = 0;
+    for (int i = 2; i < argc; ++i) {
+        Bytes data(1u << 26), stream;
+        FILE *in = std::fopen(argv[i], "rb");
+        data.resize(in ? std::fread(data.data(), 1, data.size(), in) : 0);
+        if (in) {
+            std::fclose(in);
+        }
+        std::string why;
+        es::Walked walked;
+        const bool ok = es::Unpack(data.data(), data.size(), &stream, &why) &&
+                        emperor::save_walk::Walk(stream, &walked, &why);
+        std::printf("%s: buildings %u figures %u%s%s\n", argv[i], static_cast<unsigned>(walked.buildingCount),
+                    static_cast<unsigned>(walked.figureCount), ok ? "" : "; ", ok ? "" : why.c_str());
+        bad += !ok;
+    }
+    return bad == 0 ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
     if (argc >= 3 && std::strcmp(argv[1], "--dump") == 0) {
         return DumpFiles(argc, argv);
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "--counts") == 0) {
+        return CountsOf(argc, argv);
     }
     if (argc >= 2 && std::strcmp(argv[1], "--minimap") == 0) {
         auto read = [](const unsigned char *d, size_t n, sp::Preview *p, std::string *why) {

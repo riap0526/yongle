@@ -34,6 +34,7 @@
 #include "games/emperor/message_box.h"
 #include "games/emperor/mp_entry.h"
 #include "games/emperor/emperor.h"
+#include "games/emperor/larger_tables.h"
 #include "games/emperor/fullscreen.h"
 #include "games/emperor/notice.h"
 #include "games/emperor/options_entry.h"
@@ -49,6 +50,10 @@
 #include "core/ui/side_extras.h"
 #include "games/emperor/site.h"
 #include "games/emperor/save_window.h"
+#include "games/emperor/save_svx.h"
+#include "games/emperor/save_preview.h"
+#include "games/emperor/game_load.h"
+#include "games/emperor/game_menu.h"
 #include "games/emperor/deterministic.h"
 #include "games/emperor/deterministic_trace.h"
 #include "games/emperor/save_at.h"
@@ -4145,6 +4150,379 @@ void SaveWindowConfirm()
     Check(g_resetCalls == 1 && At<int>(aBuildToolS) == 7, "save window: Save: no reset, the building tool left");
 }
 
+// The game's question before saving over a file (modal_dialog_run): 6 is Yes; it answers 7 for No, and 0 or -1 when the
+// game is being closed under it. Without our own save format the window is given nothing of it.
+int g_askAnswer = 0, g_askGroup = 0, g_askIndex[2] = {}, g_askTexts = 0;
+const char *__cdecl FakeAskText(int group, int index)
+{
+    g_askGroup = group;
+    g_askIndex[g_askTexts++ & 1] = index;
+    return index == 0x51 ? "File Exists" : "Overwrite existing file?";
+}
+int __cdecl FakeAskBox(const char *title, const char *text, int buttons)
+{
+    g_modal.title = title;
+    g_modal.text = text;
+    g_modal.buttons = buttons;
+    return g_askAnswer;
+}
+
+void SaveWindowAsk()
+{
+    Check(!emperor::game_menu::AskSaveOverMatches(), "save window: the question's box is not the known one: no export");
+    Plant(0x5bfe60, {0x83, 0xec, 0x20, 0x53, 0x33, 0xc0, 0xa0, 0x45});
+    Check(emperor::game_menu::AskSaveOverMatches(), "save window: the question's box is the known one");
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&FakeAskBox));
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeAskText));
+    for (int answer : {6, 7, 0, -1, 1}) {
+        g_askAnswer = answer;
+        At<char>(0x10de073) = 1;
+        const bool yes = emperor::game_menu::AskSaveOver();
+        const std::string what = "save window: the question answered " + std::to_string(answer) +
+                                 (answer == 6 ? ": Yes" : ": not Yes, nothing written");
+        Check(yes == (answer == 6) && At<char>(0x10de073) == 0, what.c_str());
+    }
+    Check(g_modal.title == "File Exists" && g_modal.text == "Overwrite existing file?" && g_modal.buttons == 4 &&
+              g_askGroup == 5 && g_askIndex[0] + g_askIndex[1] == 0x51 + 0x52,
+          "save window: the question is the game's own, its texts as they are, Yes / No");
+}
+
+// A save our reader refuses: the fakes of the game's callers go on to the city whatever the read returns, as the game's
+// do. What is put back, the last name, where the reason is told.
+constexpr DWORD aScreenR = 0x10de045, aSidebarDialogR = 0x115f5a0, aRedrawR = 0x10de036, aEditorR = 0x88ec38,
+                aTutorialNumberR = 0x875aa4, aTutorialGroupR = 0x1e52218;
+const char *g_loadPathR = "";
+int g_gameLoadsR = 0, g_screenAtBoxR = -1, g_boxesR = 0;
+
+int __cdecl FakeGameLoadR(const char *, int)
+{
+    ++g_gameLoadsR;
+    return 0;
+}
+
+int LoadR(const char *path, DWORD caller = 0)
+{
+    return emperor::game_load::LoadForTest(path, 1, &FakeGameLoadR, false, caller);
+}
+
+void GoesOnToTheCity()
+{
+    At<int>(aTutorialNumberR) = -1;
+    At<int>(aTutorialGroupR) = -1;
+    At<unsigned char>(aScreenR) = 1;
+    At<char>(aSidebarDialogR) = 0;
+    At<char>(aRedrawR) = 0;
+}
+
+void __cdecl FakeConfirmLoadR()
+{
+    LoadR(g_loadPathR);
+    GoesOnToTheCity();
+    std::snprintf(Buffer(aLastNameS), 65, "%s", Buffer(aFileNameS));
+}
+
+void __cdecl FakeResumeR()
+{
+    At<int>(aEditorR) = 0;
+    LoadR(g_loadPathR);
+    GoesOnToTheCity();
+}
+
+const char *__cdecl FakeTextR(int group, int index)
+{
+    return group == 293 && index == 0 ? "Resume Campaign" : group == 293 && index == 1 ? "Load Saved Mission" : "";
+}
+
+int __cdecl FakeOkBoxR(const char *title, const char *text, int buttons)
+{
+    ++g_boxesR;
+    g_screenAtBoxR = At<unsigned char>(aScreenR);
+    g_modal.title = title;
+    g_modal.text = text;
+    g_modal.buttons = buttons;
+    return 1;
+}
+
+void AtScreenR(unsigned char screen)
+{
+    At<unsigned char>(aScreenR) = screen;
+    At<char>(aSidebarDialogR) = 3;
+    At<char>(aRedrawR) = 0;
+    At<int>(aEditorR) = 2;
+    At<int>(aTutorialNumberR) = 5;
+    At<int>(aTutorialGroupR) = 4;
+    std::snprintf(Buffer(aLastNameS), 65, "older");
+}
+
+bool AsItWasR(unsigned char screen)
+{
+    return At<unsigned char>(aScreenR) == screen && At<char>(aSidebarDialogR) == 3 && At<char>(aRedrawR) == 1 &&
+           At<int>(aEditorR) == 2 && At<int>(aTutorialNumberR) == 5 && At<int>(aTutorialGroupR) == 4 &&
+           std::string(Buffer(aLastNameS)) == "older";
+}
+
+bool InTheCityR(const char *last)
+{
+    return At<unsigned char>(aScreenR) == 1 && At<char>(aSidebarDialogR) == 0 && At<int>(aTutorialNumberR) == -1 &&
+           std::string(Buffer(aLastNameS)) == last;
+}
+
+bool SaysR(const std::string &text, const char *why) // the box may be laid out on more than one line
+{
+    std::string a, b;
+    for (char c : text) {
+        a += c > ' ' ? std::string(1, c) : "";
+    }
+    for (const char *p = why; *p; ++p) {
+        b += *p > ' ' ? std::string(1, *p) : "";
+    }
+    return a.find(b) != std::string::npos;
+}
+
+// The box fails after it has set its own screen, as 0x5bfe60 does first.
+int __cdecl FaultingOkBoxR(const char *, const char *, int)
+{
+    ++g_boxesR;
+    At<unsigned char>(aScreenR) = 0x54;
+    At<char>(aRedrawR) = 0;
+    return *reinterpret_cast<volatile int *>(4);
+}
+
+// An error in the box: the player still at the menu; from then on no box, a refused Resume Campaign goes to the city as
+// the game does, with the notice there. start: the error is in the command line's box, else in Resume Campaign's.
+void SaveRefusedBoxFaults(const char *refusedFile, bool start)
+{
+    int &notices = core::output::g_captionNotices;
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&FaultingOkBoxR));
+    g_loadPathR = refusedFile;
+    auto fromStart = [&] {
+        AtScreenR(0x0d);
+        notices = g_boxesR = 0;
+        LoadR(refusedFile, 0x536d3c);
+        GoesOnToTheCity();
+        emperor::save_window::OnLoop();
+    };
+    auto resume = [&] {
+        AtScreenR(0x30);
+        notices = g_boxesR = 0;
+        emperor::save_window::ResumeForTest();
+    };
+    if (start) {
+        fromStart();
+        Check(At<unsigned char>(aScreenR) == 0 && At<char>(aRedrawR) == 1 && g_boxesR == 1 && notices == 0,
+              "the command line's save refused, an error in the box: the main menu");
+    }
+    else {
+        resume();
+        Check(AsItWasR(0x30) && g_boxesR == 1 && notices == 0,
+              "Resume Campaign refused, an error in the box: still at the campaign menu");
+    }
+    resume();
+    Check(InTheCityR("older") && g_boxesR == 0 && notices == 1,
+          "... and the next Resume Campaign refused: no box, to the city with the notice");
+    fromStart();
+    Check(At<unsigned char>(aScreenR) == 0 && At<char>(aRedrawR) == 1 && g_boxesR == 0,
+          "... and the command line's save refused: the main menu, no box");
+}
+
+// The box ready, and a file of ours by its name with nothing in it: refused.
+void SaveRefusedStartBoxFault()
+{
+    const char *const kFile = "test_restore_refused_start.svx";
+    if (FILE *f = std::fopen(kFile, "wb")) {
+        std::fwrite("\0\0\0\0", 1, 4, f);
+        std::fwrite(emperor::save_preview::kSvxMark, 1, 8, f);
+        std::fclose(f);
+    }
+    emperor::save_svx::SetForTest(true, true, true);
+    Thunk(0x516850, reinterpret_cast<void *>(&FakeResumeR));
+    Thunk(0x527a80, reinterpret_cast<void *>(&FakeMenuTextWidth));
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeImageGetId));
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeTextR));
+    emperor::options_original::AttachForTest();
+    emperor::save_window::SetBoxForTest(true);
+    SaveRefusedBoxFaults(kFile, true);
+    DeleteFileA(kFile);
+}
+
+// The start gives up at the first place that is not the known one (the fake game has none of them), with the larger
+// tables in already: no game is saved in this run. ours: our own save format, whose hook refuses and tells the player;
+// else the game's save function returns at once.
+int g_savesA = 0;
+
+int __cdecl FakeSaveA(const char *)
+{
+    ++g_savesA;
+    return 0;
+}
+
+int SaveA()
+{
+    return reinterpret_cast<int(__cdecl *)(const char *)>(0x534880 + g_imageShift)("Save\\Player\\kept.sav");
+}
+
+void AttachGivesUp(bool ours)
+{
+    int &notices = core::output::g_captionNotices;
+    Thunk(0x534880, reinterpret_cast<void *>(&FakeSaveA));
+    emperor_attach();
+    Check(!emperor::larger_tables::SavesNothing() && SaveA() == 0 && g_savesA == 1,
+          "the start gives up, the game's own tables: the game saves as it does");
+    emperor::larger_tables::AttachedForTest(!ours);
+    emperor_attach();
+    notices = g_savesA = 0;
+    if (ours) {
+        emperor::save_svx::SetForTest(true, true, true);
+        Check(emperor::save_svx::Save("Save\\Player\\kept.sav", 0, &FakeSaveA) != 0 && g_savesA == 0 && notices == 1,
+              "the start gives up, the larger tables, our own format: nothing written, and the player told");
+        Check(SaveA() == 0 && g_savesA == 1, "... by our hook: the game's own function not changed");
+    }
+    else {
+        Check(SaveA() == 1 && g_savesA == 0, "the start gives up, the larger tables: the game's save function writes nothing");
+    }
+    Check(emperor::larger_tables::SavesNothing(), "... for the whole run");
+}
+
+void AttachGivesUpGames()
+{
+    AttachGivesUp(false);
+}
+
+void AttachGivesUpOurs()
+{
+    AttachGivesUp(true);
+}
+
+void SaveRefused()
+{
+    namespace co = core::options;
+    const char *const kRefusedFile = "test_restore_refused.svx", *const kGoodFile = "test_restore_good.sav";
+    const char *const kWhy = core::ui::notice::kSaveDamaged;
+    int &notices = core::output::g_captionNotices;
+    emperor::save_svx::SetForTest(true, true, true);
+    // Without the game's box, Resume Campaign goes on as the game does, with a notice.
+    Thunk(0x516850, reinterpret_cast<void *>(&FakeResumeR));
+    if (FILE *f = std::fopen(kRefusedFile, "wb")) { // ours by its start, and nothing after it
+        std::fwrite("\0\0\0\0", 1, 4, f);
+        std::fwrite(emperor::save_preview::kSvxMark, 1, 8, f);
+        std::fclose(f);
+    }
+    if (FILE *f = std::fopen(kGoodFile, "wb")) {
+        std::fwrite("game", 1, 4, f);
+        std::fclose(f);
+    }
+    AtScreenR(0x30);
+    g_loadPathR = kRefusedFile;
+    notices = 0;
+    emperor::save_window::ResumeForTest();
+    Check(InTheCityR("older") && notices == 1 && g_gameLoadsR == 0,
+          "Resume Campaign refused, the box not the known one: as the game goes on, and a notice");
+
+    Thunk(0x4018e0, reinterpret_cast<void *>(&FakeConfirmLoadR));
+    Thunk(0x408ac0, reinterpret_cast<void *>(&FakeSessionS));
+    Thunk(0x5004f0, reinterpret_cast<void *>(&FakeResetS));
+    std::string why;
+    auto load = [&](const char *path, unsigned char screen) {
+        AtScreenR(screen);
+        g_loadPathR = path;
+        g_gameLoadsR = notices = g_boxesR = 0;
+        return emperor::save_window::ConfirmForTest(co::SaveMode::Load, "wanted");
+    };
+    bool done = load(kRefusedFile, 0x30);
+    Check(!done && AsItWasR(0x30) && g_gameLoadsR == 0,
+          "refused at the campaign menu: still there, the last name and the tutorial's place as they were");
+    Check(notices == 0 && emperor::save_window::RefusedForTest(&why) && why == kWhy,
+          "refused at the campaign menu: the reason for the window, no notice");
+    Check(!emperor::save_window::RefusedForTest(&why) && why.empty(), "... told once");
+    load(kRefusedFile, 0x30);
+    done = load(kGoodFile, 0x30);
+    Check(done && InTheCityR("wanted") && g_gameLoadsR == 1 && notices == 0 && !emperor::save_window::RefusedForTest(&why),
+          "a good save right after a refused one: read, in the city, nothing told");
+    for (unsigned char screen : {0x01, 0x07, 0x12, 0x48, 0x49}) {
+        done = load(kRefusedFile, screen);
+        Check(!done && AsItWasR(screen) && notices == 1 && !emperor::save_window::RefusedForTest(&why),
+              "refused in the city: a notice, the window does not open again, the city as it was");
+    }
+
+    // A read nobody holds the reason of (a tutorial's, a multiplayer game's): a notice, as before.
+    notices = 0;
+    Check(LoadR(kRefusedFile) == 1 && notices == 1, "a read by any other caller: a notice");
+    emperor::save_svx::RefusedSave r;
+    emperor::save_svx::HoldRefusal();
+    Check(!emperor::save_svx::TakeRefusal(&r), "held with no read: not refused");
+    Check(LoadR(kRefusedFile) == 1 && notices == 2, "... and the next read is not held");
+    emperor::save_svx::HoldRefusal();
+    LoadR(kGoodFile);
+    LoadR(kRefusedFile);
+    Check(notices == 3 && !emperor::save_svx::TakeRefusal(&r), "held for one read only: a second one gives a notice");
+
+    // Resume Campaign, with the box.
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&FakeOkBoxR));
+    Thunk(0x527a80, reinterpret_cast<void *>(&FakeMenuTextWidth));
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeImageGetId));
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeTextR));
+    emperor::options_original::AttachForTest();
+    emperor::save_window::SetBoxForTest(true);
+    AtScreenR(0x30);
+    g_loadPathR = kRefusedFile;
+    notices = g_boxesR = 0;
+    emperor::save_window::ResumeForTest();
+    Check(AsItWasR(0x30) && g_boxesR == 1 && SaysR(g_modal.text, kWhy) && SaysR(g_modal.title, "Resume Campaign") &&
+              g_modal.buttons == 0 && notices == 0,
+          "Resume Campaign refused: still at the campaign menu, the reason in the game's box, no notice");
+    Check(g_screenAtBoxR == 0x30, "Resume Campaign refused: back at the menu before the box opens");
+    AtScreenR(0x30);
+    g_loadPathR = kGoodFile;
+    emperor::save_window::ResumeForTest();
+    Check(InTheCityR("older") && g_boxesR == 1, "Resume Campaign read: in the city, no box");
+
+    // The command line's save (game_frame's read returns to 0x536d3c, then it sets the city's screen).
+    AtScreenR(0x0d);
+    notices = g_boxesR = 0;
+    LoadR(kRefusedFile, 0x536d3c);
+    GoesOnToTheCity();
+    emperor::save_window::OnLoop();
+    Check(At<unsigned char>(aScreenR) == 0 && At<char>(aRedrawR) == 1 && notices == 0,
+          "the command line's save refused: the main menu before anything else runs, no notice");
+    // In the same pass: the main menu's own loop does not come back here.
+    Check(g_boxesR == 1 && SaysR(g_modal.text, kWhy) && SaysR(g_modal.title, "Load Saved Mission") && g_screenAtBoxR == 0,
+          "... with the reason in the game's box before it");
+    emperor::save_window::OnLoop();
+    Check(g_boxesR == 1, "... once");
+    LoadR(kGoodFile, 0x536d3c);
+    GoesOnToTheCity();
+    emperor::save_window::OnLoop();
+    Check(At<unsigned char>(aScreenR) == 1 && g_boxesR == 1, "the command line's save read: the city, nothing told");
+    SaveRefusedBoxFaults(kRefusedFile, false);
+    DeleteFileA(kRefusedFile);
+    DeleteFileA(kGoodFile);
+}
+
+void SaveWindowSavOnly()
+{
+    const core::options::save_host::SaveGame &g = emperor::save_window::GameForTest();
+    Check(!g.otherExtension && !g.classify && !g.chosen && !g.exporting && !g.refused,
+          "save window: without our own save format: only .sav, no export");
+}
+
+void SaveWindowOurs()
+{
+    emperor::save_svx::SetForTest(true, true, true);
+    const core::options::save_host::SaveGame &g = emperor::save_window::GameForTest();
+    Check(g.otherExtension && std::string(g.otherExtension) == ".svx" && g.classify && g.chosen && g.refused,
+          "save window: with our own save format: .svx listed too, and the window opens again after a refusal");
+    Check(!g.exporting, "save window: ... but no export where the game's question is not the known one");
+}
+
+void SaveWindowExport()
+{
+    emperor::save_svx::SetForTest(true, true, true);
+    Plant(0x5bfe60, {0x83, 0xec, 0x20, 0x53, 0x33, 0xc0, 0xa0, 0x45});
+    const core::options::save_host::SaveGame &g = emperor::save_window::GameForTest();
+    Check(g.exporting && g.exporting->check && g.exporting->bytes && g.exporting->askReplace,
+          "save window: with our own save format and the game's question: the export");
+}
+
 // --- The language folder (games/emperor/language, core/lang/hooks). The fakes take what the game's functions take
 // (checked by disassembly): lang_load __cdecl(text, messages); keyed_text_load __thiscall(this, file, names), ret 8
 // (a __fastcall with edx unused pops the same 8 bytes), returning this.
@@ -4372,7 +4750,11 @@ const Scenario kScenarios[] = {
     {"language_folder", &LanguageFolder},
     {"accented_letters", &AccentedLetters},
     {"letters_edition", &LettersEdition},
-    {"save_window_confirm", &SaveWindowConfirm},
+    {"save_window_confirm", &SaveWindowConfirm}, {"save_window_ask", &SaveWindowAsk},
+    {"save_window_sav_only", &SaveWindowSavOnly}, {"save_window_ours", &SaveWindowOurs},
+    {"save_window_export", &SaveWindowExport}, {"save_refused", &SaveRefused},
+    {"save_refused_start_box_fault", &SaveRefusedStartBoxFault},
+    {"attach_gives_up", &AttachGivesUpGames}, {"attach_gives_up_ours", &AttachGivesUpOurs},
     {"smoke_actions", &SmokeActions}, {"save_at_day", &SaveAtDay}, {"deterministic_run", &DeterministicRun},
     {"deterministic_trace", &DeterministicTrace}, {"long_uptime", &LongUptime},
     {"render_ok", &RenderOk},       {"render_fault", &RenderFault},

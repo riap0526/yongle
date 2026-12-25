@@ -3,7 +3,10 @@
 // game's own dialog code.
 #pragma once
 
+#include "core/options/save_host.h"
 #include "core/options/save_window.h"
+
+#include <string>
 
 namespace emperor::save_window {
 
@@ -18,10 +21,16 @@ void MenuLoad();
 void MenuSave();
 void MenuDelete();
 
-// For the offline test (src/games/emperor/test_restore.cpp): the hand-over to the game's dialog code.
+// For the offline test (src/games/emperor/test_restore.cpp): what the core's window is given (made at the first call,
+// as Attach does), and the hand-over to the game's dialog code.
+const core::options::save_host::SaveGame &GameForTest();
 bool ConfirmForTest(core::options::SaveMode mode, const char *name);
+bool RefusedForTest(std::string *why); // what the save window asks after it
+void SetBoxForTest(bool box);          // as Attach found the game's box with OK
+void ResumeForTest();                  // the hook of the campaign menu's "Resume Campaign" button
 
-// The start of each game loop pass: a chosen name handed to the game.
+// The start of each game loop pass: a chosen name handed to the game; a save of the command line that was refused
+// brings the reason in the game's box, then the main menu.
 void OnLoop();
 
 } // namespace emperor::save_window

@@ -19,6 +19,7 @@
 #include "core/diag/guard.h"
 #include "core/log.h"
 #include "games/emperor/larger_tables.h"
+#include "games/emperor/save_svx.h"
 #include "games/emperor/site.h"
 
 #include <cstdio>
@@ -202,7 +203,11 @@ void AfterTick()
     }
     const int after = *kRequest;
     emperor::larger_tables::SetUncut(false);
-    if (g_nameUsed && emperor::larger_tables::LastSaveRefused()) {
+    if (g_nameUsed && emperor::save_svx::On() && emperor::save_svx::LastSaveFailed()) {
+        Fail("not saved: our own save was not written (the log above says why)");
+        return;
+    }
+    if (g_nameUsed && !emperor::save_svx::On() && emperor::larger_tables::LastSaveRefused()) {
         Fail("not saved: too large (the city has more than the game's save file holds)");
         return;
     }

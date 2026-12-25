@@ -13,6 +13,9 @@ namespace emperor::notice {
 // site does not match; core::ui::notice::Post then shows the text on our own caption line (core/output SetNotice).
 bool Attach();
 
+// Whether the game keeps its boxes (and so ours) on this screen (game_screen).
+bool ShownOn(unsigned char screen);
+
 // For the offline test: installs core/ui/notice with Emperor's boxes without the hook (core::ui::notice::OnFrame then
 // stands for the detour's first half).
 void InstallForTest();

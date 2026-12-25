@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "core/options/zlib_inflate.h"
+#include "core/save/svx.h"
 
 namespace emperor::save_preview {
 namespace {
@@ -167,6 +168,36 @@ size_t SearchCities(const std::vector<unsigned char> &d, size_t q13)
     return 0;
 }
 
+// The game's save inside a file of ours: the whole file checked, the pointers moved to it. A file of the game's own:
+// left as it is. The extra routes of a larger city are not in the picture.
+bool GameSaveIn(const unsigned char **data, size_t *size, std::string *why)
+{
+    namespace svx = core::save::svx;
+    if (!*data || !svx::IsOurs(*data, *size, kSvxMark)) {
+        return true;
+    }
+    svx::File f;
+    std::string w;
+    if (svx::Parse(*data, *size, kSvxMark, &f, &w) != svx::Check::Ok) {
+        return Fail(why, "a file of ours that does not check out: " + w);
+    }
+    const svx::SectionView *game = nullptr;
+    for (const svx::SectionView &s : f.sections) {
+        if (s.kind == svx::Kind::Blocks) {
+            if (game) {
+                return Fail(why, "more than one save of the game in it");
+            }
+            game = &s;
+        }
+    }
+    if (!game || game->packing != svx::Packing::Raw) {
+        return Fail(why, "no save of the game in it");
+    }
+    *data = game->data;
+    *size = game->size;
+    return true;
+}
+
 } // namespace
 
 bool Unpack(const unsigned char *data, size_t size, std::vector<unsigned char> *stream, std::string *why)
@@ -208,7 +239,7 @@ bool Unpack(const unsigned char *data, size_t size, std::vector<unsigned char> *
 bool Read(const unsigned char *data, size_t size, sp::Preview *out, std::string *why, Walk_fn walk)
 {
     std::vector<unsigned char> d;
-    if (!Unpack(data, size, &d, why)) {
+    if (!GameSaveIn(&data, &size, why) || !Unpack(data, size, &d, why)) {
         return false;
     }
     const size_t n = d.size();

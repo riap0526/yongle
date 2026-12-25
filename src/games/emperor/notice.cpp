@@ -46,8 +46,7 @@ const Var<unsigned char> kGameScreen{0x10de045};
 // its ret): our boxes are made only on those screens.
 bool ShowsBoxes()
 {
-    const unsigned char s = *kGameScreen;
-    return s == 0x01 || s == 0x07 || s == 0x48 || s == 0x49 || s == 0x12;
+    return ShownOn(*kGameScreen);
 }
 constexpr DWORD kSlots = 0x1192778;     // 5 boxes of 0x78 bytes
 constexpr int kSlotCount = 5, kSlotSize = 0x78, kTextSize = core::ui::notice::kTextSize;
@@ -209,6 +208,11 @@ bool Attach()
     }
     InstallForTest();
     return true;
+}
+
+bool ShownOn(unsigned char s)
+{
+    return s == 0x01 || s == 0x07 || s == 0x48 || s == 0x49 || s == 0x12;
 }
 
 void InstallForTest()

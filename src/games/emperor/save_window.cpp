@@ -4,14 +4,22 @@
 // confirm function read from the decompilation; calling conventions checked by disassembly.
 #include "games/emperor/save_window.h"
 
+#include "core/diag/guard.h"
 #include "core/log.h"
 #include "core/options/save_host.h"
+#include "core/save/svx_files.h"
+#include "core/ui/notice.h"
+#include "games/emperor/game_load.h"
+#include "games/emperor/game_menu.h"
+#include "games/emperor/notice.h"
 #include "games/emperor/options_original.h"
 #include "games/emperor/options_window.h"
+#include "games/emperor/save_svx.h"
 #include "games/emperor/site.h"
 
 #include <cstring>
 #include <string>
+#include <utility>
 
 namespace emperor::save_window {
 namespace {
@@ -45,6 +53,10 @@ const Site kCityName{"city_name_get", 0x4451c0, {0x8a, 0x41, 0x07, 0x3c, 0xfe, 0
 // arguments, ret: resets that object's state) and the building tool let go. Done before a load is handed over.
 const Site kLoadReset{"load_reset_session", 0x5004f0, {0x56, 0x8b, 0xf1, 0x6a, 0x00, 0xe8, 0x26, 0xbd}};
 const Var<int> kBuildTool{0x88ebdc}; // build_tool (0: none)
+// "Resume Campaign" on the campaign menu 0x30 (__cdecl, no arguments, ret; ecx and edx not read; called only through
+// the menu's button table, 0x853f78): when there is a last saved game (0x10bfece) it reads it (0x516876) and goes to
+// the city whatever the read returned.
+const Site kResume{"campaign_menu_resume", 0x516850, {0x6a, 0x00, 0xb9, 0xc8, 0x6b, 0x15, 0x01, 0xe8}};
 
 using Void_fn = void(__cdecl *)();
 using Method_fn = void(__thiscall *)(void *);
@@ -53,7 +65,7 @@ using Object_fn = void *(__cdecl *)();
 using IsMulti_fn = int(__thiscall *)(void *);
 using CityName_fn = const char *(__thiscall *)(void *);
 
-Void_fn o_Load = nullptr, o_Save = nullptr, o_Delete = nullptr;
+Void_fn o_Load = nullptr, o_Save = nullptr, o_Delete = nullptr, o_Resume = nullptr;
 
 constexpr DWORD kFileName = 0x10ddcd0;  // file_dialog_name (65 bytes)
 constexpr DWORD kLastName = 0x10ddc8c;  // current_save_name (68 bytes, up to file_dialog_name)
@@ -74,6 +86,35 @@ const unsigned char kLetters[] = {0x8c, 0x9c, 0xa1, 0xbf, 0xc0, 0xc1, 0xc2, 0xc3
                                   0xda, 0xdb, 0xdc, 0xdf, 0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9,
                                   0xea, 0xeb, 0xec, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf9,
                                   0xfa, 0xfb, 0xfc, 0};
+
+// What the game's code sets after a read without looking at whether it read anything (0x401aa8..0x401bfc,
+// 0x51686c..0x5168c1): the screen, the sidebar's open dialog, the map editor's mode, the tutorial's number and group
+// (0x408de0 sets both to -1: DWORDs at 0x875aa4 and 0x1e511b8 + 0x1060).
+const Var<unsigned char> kScreen{0x10de045};
+const Var<char> kSidebarDialog{0x115f5a0};
+const Var<char> kRedraw{0x10de036};
+const Var<int> kEditor{0x88ec38}, kTutorialNumber{0x875aa4}, kTutorialGroup{0x1e52218};
+constexpr unsigned char kMainMenu = 0x00;
+
+// The game before a read, put back when our reader refused the file: the game goes on to the city as if it had read it.
+struct Before {
+    unsigned char screen = *kScreen;
+    char sidebarDialog = *kSidebarDialog;
+    int editor = *kEditor, number = *kTutorialNumber, group = *kTutorialGroup;
+
+    void PutBack() const
+    {
+        *kScreen = screen;
+        *kSidebarDialog = sidebarDialog;
+        *kEditor = editor;
+        *kTutorialNumber = number;
+        *kTutorialGroup = group;
+        *kRedraw = 1;
+    }
+};
+
+std::string g_why; // the reason of a load refused at a menu, for the window opened again ("": none)
+bool g_box = false;               // the game's box with OK is the known one (its bytes, checked by Attach)
 
 std::string Folder()
 {
@@ -116,10 +157,16 @@ void Texts(co::SaveTexts *t)
 }
 
 // The name to the game's dialog code, as its OK would (see kConfirm). current_save_name, emptied first, says whether
-// the game finished; when it did not (No to saving over a file), it is put back.
+// the game finished; when it did not (No to saving over a file), it is put back. A load our reader refused is not done
+// either, though the game went on as if it was: all as before; in the city the reason is a notice, elsewhere (the
+// campaign menu: no notices there) the window opens again with it.
 bool Confirm(co::SaveMode mode, const char *name)
 {
-    if (mode == co::SaveMode::Load) { // as file_menu_load before its dialog
+    const Before before;
+    const bool load = mode == co::SaveMode::Load;
+    g_why.clear();
+    if (load) { // as file_menu_load before its dialog
+        emperor::save_svx::HoldRefusal();
         Function<Method_fn>(kLoadReset)(Function<Object_fn>(kMultiState)());
         *kBuildTool = 0;
     }
@@ -130,11 +177,101 @@ bool Confirm(co::SaveMode mode, const char *name)
     *kButton = 1;
     At<char>(kLastName)[0] = '\0';
     Function<Void_fn>(kConfirm)();
-    const bool done = At<char>(kLastName)[0] != '\0';
+    emperor::save_svx::ChooseFile(""); // the player's choice was for this load, also when the game read nothing
+    emperor::save_svx::RefusedSave r;
+    const bool refused = load && emperor::save_svx::TakeRefusal(&r);
+    if (refused) {
+        before.PutBack();
+        if (emperor::notice::ShownOn(before.screen)) {
+            core::ui::notice::Post(r.text, true);
+        }
+        else {
+            g_why = r.text;
+        }
+    }
+    const bool done = !refused && At<char>(kLastName)[0] != '\0';
     if (!done) {
         std::strncpy(At<char>(kLastName), last.c_str(), kNameBuffer - 1);
     }
     return done;
+}
+
+bool Refused(std::string *why)
+{
+    *why = std::exchange(g_why, std::string());
+    return !why->empty();
+}
+
+core::diag::Feature g_boxFeature{"the box that says why a save was not read (games/emperor/save_window)"};
+
+// The titles, texts of the game's group 293: the buttons' "Resume Campaign" and "Load Saved Mission".
+constexpr int kResumeTitle = 0, kLoadTitle = 1;
+
+struct Reason {
+    int title;
+    const char *text;
+};
+
+void TellNow(void *p)
+{
+    const Reason &r = *static_cast<const Reason *>(p);
+    emperor::game_menu::OkBox(emperor::options_original::GameText(293, r.title).c_str(), r.text);
+}
+
+bool CanTell()
+{
+    return g_box && core::diag::Enabled(g_boxFeature);
+}
+
+// False: an error in the box. It has a screen of its own (0x54), so the caller puts its screen back again.
+bool Tell(Reason r)
+{
+    return core::diag::Guarded(g_boxFeature, &TellNow, &r);
+}
+
+// Resume Campaign: a last saved game that is refused leaves the player at the campaign menu, with the reason in the
+// game's own box (its title the button's text). Without the box (not the known one, or an error in it before) the game
+// goes on as before, to the city, where the notice shows.
+void __cdecl Resume_detour()
+{
+    if (!CanTell()) {
+        Original(o_Resume, kResume)();
+        return;
+    }
+    const Before before;
+    emperor::save_svx::HoldRefusal();
+    Original(o_Resume, kResume)();
+    emperor::save_svx::RefusedSave r;
+    if (!emperor::save_svx::TakeRefusal(&r)) {
+        return;
+    }
+    before.PutBack(); // before the box: it puts the screen it found back when it closes
+    core_log("save window: Resume Campaign: \"%s\" not read; still at screen 0x%02x", r.path.c_str(), before.screen);
+    if (!Tell(Reason{kResumeTitle, r.text})) {
+        before.PutBack();
+        core_log("save window: Resume Campaign: the reason could not be shown; the player stays at the menu");
+    }
+}
+
+// The command line's save refused: game_frame has set the city's screen after it. Before the next pass (no tick has
+// run yet) the main menu, where a start without one is, and first the reason in the game's box (its title "Load Saved
+// Mission"): the main menu runs a loop of its own (0x4fa580) that comes back here only when a button was clicked.
+void AfterStart()
+{
+    const char *why = nullptr;
+    if (!emperor::game_load::StartRefused(&why)) {
+        return;
+    }
+    *kScreen = kMainMenu; // before the box: it puts the screen it found back when it closes
+    *kRedraw = 1;
+    const bool tell = CanTell();
+    core_log("save window: the command line's save was not read: the main menu%s",
+             tell ? ", after the reason in the game's box" : "");
+    if (tell && !Tell(Reason{kLoadTitle, why})) {
+        *kScreen = kMainMenu;
+        *kRedraw = 1;
+        core_log("save window: the reason could not be shown; the player is at the menu");
+    }
 }
 
 bool Frame(core::options::options_host::GameFrame *out)
@@ -164,6 +301,25 @@ void __cdecl Delete_detour()
 }
 
 
+const sh::SaveGame &TheGame()
+{
+    // Files of our own format only in a run that reads them; their export only with the game's own question at hand.
+    const bool ours = emperor::save_svx::Reading();
+    const bool asks = ours && emperor::game_menu::AskSaveOverMatches();
+    if (ours && !asks) {
+        core_log("save window: the game's question before saving over a file does not match; no export");
+    }
+    static const sh::ExportGame kExport(&emperor::save_svx::ExportCheck, &emperor::save_svx::ExportBytes,
+                                        &emperor::game_menu::AskSaveOver);
+    static const sh::SaveGame kGame(emperor::options_window::PauseGame(), &Folder, &CityName, &LastName, &Texts, &Confirm,
+                                    co::save_files::ExtraLetters{kLetters, 1252}, co::Font::Disabled, &Frame,
+                                    ours ? core::save::svx_files::kSave : nullptr,
+                                    ours ? &emperor::save_svx::Classify : nullptr,
+                                    ours ? &emperor::save_svx::ChooseFile : nullptr, asks ? &kExport : nullptr,
+                                    ours ? &Refused : nullptr);
+    return kGame;
+}
+
 int g_fileMenu = -1; // FileMenuMatches: -1 not checked yet (checked before the hooks change the first bytes)
 
 } // namespace
@@ -179,6 +335,7 @@ bool FileMenuMatches()
 bool Attach()
 {
     FileMenuMatches(); // checked once, before our hooks change their first bytes
+    g_box = emperor::game_menu::OkBoxMatches();
     const Site *sites[] = {&kLoad, &kSave, &kDelete, &kConfirm, &kSaveDir, &kMultiDir, &kMultiState, &kIsMulti, &kCityName,
                            &kLoadReset};
     for (const Site *s : sites) {
@@ -191,14 +348,15 @@ bool Attach()
         core_log("save window: the options window is not available; the game's own file dialog stays");
         return false;
     }
-    static const sh::SaveGame kGame(emperor::options_window::PauseGame(), &Folder, &CityName, &LastName, &Texts, &Confirm,
-                                    co::save_files::ExtraLetters{kLetters, 1252}, co::Font::Disabled, &Frame, nullptr,
-                                    nullptr, nullptr, nullptr);
-    sh::Attach(kGame);
+    sh::Attach(TheGame());
     if (!Install(kLoad, &Load_detour, o_Load) || !Install(kSave, &Save_detour, o_Save) ||
         !Install(kDelete, &Delete_detour, o_Delete)) {
         core_log("save window: the File menu's functions could not be hooked; the game's own file dialog stays");
         return false;
+    }
+    // Only a file of ours is ever refused.
+    if (emperor::save_svx::On() && (!Matches(kResume) || !Install(kResume, &Resume_detour, o_Resume))) {
+        core_log("save window: Resume Campaign is not hooked; one that cannot be read goes to the city, as in the game");
     }
     return true;
 }
@@ -218,13 +376,34 @@ void MenuDelete()
     Function<Void_fn>(kDelete)();
 }
 
+const sh::SaveGame &GameForTest()
+{
+    return TheGame();
+}
+
 bool ConfirmForTest(co::SaveMode mode, const char *name)
 {
     return Confirm(mode, name);
 }
 
+bool RefusedForTest(std::string *why)
+{
+    return Refused(why);
+}
+
+void SetBoxForTest(bool box)
+{
+    g_box = box;
+}
+
+void ResumeForTest()
+{
+    Resume_detour();
+}
+
 void OnLoop()
 {
+    AfterStart();
     sh::RunPending();
 }
 

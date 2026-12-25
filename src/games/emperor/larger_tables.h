@@ -1,6 +1,6 @@
 // Yongle with larger tables: what the longer lists and the moved routes need besides the numbers of the code
-// (games/emperor/relocation.cpp moves the routes and rewrites the numbers; core/hook/relocate.h). Only a run whose
-// environment asks for it (IMPRESSIONS_LIMIT_TABLES); the game's own behavior otherwise.
+// (games/emperor/relocation.cpp moves the routes and rewrites the numbers; core/hook/relocate.h). Every player gets
+// them; a test can ask for the game's own counts (IMPRESSIONS_LIMIT_TABLES).
 //
 // The building list (0x8c7630) and the figure list (0x10315d8) are lists on the heap: 16,000 and 8,000 slots instead
 // of 4,000 and 2,000. The routes: 4,000 instead of 1,000. A city that stays within the game's own counts gets the same
@@ -13,9 +13,9 @@
 //     8,000 empty figures right after its last figure is read (the game's reading does not fill it);
 //   - figure numbers: the game's ring of free numbers (1..1,999) stays as it is; only when it is empty is a number from
 //     2,000 on given (the first slot whose figure is not in use), and such a number never goes back into the ring;
-//   - a city that needs more than the game's counts is not saved (a notice says so), because the game's save file
-//     cannot hold it: a building, figure or route past the game's last one in use, or ever given since the city was
-//     loaded (something else may still hold its number);
+//   - a city that needs more than the game's counts is saved only in our own format (games/emperor/save_svx), never by
+//     the game's own save (a notice says so), whose file cannot hold it: a building, figure or route past the game's
+//     last one in use, or ever given since the city was loaded (something else may still hold its number);
 //   - a building of several parts gets its numbers only where all of them fit in the list (the game's own search took
 //     a start whose parts ran past the list's end, and made them through a call that throws): the game's "full";
 //   - the length of the building list where the game uses it as the size of a buffer of 4,000 tiles: 4,000, as in the
@@ -27,15 +27,24 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include "core/hook/limit_table.h"
+
 namespace emperor::larger_tables {
+
+// The routes' two tables (moved by games/emperor/relocation when they are larger).
+inline const core::site::LimitTable kRoutePaths{0x10345c0, 500, 1000}, kRouteFigures{0x10ae6e0, 2, 1000};
 
 // Every site the hooks use matches the known Emperor.exe. Before anything is moved.
 bool SitesMatch();
 
 // After the routes moved with the larger counts (relocation.cpp): installs the hooks. capped: numbers only within the
 // game's counts (the route search's bound is put back, no check of several in a row, the figure numbers from 2,000 on are not
-// given, building_create sees the list's end at 4,000). A hook that cannot be installed: no save in this run.
-void Attach(bool capped);
+// given, building_create sees the list's end at 4,000). A hook that cannot be installed: no save in this run (false).
+// ownSave: save_game_save is hooked here, and a run that must not save is stopped here; else both are the caller's
+// (games/emperor/save_svx, which writes the saves itself).
+bool Attach(bool capped, bool ownSave = true);
+// save_game_save made to return 1 at once for the rest of the run (its hook could not be installed).
+void NeverSave(const char *why);
 
 // From the game layer's attach, in an automatic run that saves at a day: the "table full" record (a line in the log
 // each time the game's own search finds no free building, figure or route number), also without the larger tables.
@@ -63,6 +72,31 @@ bool TooLargeToSave();
 // are always cut back. And whether the last save_game_save was refused as too large.
 void SetUncut(bool on);
 bool LastSaveRefused();
+
+// ---- For the saves in our own format (games/emperor/save_svx) ----
+
+// How many slots of each list.
+struct Lengths {
+    int buildings = 0, figures = 0;
+};
+Lengths Most(bool larger); // the lists' own lengths: the game's, or the larger ones
+// The city has or had more than the game's counts, or that is not known (the shift test's city: always).
+bool PastTheGame();
+// The file read now says so of its city: PastTheGame from now on, until another city is read.
+void MarkPastTheGame();
+// What a save writes of each list. Not past the game's counts: at most those. Past them: up to the last slot in use or
+// still holding an object of a class of its own (not the empty slots' plain class), at least the game's counts.
+Lengths LengthsToWrite(bool past);
+// While the game's save_game_save writes a file for us: the lists end after those slots. The city itself is not
+// changed (the lists' Serialize get copies).
+void BeginOurWriting(Lengths lists);
+void EndOurWriting();
+// The shift test stores and reads the route items with 4,000 records; a save inside a file of ours always has the
+// game's 1,000. true: the game's sizes until false. Nothing without the shift test.
+void RouteItemsAsTheGame(bool on);
+// save_game_save as a run without our own format has it: the game's own save, refused (with the notice) for a city past
+// the game's counts.
+int SaveAsTheGame(int(__cdecl *game)(const char *), const char *path);
 
 // The shift test (only with the capped variant, only when the environment asks for it: IMPRESSIONS_LIMIT_SHIFT =
 // "<buildings K>,<figures K>,<routes K>"): the city was saved by a tool with every building, figure and route number
@@ -96,11 +130,16 @@ void LogStaleGets();
 // shift test the ring and the counts are made again from K + 1,999 down to K + 1. Called by the hook of
 // games/emperor/people_room, which owns that site; nothing unless Attach ran.
 void AfterRebuild();
-// That hook could not be installed: with the larger counts, no game is saved from this run (nothing otherwise).
+// That hook could not be installed, or the start gave up before it: with the larger counts, no game is saved from this
+// run (nothing otherwise).
 void RebuildNotHooked();
+// No game may be saved from this run: asked by games/emperor/save_svx, whose save hook then refuses and tells the
+// player (without that hook the game's own save function was made to return at once).
+bool SavesNothing();
 
 // ---- The offline tests ----
 void SetShiftForTest(Shift k);
+void AttachedForTest(bool ownSave); // as after Attach with nothing missing
 bool UncutForTest(); // whether the lists are written whole right now
 void ForgetStaleGetsForTest();
 int StaleGetPlacesForTest(long *calls); // the places kept, and the calls counted at them

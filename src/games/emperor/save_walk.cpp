@@ -371,6 +371,17 @@ bool WalkStoppingAt(const std::vector<unsigned char> &stream, save_preview::Walk
         return false;
     };
 
+    // Items 7 and 8 each start with a version word and the list's length.
+    auto length = [&](int item) {
+        uint32_t n = 0;
+        if (w.Reached() > item) {
+            std::memcpy(&n, &stream[w.ItemStart(item) + 2], 4);
+        }
+        return n;
+    };
+    out->buildingCount = length(7);
+    out->figureCount = length(8);
+
     // Item 7 read whole (the walk went on into item 8): its objects in the order they were written, slot k the k-th
     // (the plain Building class is an empty one). Each building's own slot number must be k, or none is used.
     if (w.Reached() >= 8) {

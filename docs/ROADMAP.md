@@ -7,7 +7,7 @@ Back to the [README](../README.md). Plans change with what players report; ideas
 What we expect in the next release. It is not final and may change.
 
 - **A bigger window for loading, saving and deleting games**, with more saves on screen, sorting and a filter box.
-- **Higher limits for big cities**, as an option that is off by default. A city that grows past the original's limits will be saved in a format that only Yongle can load.
+- **Larger cities**, past the original game's limit of 4,000 buildings. Saves will be in Yongle's own format, and you can export them for the original game.
 
 ## Planned
 

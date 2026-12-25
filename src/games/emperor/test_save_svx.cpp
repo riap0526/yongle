@@ -1,0 +1,1550 @@
+// Offline test of games/emperor/save_svx: see test_save_svx.h.
+#include "games/emperor/test_save_svx.h"
+
+#include "core/diag/autorun.h"
+#include "core/options/save_window.h"
+#include "core/save/replace.h"
+#include "core/save/svx.h"
+#include "core/save/svx_files.h"
+#include "core/ui/notice.h"
+#include "games/emperor/deterministic.h"
+#include "games/emperor/game_load.h"
+#include "games/emperor/larger_tables.h"
+#include "games/emperor/player_city.h"
+#include "games/emperor/save_preview.h"
+#include "games/emperor/save_svx.h"
+#include "games/emperor/zoom.h"
+
+#include <windows.h>
+
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+int g_toldBefore = 0, g_toldAfter = 0;
+const char *g_posted = nullptr;
+} // namespace
+
+namespace core::diag::autorun { // no automatic run here (stub)
+bool Requested()
+{
+    return false;
+}
+} // namespace core::diag::autorun
+
+// The modules game_load tells about a load (stubs: counted).
+namespace emperor::player_city {
+void BeforeLoad(DWORD)
+{
+    ++g_toldBefore;
+}
+void AfterLoad()
+{
+    ++g_toldAfter;
+}
+} // namespace emperor::player_city
+namespace emperor::zoom {
+void OnGameLoaded()
+{
+}
+} // namespace emperor::zoom
+namespace emperor::deterministic {
+void AfterLoad()
+{
+}
+} // namespace emperor::deterministic
+
+// What test_relocation's notice stub calls.
+void SaveSvxNotice(const char *text)
+{
+    g_posted = text;
+}
+
+namespace {
+
+using namespace emperor;
+namespace lt = emperor::larger_tables;
+namespace svx = core::save::svx;
+namespace rp = core::save::replace;
+namespace files = core::save::svx_files;
+namespace notice = core::ui::notice;
+using core::site::At;
+
+using Bytes = std::vector<unsigned char>;
+
+void (*g_check)(bool, const char *);
+
+const char kMark[] = "YONGLE  ";
+const char kDir[] = "test_save_svx_tmp\\";
+constexpr DWORD kPlayer = 0x401b79, kAuto = 0x5358a4, kLinked = 0x55e95e;
+constexpr DWORD kBuildingList = 0x8c7630, kFigureList = 0x10315d8;
+const Var<char> kWarnings{0x10de131}, kAnySaves{0x10bfecd};
+constexpr DWORD kMulti = 0x10bc348 + 0x10; // the multiplayer state's word
+
+struct Object {
+    DWORD vtable;
+    BYTE b[0x1c];
+};
+std::vector<Object> g_things;
+std::vector<DWORD> g_buildingSlots, g_figureSlots;
+
+DWORD PlainBuilding()
+{
+    return 0x7ab59c + g_imageShift;
+}
+
+DWORD PlainFigure()
+{
+    return 0x7afe60 + g_imageShift;
+}
+
+Object &Building(int i)
+{
+    return *reinterpret_cast<Object *>(g_buildingSlots[static_cast<size_t>(i)]);
+}
+
+Object &Figure(int i)
+{
+    return *reinterpret_cast<Object *>(g_figureSlots[static_cast<size_t>(i)]);
+}
+
+BYTE &BuildingUse(int i)
+{
+    return reinterpret_cast<BYTE *>(&Building(i))[4];
+}
+
+BYTE &FigureUse(int i)
+{
+    return reinterpret_cast<BYTE *>(&Figure(i))[0x16];
+}
+
+BYTE *Path(int i)
+{
+    return At<BYTE>(lt::kRoutePaths) + static_cast<size_t>(i) * 500;
+}
+
+short &Owner(int i)
+{
+    return At<short>(lt::kRouteFigures)[i];
+}
+
+template <typename T> void Set(DWORD address, T v)
+{
+    *At<volatile T>(address) = v;
+}
+
+void SetLists(int buildings, int figures)
+{
+    g_things.assign(24000, Object{});
+    g_buildingSlots.assign(16000, 0);
+    g_figureSlots.assign(8000, 0);
+    for (int i = 0; i < 16000; ++i) {
+        g_things[static_cast<size_t>(i)].vtable = PlainBuilding();
+        g_buildingSlots[static_cast<size_t>(i)] = reinterpret_cast<DWORD>(&g_things[static_cast<size_t>(i)]);
+    }
+    for (int i = 0; i < 8000; ++i) {
+        g_things[static_cast<size_t>(16000 + i)].vtable = PlainFigure();
+        g_figureSlots[static_cast<size_t>(i)] = reinterpret_cast<DWORD>(&g_things[static_cast<size_t>(16000 + i)]);
+    }
+    Set<DWORD>(kBuildingList + 8, reinterpret_cast<DWORD>(g_buildingSlots.data()));
+    Set<DWORD>(kBuildingList + 0xc, reinterpret_cast<DWORD>(g_buildingSlots.data() + buildings));
+    Set<DWORD>(kFigureList + 8, reinterpret_cast<DWORD>(g_figureSlots.data()));
+    Set<DWORD>(kFigureList + 0xc, reinterpret_cast<DWORD>(g_figureSlots.data() + figures));
+}
+
+// A city with nothing in it.
+void Fresh()
+{
+    SetLists(16000, 8000);
+    std::memset(Path(0), 0, 4000u * 500);
+    std::memset(&Owner(0), 0, 4000u * 2);
+    lt::ForgetForTest(false);
+}
+
+// Past the game's counts of each kind, with a wild animal left in a slot not in use past the last one in use.
+void MakeLarger()
+{
+    Fresh();
+    BuildingUse(3999) = 1;
+    BuildingUse(4100) = 7;
+    FigureUse(2000) = 5;
+    Figure(2500).vtable = PlainFigure() + 0x40;
+    Path(999)[0] = 9;
+    Path(1200)[499] = 0x31;
+    Owner(1200) = 2000;
+}
+
+bool IsLarger()
+{
+    return BuildingUse(3999) == 1 && BuildingUse(4100) == 7 && FigureUse(2000) == 5 &&
+           Figure(2500).vtable == PlainFigure() + 0x40 && Path(999)[0] == 9 && Path(1200)[499] == 0x31 &&
+           Owner(1200) == 2000;
+}
+
+// ---- Files ----
+
+Bytes Get(const std::string &path)
+{
+    Bytes v;
+    std::string why;
+    rp::ReadAll(path, 1u << 28, &v, &why);
+    return v;
+}
+
+void Put(const std::string &path, const Bytes &bytes)
+{
+    std::string why;
+    rp::Write(path, bytes, false, &why);
+}
+
+void Add32(Bytes &b, uint32_t v)
+{
+    const size_t n = b.size();
+    b.resize(n + 4);
+    std::memcpy(&b[n], &v, 4);
+}
+
+// One zlib stream with one stored block.
+Bytes Zlib(const unsigned char *p, size_t n)
+{
+    Bytes z = {0x78, 0x01, 1, static_cast<unsigned char>(n), static_cast<unsigned char>(n >> 8),
+               static_cast<unsigned char>(~n), static_cast<unsigned char>(~n >> 8)};
+    z.insert(z.end(), p, p + n);
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < n; ++i) {
+        a = (a + p[i]) % 65521;
+        b = (b + a) % 65521;
+    }
+    for (uint32_t v : {b >> 8, b, a >> 8, a}) {
+        z.push_back(static_cast<unsigned char>(v));
+    }
+    return z;
+}
+
+Bytes Container(const Bytes &stream)
+{
+    Bytes f;
+    Add32(f, 0xfedcbaaa);
+    for (size_t at = 0; at < stream.size(); at += 0x8000) {
+        const size_t n = stream.size() - at < 0x8000 ? stream.size() - at : 0x8000;
+        const Bytes z = Zlib(&stream[at], n);
+        Add32(f, 0xabcdefff);
+        Add32(f, static_cast<uint32_t>(z.size()));
+        Add32(f, static_cast<uint32_t>(n));
+        f.insert(f.end(), z.begin(), z.end());
+    }
+    return f;
+}
+
+// ---- The game, a model: game_serialize writes or reads each list (its length, then two bytes a slot) and the two
+// route items, whose sizes are the ones in the game's code (the shift test changes them there).
+
+Bytes g_stream;
+size_t g_at = 0;
+DWORD g_archive[8];
+
+bool Storing()
+{
+    return (g_archive[5] & 1) == 0;
+}
+
+void __fastcall ListSerialize(void *list, void *, void *)
+{
+    const DWORD *l = static_cast<const DWORD *>(list);
+    DWORD *const slots = reinterpret_cast<DWORD *>(l[2]);
+    // The list's own objects by where they are (a copy of the list object has the same slots).
+    const bool buildings = slots == g_buildingSlots.data();
+    const size_t use = buildings ? 4 : 0x16;
+    const DWORD plain = buildings ? PlainBuilding() : PlainFigure();
+    if (Storing()) {
+        const DWORD n = (l[3] - l[2]) / 4;
+        Add32(g_stream, n);
+        for (DWORD i = 0; i < n; ++i) {
+            const BYTE *o = reinterpret_cast<const BYTE *>(slots[i]);
+            g_stream.push_back(o[use]);
+            g_stream.push_back(static_cast<BYTE>(*reinterpret_cast<const DWORD *>(o) - plain));
+        }
+        return;
+    }
+    uint32_t n = 0;
+    std::memcpy(&n, &g_stream[g_at], 4);
+    g_at += 4;
+    for (DWORD i = 0; i < (buildings ? 16000u : 8000u); ++i) {
+        BYTE *o = reinterpret_cast<BYTE *>(slots[i]);
+        o[use] = i < n ? g_stream[g_at + 2 * i] : 0;
+        *reinterpret_cast<DWORD *>(o) = plain + (i < n ? g_stream[g_at + 2 * i + 1] : 0);
+    }
+    g_at += 2u * n;
+}
+
+uint32_t Size(DWORD address) // push <size>: the 4 bytes after the opcode
+{
+    uint32_t v;
+    std::memcpy(&v, At<const BYTE>(address + 1), 4);
+    return v;
+}
+
+bool g_firstSaveChanges = false; // storing clears owner 5 after writing it, as the game does a hero whose figure is gone
+bool g_routeTaken = false; // something takes route 1,500 while the file is read
+int __cdecl GameSerialize(void *archive, int headOnly)
+{
+    if (!Storing() && headOnly) {
+        return 1;
+    }
+    lt::BuildingSerializeForTest(At<void>(kBuildingList), nullptr, archive);
+    lt::FigureSerializeForTest(At<void>(kFigureList), nullptr, archive);
+    const uint32_t owners = Size(Storing() ? 0x52ffd0 : 0x5307d0), paths = Size(Storing() ? 0x52ffe1 : 0x5307e1);
+    BYTE *o = reinterpret_cast<BYTE *>(&Owner(0));
+    if (Storing()) {
+        g_stream.insert(g_stream.end(), o, o + owners);
+        g_stream.insert(g_stream.end(), Path(0), Path(0) + paths);
+        if (g_firstSaveChanges) {
+            Owner(5) = 0;
+        }
+        return 1;
+    }
+    std::memcpy(o, &g_stream[g_at], owners);
+    std::memcpy(Path(0), &g_stream[g_at + owners], paths);
+    if (g_routeTaken) {
+        Owner(1500) = 7;
+    }
+    return 1;
+}
+
+int(__cdecl *g_serialize)(void *, int);              // the detour, on the model
+void(__stdcall *g_throw)(int, long, const char *);   // AfxThrowFileException's detour
+int g_thrown = 0;
+void __stdcall GameThrow(int, long, const char *)
+{
+    ++g_thrown;
+}
+
+enum class Fail { None, Open, WriteFile, Short, Flush, Close, OtherThread, FaultInside, BadBlock };
+Fail g_failAt = Fail::None;
+std::string g_saved, g_loaded;
+int g_saves = 0, g_loads = 0, g_warningsWhile = -1, g_shown = 0;
+
+DWORD WINAPI ThrowElsewhere(void *)
+{
+    g_throw(13, 112, "x");
+    return 0;
+}
+
+void __cdecl WarningShow(int id, int, int)
+{
+    if (*kWarnings != 0 && id == 7) {
+        ++g_shown;
+    }
+}
+
+int __cdecl GameSave(const char *path)
+{
+    ++g_saves;
+    g_saved = path;
+    g_warningsWhile = *kWarnings;
+    if (g_failAt == Fail::Open) {
+        return 1;
+    }
+    g_archive[5] = 0;
+    g_stream.clear();
+    // The records the game frees around writing them: two of them are being written when it faults.
+    if (g_failAt == Fail::FaultInside) {
+        Set<DWORD>(0xc5db78 + 5 * 0x144 + 4, 0);
+        Set<DWORD>(0xc5db78 + 231 * 0x144 + 4, 0);
+        *static_cast<volatile int *>(nullptr) = 1;
+    }
+    g_serialize(g_archive, 0);
+    Bytes f = Container(g_stream);
+    if (g_failAt == Fail::WriteFile || g_failAt == Fail::Short) { // every write after the first fails too
+        for (int i = 0; i < 3; ++i) {
+            g_throw(13, g_failAt == Fail::Short ? -1 : 112, path);
+        }
+        f.resize(f.size() / 2);
+    }
+    if (g_failAt == Fail::Flush || g_failAt == Fail::Close) { // the bytes look whole
+        g_throw(13, g_failAt == Fail::Flush ? 1117 : 6, path);
+    }
+    if (g_failAt == Fail::OtherThread) {
+        HANDLE t = CreateThread(nullptr, 0, &ThrowElsewhere, nullptr, 0, nullptr);
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+    }
+    if (g_failAt == Fail::BadBlock) { // the game's compressor failed: the length stays the buffer's
+        Bytes bad;
+        Add32(bad, 0xfedcbaaa);
+        Add32(bad, 0xabcdefff);
+        Add32(bad, 0x8d30);
+        Add32(bad, 0x8000);
+        const Bytes z = Zlib(&g_stream[0], 0x7000);
+        bad.insert(bad.end(), z.begin(), z.end());
+        bad.resize(16 + 0x8d30, 0);
+        f = bad;
+    }
+    Put(path, f);
+    WarningShow(7, 0, 0);
+    return 0;
+}
+
+// save_game_load: the city is cleared before the file is opened.
+int __cdecl GameLoad(const char *path, int)
+{
+    ++g_loads;
+    g_loaded = path ? path : "";
+    const Bytes f = path ? Get(path) : Bytes();
+    if (f.empty()) {
+        return 1;
+    }
+    std::string why;
+    save_preview::Unpack(f.data(), f.size(), &g_stream, &why);
+    g_at = 0;
+    g_archive[5] = 1;
+    g_serialize(g_archive, 0);
+    return 0;
+}
+
+int Load(const std::string &path)
+{
+    g_loads = g_toldBefore = g_toldAfter = 0;
+    g_posted = nullptr;
+    return game_load::LoadForTest(path.c_str(), 1, &GameLoad, true);
+}
+
+int Save(const std::string &path, DWORD caller)
+{
+    g_saves = g_shown = g_thrown = 0;
+    g_warningsWhile = -1;
+    g_posted = nullptr;
+    return save_svx::Save(path.c_str(), caller, &GameSave);
+}
+
+void *CodeAt(DWORD address)
+{
+    return reinterpret_cast<void *>(address + g_imageShift);
+}
+
+void Code(DWORD address, const void *bytes, size_t n)
+{
+    DWORD old = 0;
+    VirtualProtect(CodeAt(address), n, PAGE_EXECUTE_READWRITE, &old);
+    std::memcpy(CodeAt(address), bytes, n);
+    VirtualProtect(CodeAt(address), n, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), CodeAt(address), n);
+}
+
+void Place(DWORD address, const void *fn)
+{
+    BYTE jump[5] = {0xe9};
+    const DWORD rel = reinterpret_cast<DWORD>(fn) - (address + g_imageShift + 5);
+    std::memcpy(jump + 1, &rel, 4);
+    Code(address, jump, sizeof(jump));
+}
+
+template <typename F> F DetourOf(DWORD address)
+{
+    int n = 0;
+    const Detour *d = save_svx::Detours(&n);
+    for (int i = 0; i < n; ++i) {
+        if (d[i].site->address == address) {
+            return reinterpret_cast<F>(d[i].detour);
+        }
+    }
+    return nullptr;
+}
+
+bool Parsed(const std::string &path, Bytes *file, svx::File *f)
+{
+    *file = Get(path);
+    std::string why;
+    return svx::Parse(file->data(), file->size(), kMark, f, &why) == svx::Check::Ok;
+}
+
+Bytes GameSaveIn(const svx::File &f)
+{
+    for (const svx::SectionView &s : f.sections) {
+        if (s.kind == svx::Kind::Blocks) {
+            return Bytes(s.data, s.data + s.size);
+        }
+    }
+    return {};
+}
+
+bool NoLeftovers(const std::string &stem)
+{
+    for (const char *tail : {".part", ".tmp", ".svx.part", ".svx.tmp", ".svc.part", ".svc.tmp"}) {
+        if (rp::Exists(stem + tail)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---- The tests ----
+
+const std::string kSav = std::string(kDir) + "c.sav", kSvx = std::string(kDir) + "c.svx", kStem = std::string(kDir) + "c";
+
+void Writing()
+{
+    // A city of the game's size: the game's own bytes.
+    Fresh();
+    BuildingUse(10) = 1;
+    FigureUse(20) = 1;
+    Path(3)[0] = 1;
+    *kWarnings = 1;
+    g_archive[5] = 0;
+    GameSave(kSav.c_str()); // the game's own, through the lists' cut of a run without our format
+    const Bytes own = Get(kSav);
+    svx::File f;
+    Bytes file;
+    int r = Save(kSav, kAuto);
+    bool ok = r == 0 && g_saves == 1 && g_saved == kSvx + ".part" && Parsed(kSvx, &file, &f) && f.header.flags == 0 &&
+              f.sections.size() == 1 && f.header.highest[0] == 0 && f.header.highest[1] == 0 && f.header.highest[2] == 0;
+    g_check(ok && GameSaveIn(f) == own, "svx: a city of the game's size: a .svx whose save is the game's own, byte by byte");
+    g_check(ok && !rp::Exists(kSav) && NoLeftovers(kStem) && !save_svx::LastSaveFailed(),
+            "svx: the .sav of a name the game writes itself goes; nothing left over");
+    g_check(g_warningsWhile == 0 && g_shown == 1 && *kWarnings == 1,
+            "svx: \"Game saved\" not while the part is written, once after it; the Warnings switch as it was (1)");
+    *kWarnings = 0;
+    r = Save(kSav, kAuto);
+    g_check(r == 0 && g_shown == 0 && *kWarnings == 0, "svx: the Warnings switch was 0: still 0 after a save");
+    *kWarnings = 1;
+
+    // Past the game's counts.
+    MakeLarger();
+    r = Save(kSav, kAuto);
+    ok = r == 0 && Parsed(kSvx, &file, &f) && f.header.flags == svx::kStaysLarge && f.sections.size() == 3 &&
+         f.header.limits[0] == 16000 && f.header.limits[1] == 8000 && f.header.limits[2] == 4000;
+    g_check(ok && f.header.highest[0] == 4100 && f.header.highest[1] == 2500 && f.header.highest[2] == 1200,
+            "svx: past the game's counts: marked; the highest building 4,100, figure 2,500 (an animal's object not in "
+            "use), route 1,200");
+    Bytes stream;
+    std::string why;
+    const Bytes inside = GameSaveIn(f);
+    save_preview::Unpack(inside.data(), inside.size(), &stream, &why);
+    uint32_t buildings = 0, figures = 0;
+    std::memcpy(&buildings, &stream[0], 4);
+    std::memcpy(&figures, &stream[4 + 2 * 4101], 4);
+    g_check(buildings == 4101 && figures == 2501 && stream.size() == 4 + 2 * 4101 + 4 + 2 * 2501 + 2000 + 500000,
+            "svx: ... its lists written up to those (4,101 and 2,501), the route items with the game's 1,000");
+    Bytes paths;
+    ok = false;
+    for (const svx::SectionView &s : f.sections) {
+        if (s.kind == svx::Kind::Records && s.table == 0x10345c0) {
+            ok = s.recordSize == 500 && s.first == 1000 && svx::Unpack(s, &paths, &why) && paths.size() == 201 * 500 &&
+                 paths.back() == 0x31;
+        }
+    }
+    g_check(ok, "svx: ... and routes 1,000..1,200 in sections of their own");
+
+    // Back into another city.
+    Fresh();
+    BuildingUse(5000) = 3;
+    Path(3000)[0] = 3;
+    r = Load(kSav);
+    g_check(r == 0 && g_loaded == kSvx + ".part" && IsLarger() && BuildingUse(5000) == 0 && Path(3000)[0] == 0 &&
+                NoLeftovers(kStem) && g_toldBefore == 1 && g_toldAfter == 1,
+            "svx: c.sav asked, only c.svx there: read; the city is the one saved, the routes past 1,000 too; the other "
+            "modules told once");
+    Fresh();
+    Load(kSav);
+    for (int i : {3999, 4100}) {
+        BuildingUse(i) = 0;
+    }
+    FigureUse(2000) = 0;
+    std::memset(Path(1000), 0, 3000u * 500);
+    std::memset(&Owner(1000), 0, 3000u * 2);
+    g_check(!lt::Count().Any() && lt::PastTheGame(),
+            "svx: a city read from a marked file stays past the game's counts with every extra record gone");
+    const Bytes larger = Get(kSvx);
+
+    // Then a city of the game's size.
+    Fresh();
+    BuildingUse(10) = 1;
+    const std::string small = std::string(kDir) + "s.sav";
+    Save(small, kAuto);
+    Fresh();
+    Load(kSav); // the larger one, marked by its file
+    r = Load(small);
+    g_check(r == 0 && BuildingUse(10) == 1 && !lt::PastTheGame() && Path(1200)[499] == 0 && Owner(1200) == 0,
+            "svx: a larger city, then a file not marked: a city of the game's size, no route past 1,000");
+    DeleteFileA((std::string(kDir) + "s.svx").c_str());
+
+    // The head only, and storing: nothing put back.
+    Put(kSvx, larger);
+    Fresh();
+    const char *use = save_svx::BeginLoad(kSav.c_str());
+    g_archive[5] = 1;
+    g_serialize(g_archive, 1);
+    ok = use && Owner(1200) == 0 && !lt::PastTheGame();
+    g_archive[5] = 0;
+    g_stream.clear();
+    g_serialize(g_archive, 0);
+    ok = ok && Owner(1200) == 0;
+    save_svx::EndLoad(0);
+    g_check(ok && NoLeftovers(kStem), "svx: game_serialize reading only the head, or storing: the extra routes not put back");
+    Fresh();
+    GameSave(small.c_str());
+    r = Load(small);
+    g_check(r == 0 && g_loaded == small && Owner(1200) == 0, "svx: a .sav of the game's: handed to the game as it is");
+    DeleteFileA(small.c_str());
+    g_routeTaken = true;
+    r = Load(kSav);
+    g_routeTaken = false;
+    g_check(r == 0 && IsLarger(), "svx: a route past 1,000 taken while reading: logged, the file's still put back");
+}
+
+void Refusals()
+{
+    MakeLarger();
+    Save(kSav, kAuto);
+    const Bytes good = Get(kSvx);
+    svx::File f;
+    std::string why;
+    svx::Parse(good.data(), good.size(), kMark, &f, &why);
+    const Bytes inside = GameSaveIn(f);
+    auto with = [&](const Bytes &save, svx::Header h) {
+        return svx::Build(kMark, h, {svx::Pack(svx::Kind::Blocks, 0, 0, 0, save.data(), save.size(), nullptr)});
+    };
+    svx::Header h = f.header;
+    struct Bad {
+        const char *first;
+        Bytes second;
+        const char *text;
+    };
+    std::vector<Bad> bad;
+    const char *const damaged = notice::kSaveDamaged, *const newerOne = notice::kSaveFromNewerVersion;
+    bad.emplace_back("svx: refused: the file's end missing", Bytes(good.begin(), good.end() - 7), damaged);
+    Bytes b = good;
+    b[b.size() / 2] ^= 1;
+    bad.emplace_back("svx: refused: one byte changed", b, damaged);
+    b = inside;
+    b.resize(b.size() - 5);
+    bad.emplace_back("svx: refused: the game's save in it cut short", with(b, h), damaged);
+    b = inside;
+    b[4 + 4] ^= 1; // the first block's packed length
+    bad.emplace_back("svx: refused: a block's length changed", with(b, h), damaged);
+    b = inside;
+    b[4 + 12 + 3] ^= 1; // the stored block's length: does not unpack
+    bad.emplace_back("svx: refused: a block that does not unpack", with(b, h), damaged);
+    b = inside;
+    b[4 + 8] ^= 1; // the first block's unpacked length
+    bad.emplace_back("svx: refused: a block's unpacked length not what it unpacks to", with(b, h), damaged);
+    svx::Header high = h;
+    high.highest[0] = 16000;
+    bad.emplace_back("svx: refused: building 16,000 in use: from a newer version", with(inside, high), newerOne);
+    high = h;
+    high.highest[2] = 4000;
+    bad.emplace_back("svx: refused: route 4,000 in use: from a newer version", with(inside, high), newerOne);
+    const Bytes rec(500 * 2, 1);
+    bad.emplace_back("svx: refused: records past route 3,999",
+                     svx::Build(kMark, h, {svx::Pack(svx::Kind::Blocks, 0, 0, 0, inside.data(), inside.size(), nullptr),
+                                           svx::Pack(svx::Kind::Records, 0x10345c0, 500, 3999, rec.data(), rec.size(),
+                                                     nullptr)}),
+                     newerOne);
+    bad.emplace_back("svx: refused: records of a table it does not know",
+                     svx::Build(kMark, h, {svx::Pack(svx::Kind::Blocks, 0, 0, 0, inside.data(), inside.size(), nullptr),
+                                           svx::Pack(svx::Kind::Records, 0x1234, 500, 1000, rec.data(), rec.size(),
+                                                     nullptr)}),
+                     damaged);
+    for (const Bad &c : bad) {
+        Put(kSvx, c.second);
+        Fresh();
+        BuildingUse(77) = 0x5a;
+        const int r = Load(kSav);
+        g_check(r == 1 && g_loads == 0 && g_toldBefore == 0 && g_toldAfter == 0 && BuildingUse(77) == 0x5a &&
+                    g_posted == c.text && NoLeftovers(kStem),
+                c.first);
+    }
+    Put(kSvx, good);
+    // Another program has the file: kept from the game, which would clear the city first. Listed as such.
+    for (const std::string &name : {kSav, kSvx}) {
+        const HANDLE held = CreateFileA(kSvx.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        Fresh();
+        BuildingUse(77) = 0x5a;
+        const int r = Load(name);
+        core::options::save_files::Entry e;
+        e.size = good.size();
+        e.openable = true;
+        save_svx::Classify(kSvx, &e);
+        CloseHandle(held);
+        g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveInUse && !e.openable &&
+                    e.note == notice::kSaveInUse,
+                "svx: refused: another program has the file: not given to the game, the player told so; listed so");
+    }
+    // The file for the game cannot be written (a folder has its name).
+    {
+        const std::string part = kSvx + ".part";
+        CreateDirectoryA(part.c_str(), nullptr);
+        Fresh();
+        BuildingUse(77) = 0x5a;
+        const int r = Load(kSav);
+        RemoveDirectoryA(part.c_str());
+        g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveDiskFull && Get(kSvx) == good,
+                "svx: refused: the file for the game cannot be written: the disk may be full, the save as it was");
+    }
+    // With the game's own counts: a marked file never reaches the game.
+    save_svx::SetForTest(true, false, true);
+    Fresh();
+    int r = Load(kSav);
+    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveNeedsLargerLimits,
+            "svx: without the larger tables: a marked file refused, the player told what it needs");
+    svx::Header onlyMarked;
+    onlyMarked.flags = svx::kStaysLarge;
+    Put(kSvx, with(inside, onlyMarked)); // every number within the game's counts now
+    r = Load(kSav);
+    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveNeedsLargerLimits,
+            "svx: without the larger tables: a file only marked, nothing past the game's counts: refused too");
+    Put(kSvx, good);
+    save_svx::SetForTest(true, true, true);
+
+    // The game cannot open what it was given, after it cleared the city: told, or kept for who asked.
+    for (bool held : {false, true}) {
+        g_posted = nullptr;
+        if (held) {
+            save_svx::HoldRefusal();
+        }
+        r = game_load::LoadForTest(kSav.c_str(), 1, +[](const char *, int) { return 1; }, true);
+        save_svx::RefusedSave refused;
+        const bool taken = save_svx::TakeRefusal(&refused);
+        g_check(r == 1 && taken == held && (g_posted == nullptr) == held && NoLeftovers(kStem) &&
+                    (!held || (refused.path == kSvx && refused.text == notice::kSaveDamaged)),
+                held ? "svx: the game does not open its save: ... kept for who asked for the read"
+                     : "svx: the game does not open its save: the player told");
+    }
+
+    // The newer of the two.
+    Fresh();
+    GameSave(kSav.c_str());
+    HANDLE o = CreateFileA(kSvx.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    FILETIME old{};
+    old.dwHighDateTime = 0x01d00000;
+    SetFileTime(o, nullptr, nullptr, &old);
+    CloseHandle(o);
+    r = Load(kSav);
+    g_check(r == 0 && g_loaded == kSav, "svx: both there, the .sav newer: the .sav is read");
+    DeleteFileA(kSav.c_str());
+}
+
+void Failures()
+{
+    MakeLarger();
+    Save(kSav, kAuto);
+    const Bytes good = Get(kSvx);
+    struct Case {
+        Fail fail;
+        const char *what;
+        bool told; // the game's own message
+    } cases[] = {
+        {Fail::WriteFile, "svx fails: WriteFile (disk full), the game still returns 0: not saved, the old file as it was", false},
+        {Fail::Short, "svx fails: fewer bytes written than asked: not saved, the old file as it was", false},
+        {Fail::Flush, "svx fails: FlushFileBuffers, the bytes whole: not saved, the old file as it was", false},
+        {Fail::Close, "svx fails: CloseHandle, the bytes whole: not saved, the old file as it was", false},
+        {Fail::BadBlock, "svx fails: a block the game's compressor left at its buffer's length: not saved", false},
+        {Fail::Open, "svx fails: the game cannot open its file (its own message): not saved, no second message", true},
+    };
+    for (const Case &c : cases) {
+        MakeLarger();
+        g_failAt = c.fail;
+        const int r = Save(kSav, kAuto);
+        g_failAt = Fail::None;
+        g_check(r == 1 && Get(kSvx) == good && NoLeftovers(kStem) && g_shown == 0 && g_thrown == 0 && *kWarnings == 1 &&
+                    (g_posted == nullptr) == c.told && save_svx::LastSaveFailed(),
+                c.what);
+    }
+    for (rp::Step step : {rp::Step::Part, rp::Step::Create, rp::Step::Write, rp::Step::Flush, rp::Step::ReadBack,
+                          rp::Step::Replace}) {
+        MakeLarger();
+        rp::SetFailForTest(step);
+        const int r = Save(kSav, kAuto);
+        rp::SetFailForTest(rp::Step::None);
+        const std::string what = std::string("svx fails at ") + rp::StepName(step) +
+                                 ": not saved, no \"Game saved\", the old file as it was, nothing left over";
+        g_check(r == 1 && Get(kSvx) == good && NoLeftovers(kStem) && g_shown == 0 && g_posted == notice::kGameNotSaved,
+                what.c_str());
+    }
+    // When the exception is not ours to stop.
+    g_thrown = 0;
+    g_throw(13, 112, "x");
+    g_check(g_thrown == 1, "svx: a file exception while no save of ours is written: thrown as in the game");
+    MakeLarger();
+    g_failAt = Fail::OtherThread;
+    const int r = Save(kSav, kAuto);
+    g_failAt = Fail::None;
+    g_check(r == 0 && g_thrown == 1, "svx: ... from another thread while one is written: thrown as in the game");
+    save_svx::SetForTest(true, true, true);
+    Fresh();
+    Set<int>(kMulti, 1);
+    g_failAt = Fail::WriteFile;
+    Save(kSav, kAuto);
+    g_failAt = Fail::None;
+    Set<int>(kMulti, 0);
+    g_check(g_thrown == 3, "svx: ... while the game writes its own save (multiplayer): thrown as in the game");
+    DeleteFileA(kSav.c_str());
+}
+
+int g_made[232];
+void __fastcall RecordMake(void *record, void *)
+{
+    const DWORD i = (reinterpret_cast<DWORD>(record) - g_imageShift - 0xc5db78) / 0x144;
+    if (i < 232) {
+        ++g_made[i];
+    }
+    static_cast<DWORD *>(record)[1] = 0x1234;
+}
+
+// The Save window as the player has it, with this one file listed as the game layer lists it, and Enter pressed under the
+// file's name: the name it asks the game to save under ("" when the Save button does nothing).
+std::string SaveInWindow(const std::string &path, const std::string &name)
+{
+    core::options::save_files::Entry e;
+    e.name = name;
+    e.file = name + ".svx";
+    e.size = Get(path).size();
+    e.openable = true;
+    save_svx::Classify(path, &e);
+    core::options::SaveWindow w;
+    w.SetNameRules({}, 1252, 50);
+    w.Open(core::options::SaveMode::Save, {e}, core::options::save_files::Order::Newest, name);
+    w.Key(VK_RETURN, false);
+    const core::options::SaveRequest r = w.Take();
+    return r.kind == core::options::SaveRequest::Confirm && r.mode == core::options::SaveMode::Save ? r.name : "";
+}
+
+void Fallback()
+{
+    // A fault inside the game's own writing.
+    for (int i = 0; i < 232; ++i) {
+        Set<DWORD>(0xc5db78 + static_cast<DWORD>(i) * 0x144 + 4, 0x1000);
+    }
+    std::memset(g_made, 0, sizeof(g_made));
+    MakeLarger();
+    Save(kSav, kAuto);
+    const Bytes good = Get(kSvx);
+    g_failAt = Fail::FaultInside;
+    int r = Save(kSav, kAuto);
+    g_failAt = Fail::None;
+    int made = 0;
+    for (int n : g_made) {
+        made += n;
+    }
+    g_check(r == 1 && Get(kSvx) == good && *kWarnings == 1 && g_shown == 0 && g_posted == notice::kGameNotSaved,
+            "svx: a fault inside the game's writing: not saved, the old file as it was, the Warnings switch put back");
+    g_check(made == 2 && g_made[5] == 1 && g_made[231] == 1,
+            "svx: ... the two records whose memory was freed are made again, the other 230 left alone");
+    g_thrown = 0;
+    g_throw(13, 112, "x");
+    g_check(g_thrown == 1, "svx: ... a file exception after it is thrown as in the game");
+    // Our writer off now.
+    r = Save(kSav, kAuto);
+    g_check(r == 1 && g_saves == 0 && Get(kSvx) == good && !rp::Exists(kSav) && g_posted == notice::kCityTooLargeToSave,
+            "svx, off after a fault: a city past the game's counts is not saved, the player told");
+    Fresh();
+    BuildingUse(10) = 1;
+    const std::string asked = SaveInWindow(kSvx, "c");
+    g_check(asked == "c", "svx, off after a fault: the Save window still saves under the name of a .svx");
+    r = Save(std::string(kDir) + asked + ".sav", kAuto);
+    g_check(r == 0 && g_saves == 1 && g_saved == kSav && rp::Exists(kSav) && Get(kSvx) == good && g_shown == 1,
+            "svx, off after a fault: a city of the game's size: the game's own .sav; the .svx of the name stays");
+    DeleteFileA(kSav.c_str());
+    r = Load(kSvx);
+    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveRestart,
+            "svx, off after a fault: a .svx still kept from the game, the player told to start it again");
+    g_posted = nullptr;
+    BuildingUse(77) = 0x5a;
+    r = Load(kSav);
+    g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveRestart,
+            "svx, off after a fault: a .sav of which only the .svx is there: refused, the city as it was");
+    const std::string own = std::string(kDir) + "own.sav";
+    GameSave(own.c_str());
+    r = Load(own);
+    g_check(r == 0 && g_loads == 1 && g_loaded == own, "svx, off after a fault: the game's .sav is read");
+    DeleteFileA(own.c_str());
+    save_svx::SetForTest(true, true, true);
+
+    // The test switch's fault, before the game writes: nothing to make again.
+    std::memset(g_made, 0, sizeof(g_made));
+    Fresh();
+    Set<DWORD>(0xc5db78 + 7 * 0x144 + 4, 0); // as the game may leave one by itself: not ours to touch here
+    rp::SetFailForTest(rp::Step::Fault);
+    r = Save(kSav, kAuto);
+    rp::SetFailForTest(rp::Step::None);
+    made = 0;
+    for (int n : g_made) {
+        made += n;
+    }
+    g_check(r == 1 && g_saves == 0 && made == 0 && Get(kSvx) == good, "svx: a fault before the game writes: not saved, "
+                                                                      "no record touched");
+    save_svx::SetForTest(true, true, true);
+
+    // Not to be saved at all.
+    save_svx::SetForTest(true, true, false);
+    Fresh();
+    r = Save(kSav, kAuto);
+    g_check(r == 1 && g_saves == 0 && g_posted == notice::kGameNotSaved,
+            "svx: a hook the larger tables need is missing: nothing saved, the game's writer not called");
+    save_svx::SetForTest(true, true, true);
+
+    // Multiplayer.
+    Set<int>(kMulti, 1);
+    Fresh();
+    r = Save(kSav, kPlayer);
+    g_check(r == 0 && g_saves == 1 && g_saved == kSav && Get(kSvx) == good && g_warningsWhile == 1,
+            "svx: a multiplayer game: the game's own save under its own name, ours not written");
+    DeleteFileA(kSav.c_str());
+    MakeLarger();
+    r = Save(kSav, kPlayer);
+    g_check(r == 1 && g_saves == 0 && g_posted == notice::kCityTooLargeToSave,
+            "svx: a multiplayer game past the game's counts: not saved, the player told");
+    Set<int>(kMulti, 0);
+
+    // Without the larger tables.
+    save_svx::SetForTest(true, false, true);
+    Fresh();
+    r = Save(kSav, kAuto);
+    svx::File f;
+    Bytes file;
+    g_check(r == 0 && Parsed(kSvx, &file, &f) && f.header.flags == 0 && f.header.limits[0] == 4000 &&
+                f.header.limits[1] == 2000,
+            "svx: without the larger tables: saved as .svx with the game's own counts");
+    save_svx::SetForTest(true, true, true);
+}
+
+std::string g_opened;
+int __fastcall FileOpen(void *, void *, const char *path, DWORD, void *)
+{
+    g_opened = path ? path : "(none)";
+    return path && rp::Exists(path) ? 1 : 0;
+}
+
+const char *g_linkedPath = nullptr;
+bool g_partThere = false;
+int __cdecl MissionBegin()
+{
+    DWORD file[4] = {};
+    if (!save_svx::OpenLinkedForTest(file, nullptr, g_linkedPath, 0, nullptr)) {
+        return 0;
+    }
+    const Bytes f = Get(g_opened);
+    std::string why;
+    save_preview::Unpack(f.data(), f.size(), &g_stream, &why);
+    g_at = 0;
+    g_archive[5] = 1;
+    g_serialize(g_archive, 0);
+    g_partThere = rp::Exists(g_opened); // the game still has the file open here
+    return 1;
+}
+
+void Linked()
+{
+    const std::string stem = std::string(kDir) + "Bronzec02", dat = stem + ".dat", svc = stem + ".svc";
+    const auto begin = DetourOf<int(__cdecl *)()>(0x42e6a0);
+    MakeLarger();
+    Put(dat, {1, 2, 3});
+    int r = Save(dat, kLinked);
+    svx::File f;
+    Bytes file;
+    g_check(r == 0 && g_saved == svc + ".part" && Parsed(svc, &file, &f) && f.header.flags == svx::kStaysLarge &&
+                !rp::Exists(dat) && Get(dat + ".bak") == Bytes({1, 2, 3}) && !rp::Exists(svc + ".bak") &&
+                !rp::Exists(stem + ".svx") && NoLeftovers(stem),
+            "svc: the city kept for the next mission is a .svc; the game's .dat of the name becomes .dat.bak");
+    const Bytes first = Get(svc);
+    Fresh();
+    BuildingUse(12) = 1;
+    r = Save(dat, kLinked);
+    g_check(r == 0 && Get(svc + ".bak") == first && Get(svc) != first && Get(dat + ".bak") == Bytes({1, 2, 3}),
+            "svc: written again: the one replaced is kept as .svc.bak, the .dat.bak as it was");
+    Put(svc, first);
+
+    g_linkedPath = dat.c_str();
+    Fresh();
+    r = begin();
+    g_check(r == 1 && g_opened == svc + ".part" && g_partThere && IsLarger() && lt::PastTheGame() && NoLeftovers(stem),
+            "svc: the next mission reads it (asked for the .dat): the whole city; the part gone after its start");
+    Bytes bad = first;
+    bad[bad.size() / 2] ^= 1;
+    Put(svc, bad);
+    g_opened.clear();
+    g_posted = nullptr;
+    r = begin();
+    g_check(r == 0 && g_opened.empty() && g_posted == notice::kSaveDamaged && NoLeftovers(stem),
+            "svc: a damaged one: \"not there\" for the game, which does not open it; the player told");
+    DeleteFileA(svc.c_str());
+    g_posted = nullptr;
+    r = begin();
+    g_check(r == 0 && g_opened == dat && g_posted == nullptr, "svc: neither there: the game's own way");
+    g_linkedPath = nullptr;
+    r = begin();
+    g_check(r == 0 && g_opened == "(none)", "svc: no name for the mission's file: handed on as it is");
+    Fresh();
+    GameSave(dat.c_str());
+    g_linkedPath = dat.c_str();
+    r = begin();
+    g_check(r == 1 && g_opened == dat, "svc: only the game's .dat there (from before): read as it is");
+    for (const char *t : {".dat", ".dat.bak", ".svc", ".svc.bak"}) {
+        DeleteFileA((stem + t).c_str());
+    }
+}
+
+void __cdecl CampaignMenu()
+{
+    *kAnySaves = 0;
+}
+
+std::string g_player;
+const char *__cdecl SaveDir()
+{
+    return g_player.c_str();
+}
+
+void Places()
+{
+    // The campaign menu, and deleting a player.
+    const std::string folder = std::string(kDir) + "p\\";
+    CreateDirectoryA(folder.c_str(), nullptr);
+    g_player = folder;
+    Place(0x5a66e0, reinterpret_cast<const void *>(&SaveDir));
+    const auto menu = DetourOf<void(__cdecl *)()>(0x516660);
+    menu();
+    bool ok = *kAnySaves == 0;
+    Put(folder + "x.svx.part", {1});
+    Put(folder + "Bronzec01.svc", {1});
+    menu();
+    ok = ok && *kAnySaves == 0;
+    Put(folder + "x.svx", {1});
+    menu();
+    g_check(ok && *kAnySaves == 1, "svx: the campaign menu counts a player's .svx (not a part, not a .svc) as a save");
+    for (const char *n : {"y.svx.tmp", "Bronzec01.svc.bak", "Bronzec01.dat.bak", "a.svc.tmp", "a.svc.part"}) {
+        Put(folder + n, {1});
+    }
+    Put(folder + "Bronzec01.dat", {1});
+    Put(folder + "mine.txt", {1});
+    const BOOL gone = save_svx::RemoveFolderForTest(folder.c_str());
+    ok = !gone && rp::Exists(folder + "Bronzec01.dat") && rp::Exists(folder + "mine.txt");
+    DeleteFileA((folder + "Bronzec01.dat").c_str());
+    DeleteFileA((folder + "mine.txt").c_str());
+    g_check(ok && RemoveDirectoryA(folder.c_str()),
+            "svx: deleting a player deletes every file of ours in the folder, and nothing else");
+}
+
+// ---- The game's own CFile::Write, Flush and Close, with Windows' answers made up ----
+
+struct Windows {
+    BOOL ok = TRUE;
+    DWORD shorter = 0; // WriteFile: this many bytes fewer
+    DWORD error = 0;
+    int calls = 0;
+} g_windows;
+BOOL WINAPI FakeWriteFile(HANDLE, const void *, DWORD n, DWORD *wrote, void *)
+{
+    ++g_windows.calls;
+    *wrote = g_windows.ok ? n - g_windows.shorter : 0;
+    return g_windows.ok;
+}
+BOOL WINAPI FakeHandle(HANDLE)
+{
+    ++g_windows.calls;
+    return g_windows.ok;
+}
+DWORD WINAPI FakeLastError()
+{
+    return g_windows.error;
+}
+
+int __stdcall OsErrorCause(long) // 0x77cbcf
+{
+    return 13;
+}
+
+using FileWrite_fn = void(__fastcall *)(void *, void *, const void *, DWORD);
+using File_fn = void(__fastcall *)(void *, void *);
+int g_mode = 0;
+int __cdecl CFileSave(const char *path)
+{
+    // As the game's file object: +4 the handle, +0xc its name.
+    DWORD file[4] = {0, 0x44, 0, reinterpret_cast<DWORD>("x")};
+    Put(path, Container(Bytes(100, 1)));
+    char bytes[16] = {};
+    if (g_mode == 0) {
+        reinterpret_cast<FileWrite_fn>(CodeAt(0x77c2fb))(file, nullptr, bytes, sizeof(bytes));
+        reinterpret_cast<FileWrite_fn>(CodeAt(0x77c2fb))(file, nullptr, bytes, sizeof(bytes));
+    }
+    else if (g_mode == 1) {
+        reinterpret_cast<File_fn>(CodeAt(0x77c39e))(file, nullptr);
+    }
+    else {
+        reinterpret_cast<File_fn>(CodeAt(0x77c3bf))(file, nullptr);
+        g_windows.calls += file[1] == 0xffffffff ? 0 : 100; // the handle is given up all the same
+    }
+    return 0;
+}
+
+void GamesFile()
+{
+    // The game's imports as this program's functions: each call's address operand moved to the copy, the slots filled.
+    const std::pair<DWORD, void *> slots[] = {{0x7a92ec, reinterpret_cast<void *>(&FakeWriteFile)},
+                                              {0x7a92f4, reinterpret_cast<void *>(&FakeHandle)},
+                                              {0x7a9270, reinterpret_cast<void *>(&FakeHandle)},
+                                              {0x7a9280, reinterpret_cast<void *>(&FakeLastError)}};
+    for (const auto &s : slots) {
+        DWORD old = 0;
+        VirtualProtect(CodeAt(s.first), 4, PAGE_READWRITE, &old);
+        std::memcpy(CodeAt(s.first), &s.second, 4);
+    }
+    for (DWORD call : {0x77c316u, 0x77c323u, 0x77c3a7u, 0x77c3b2u, 0x77c3ceu, 0x77c3f3u}) {
+        DWORD slot = 0;
+        std::memcpy(&slot, At<const BYTE>(call + 2), 4);
+        slot += g_imageShift;
+        Code(call + 2, &slot, 4);
+    }
+    const BYTE ret = 0xc3;
+    Code(0x77bdef, &ret, 1);                                          // the name's destructor
+    Place(0x77cbcf, reinterpret_cast<const void *>(static_cast<int(__stdcall *)(long)>(&OsErrorCause))); // the error's cause
+    Place(0x77cb64, reinterpret_cast<const void *>(g_throw));
+    struct Case {
+        int mode;
+        Windows w;
+        int result, calls;
+        const char *what;
+    } cases[] = {
+        {0, {TRUE, 0, 0, 0}, 0, 2, "the game's CFile::Write, every byte written: saved"},
+        {0, {FALSE, 0, 112, 0}, 1, 2, "the game's CFile::Write, WriteFile fails: goes on, the next write too; not saved"},
+        {0, {TRUE, 4, 0, 0}, 1, 2, "the game's CFile::Write, 4 bytes fewer: goes on; not saved"},
+        {1, {FALSE, 0, 1117, 0}, 1, 1, "the game's CFile::Flush fails: goes on; not saved"},
+        {2, {FALSE, 0, 6, 0}, 1, 1, "the game's CFile::Close fails: the handle given up, goes on; not saved"},
+    };
+    for (const Case &c : cases) {
+        Fresh();
+        g_mode = c.mode;
+        g_windows = c.w;
+        g_thrown = 0;
+        const int r = save_svx::Save(kSav.c_str(), kAuto, &CFileSave);
+        g_check(r == c.result && g_windows.calls == c.calls && g_thrown == 0, c.what);
+    }
+}
+
+void ContainerChecks()
+{
+    const Bytes good = Container(Bytes(70000, 5));
+    size_t end = 0;
+    std::string why;
+    bool ok = save_svx::ContainerEnd(good.data(), good.size(), &end, &why) && end == good.size();
+    auto refused = [&](Bytes b) { return !save_svx::ContainerEnd(b.data(), b.size(), &end, &why); };
+    Bytes b = good;
+    b.push_back(0);
+    ok = ok && refused(b);
+    ok = ok && refused(Bytes(good.begin(), good.end() - 1)) && refused(Bytes(good.begin(), good.begin() + 4));
+    b = good;
+    b[0] ^= 1;
+    ok = ok && refused(b);
+    b = good;
+    b[16] = 0; // the first block's zlib header
+    ok = ok && refused(b);
+    b = good;
+    b[4 + 8] = 1, b[4 + 9] = 0x80; // unpacked 0x8001
+    ok = ok && refused(b);
+    g_check(ok, "svx: the game's container: walked to its end; a byte more or fewer, no block, a wrong mark, no zlib "
+                "header, a block over 32 KB: refused");
+}
+
+// The shift test: its city's route items hold 4,000 records in the game's own save, the game's 1,000 in ours.
+void SetTime(const std::string &path, DWORD high)
+{
+    HANDLE f = CreateFileA(path.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    FILETIME t{};
+    t.dwHighDateTime = high;
+    SetFileTime(f, nullptr, nullptr, &t);
+    CloseHandle(f);
+}
+
+// The save window's choice between the two files of a name.
+void Chosen()
+{
+    Fresh();
+    BuildingUse(10) = 1;
+    Save(kSav, kAuto);
+    const Bytes ours = Get(kSvx);
+    GameSave(kSav.c_str());
+    const std::string other = std::string(kDir) + "o.sav", linked = std::string(kDir) + "l.dat";
+    GameSave(other.c_str());
+    constexpr DWORD kOld = 0x01d00000, kNew = 0x01d10000;
+    SetTime(kSvx, kOld);
+    SetTime(kSav, kNew);
+    save_svx::ChooseFile(kSvx);
+    int r = Load(kSav);
+    g_check(r == 0 && g_loaded == kSvx + ".part", "svx: chosen: the .svx, though the .sav is newer");
+    r = Load(kSav);
+    g_check(r == 0 && g_loaded == kSav, "svx: ... for one load: the next one reads the newer again");
+    SetTime(kSvx, kNew);
+    SetTime(kSav, kOld);
+    save_svx::ChooseFile(kSav);
+    r = Load(kSav);
+    g_check(r == 0 && g_loaded == kSav, "svx: chosen: the .sav, though the .svx is newer");
+    save_svx::ChooseFile(kSav);
+    r = Load(other);
+    const bool otherRead = r == 0 && g_loaded == other;
+    r = Load(kSav);
+    g_check(otherRead && r == 0 && g_loaded == kSvx + ".part",
+            "svx: a choice nothing came of: another name is read as asked, and the choice is gone after it");
+    save_svx::ChooseFile(kSav);
+    GameSave(linked.c_str());
+    char object[16] = {};
+    save_svx::OpenLinkedForTest(object, nullptr, linked.c_str(), 0, nullptr);
+    r = Load(kSav);
+    g_check(r == 0 && g_loaded == kSav, "svx: the city of the last mission read in between: the choice still there");
+    // Off after a fault: the chosen .svx is refused, the .sav of its name not read in its place.
+    g_failAt = Fail::FaultInside;
+    Save(other, kAuto);
+    g_failAt = Fail::None;
+    *kWarnings = 1;
+    save_svx::ChooseFile(kSvx);
+    r = Load(kSav);
+    g_check(!save_svx::Reading() && r == 1 && g_loads == 0 && g_posted != nullptr,
+            "svx, off after a fault: the .svx chosen: refused, not the .sav of its name read");
+    r = Load(kSav);
+    g_check(r == 0 && g_loaded == kSav, "svx, off after a fault: ... and the choice is gone");
+    core::options::save_files::Entry e;
+    e.size = ours.size();
+    e.openable = true;
+    save_svx::Classify(kSvx, &e);
+    g_check(e.openable && e.note.empty(),
+            "svx, off after a fault: the window lists a .svx as before, so that the city can be saved under its name");
+    save_svx::SetForTest(true, true, true);
+    for (const std::string &f : {kSav, kSvx, other, linked}) {
+        DeleteFileA(f.c_str());
+    }
+}
+
+// Walks that found lists of these lengths.
+template <size_t kBuildings, size_t kFigures> bool WalkOf(const Bytes &, save_preview::Walked *out, std::string *)
+{
+    out->buildingCount = kBuildings;
+    out->figureCount = kFigures;
+    return false;
+}
+
+// What the window says of a file, and what it exports.
+void WindowAndExport()
+{
+    using X = core::options::save_host::Exportable;
+    Fresh();
+    BuildingUse(10) = 1;
+    *kWarnings = 1;
+    Save(kSav, kAuto);
+    const Bytes small = Get(kSvx);
+    GameSave(kSav.c_str());
+    const Bytes own = Get(kSav);
+    DeleteFileA(kSav.c_str());
+    svx::File f;
+    std::string why;
+    svx::Parse(small.data(), small.size(), kMark, &f, &why);
+    const Bytes inside = GameSaveIn(f);
+    const svx::Section blocks = svx::Pack(svx::Kind::Blocks, 0, 0, 0, inside.data(), inside.size(), nullptr);
+    const Bytes rec(500, 1);
+    const svx::Section records = svx::Pack(svx::Kind::Records, 0x10345c0, 500, 1000, rec.data(), rec.size(), nullptr);
+    auto header = [](uint32_t flags, uint32_t b, uint32_t g, uint32_t r) {
+        svx::Header h;
+        h.flags = flags;
+        h.highest[0] = b;
+        h.highest[1] = g;
+        h.highest[2] = r;
+        return h;
+    };
+    auto classified = [&](const Bytes &file) {
+        Put(kSvx, file);
+        core::options::save_files::Entry e;
+        e.size = file.size();
+        e.openable = true;
+        save_svx::Classify(kSvx, &e);
+        g_check(e.openable == e.note.empty(), "svx: listed: a line exactly for a file that cannot be read");
+        return e.note;
+    };
+    Bytes newer = small;
+    newer[12] = newer[14] = 9; // the format's version, and the oldest reader's
+    const uint32_t crc = svx::Crc32(newer.data(), 52 + 32);
+    std::memcpy(&newer[52 + 32], &crc, 4);
+    Bytes headerBad = small;
+    headerBad[30] ^= 1;
+    const Bytes marked = svx::Build(kMark, header(svx::kStaysLarge, 0, 0, 0), {blocks});
+    g_check(classified(small).empty() && classified(marked).empty() &&
+                classified(svx::Build(kMark, header(svx::kStaysLarge, 15999, 7999, 3999), {blocks})).empty(),
+            "svx: listed: a file of this format, also one of a larger city: can be read");
+    g_check(classified(headerBad) == notice::kSaveDamaged, "svx: listed: a broken header: damaged");
+    g_check(classified(newer) == notice::kSaveFromNewerVersion, "svx: listed: written by a newer version");
+    g_check(classified(svx::Build(kMark, header(svx::kStaysLarge, 16000, 0, 0), {blocks})) == notice::kSaveFromNewerVersion &&
+                classified(svx::Build(kMark, header(svx::kStaysLarge, 0, 8000, 0), {blocks})) ==
+                    notice::kSaveFromNewerVersion &&
+                classified(svx::Build(kMark, header(svx::kStaysLarge, 0, 0, 4000), {blocks})) ==
+                    notice::kSaveFromNewerVersion,
+            "svx: listed: building 16,000, figure 8,000 or route 4,000: larger than there is room for");
+    save_svx::SetForTest(true, false, true);
+    g_check(classified(marked) == notice::kSaveNeedsLargerLimits &&
+                classified(svx::Build(kMark, header(0, 4000, 0, 0), {blocks})) == notice::kSaveNeedsLargerLimits &&
+                classified(small).empty(),
+            "svx: listed without the larger tables: a marked file needs them, the others do not");
+    save_svx::SetForTest(true, true, true);
+
+    // The export, each case.
+    save_svx::SetWalkForTest(&WalkOf<4000, 2000>);
+    auto can = [&](const Bytes &file) {
+        Put(kSvx, file);
+        Bytes out = {1, 2, 3};
+        const X r = save_svx::ExportCheck(kSvx);
+        const bool wrote = save_svx::ExportBytes(kSvx, &out, &why);
+        g_check(wrote == (r == X::Yes) && (wrote ? out == own : out == Bytes({1, 2, 3})),
+                "svx export: the bytes exactly when it can be exported, and then the game's own");
+        return r;
+    };
+    g_check(can(small) == X::Yes, "svx export: a city of the game's size");
+    g_check(can(marked) == X::WentPast, "svx export: marked as past the game's counts, though nothing is now: not");
+    g_check(can(svx::Build(kMark, header(0, 0, 0, 0), {blocks, records})) == X::WentPast, "svx export: extra routes: not");
+    g_check(can(svx::Build(kMark, header(0, 4000, 0, 0), {blocks})) == X::WentPast &&
+                can(svx::Build(kMark, header(0, 0, 2000, 0), {blocks})) == X::WentPast &&
+                can(svx::Build(kMark, header(0, 0, 0, 1000), {blocks})) == X::WentPast,
+            "svx export: building 4,000, figure 2,000 or route 1,000 in use: not");
+    g_check(can(svx::Build(kMark, header(0, 3999, 1999, 999), {blocks})) == X::Yes,
+            "svx export: building 3,999, figure 1,999 and route 999: can");
+    Bytes bad = small;
+    bad[bad.size() - 9] ^= 1;
+    g_check(can(bad) == X::Damaged && can(Bytes(small.begin(), small.end() - 7)) == X::Damaged,
+            "svx export: one byte changed, or the end missing: damaged");
+    Bytes cut(inside.begin(), inside.end() - 5);
+    g_check(can(svx::Build(kMark, header(0, 0, 0, 0), {svx::Pack(svx::Kind::Blocks, 0, 0, 0, cut.data(), cut.size(),
+                                                                  nullptr)})) == X::Damaged,
+            "svx export: the game's save in it cut short: damaged");
+    g_check(can(svx::Build(kMark, header(0, 0, 0, 0), {blocks, blocks})) == X::Damaged &&
+                can(svx::Build(kMark, header(0, 0, 0, 0), {})) == X::Damaged,
+            "svx export: two saves of the game in it, or none: damaged");
+    g_check(can(own) == X::Damaged, "svx export: a file of the game's own: not one to export");
+    // The second look, at the lists' own lengths.
+    Put(kSvx, small);
+    Bytes out;
+    for (save_preview::Walk_fn walk : {&WalkOf<4001, 2000>, &WalkOf<4000, 2001>}) {
+        save_svx::SetWalkForTest(walk);
+        out.clear();
+        g_check(!save_svx::ExportBytes(kSvx, &out, &why) && out.empty() && save_svx::ExportCheck(kSvx) == X::Yes,
+                "svx export: a list longer than the game's in a file not marked: no bytes");
+    }
+    save_svx::SetWalkForTest(nullptr); // the real one, which cannot follow this test's stream
+    g_check(save_svx::ExportBytes(kSvx, &out, &why) && out == own, "svx export: lengths that cannot be followed to: written");
+    Bytes unpack = inside;
+    unpack[4 + 12 + 3] ^= 1; // a stored block's length
+    Put(kSvx, svx::Build(kMark, header(0, 0, 0, 0),
+                         {svx::Pack(svx::Kind::Blocks, 0, 0, 0, unpack.data(), unpack.size(), nullptr)}));
+    out.clear();
+    g_check(!save_svx::ExportBytes(kSvx, &out, &why) && out.empty(), "svx export: a block that does not unpack: no bytes");
+    DeleteFileA(kSvx.c_str());
+}
+
+// The automatic run's check of the export, on the model of the game's saving.
+bool g_flip = false;
+bool ExportTo(const std::string &path, const std::string &target, std::string *why)
+{
+    Bytes bytes;
+    if (!save_svx::ExportBytes(path, &bytes, why)) {
+        return false;
+    }
+    if (g_flip) {
+        bytes[bytes.size() - 1] ^= 1;
+    }
+    Put(target, bytes);
+    return true;
+}
+
+void ExportRunChecks()
+{
+    BYTE dir[5], save[5];
+    g_player = "test_save_svx_tmp"; // no '\\' at the end, as the game gives it
+    std::memcpy(dir, CodeAt(0x5a66e0), 5);
+    std::memcpy(save, CodeAt(0x534880), 5);
+    Place(0x5a66e0, reinterpret_cast<const void *>(&SaveDir));
+    Place(0x534880, reinterpret_cast<const void *>(DetourOf<save_svx::SaveGame_fn>(0x534880)));
+    const std::string stem = std::string(kDir) + "export_check";
+    save_svx::ExportRun r;
+    char why[200] = "";
+    auto run = [&](bool first) {
+        Fresh();
+        BuildingUse(10) = 1;
+        Owner(5) = 9; // a hero's figure that is gone
+        *kWarnings = 1;
+        g_shown = 0;
+        const bool ran = save_svx::ExportCheckRun(&ExportTo, first, &r, why, sizeof(why));
+        bool left = !NoLeftovers(stem);
+        for (const char *tail : {".sav", ".svx", "_first.sav", "_game.sav"}) {
+            left = left || rp::Exists(stem + tail);
+        }
+        g_check(ran && r.compared && !left && *kWarnings == 1 && g_shown == 1,
+                "svx export check: run, nothing left over, \"Game saved\" for the .svx only");
+    };
+    g_firstSaveChanges = true;
+    run(true);
+    g_check(r.same && r.differing == 0 && r.firstDiffering > 0,
+            "svx export check: a city its first save changes: the export and the game's save after it are the same");
+    run(false);
+    g_check(!r.same && r.differing > 0 && rp::Exists(stem + "_game_kept.sav"),
+            "svx export check: ... without the save before it: different, and the two kept");
+    g_firstSaveChanges = false;
+    run(false);
+    g_check(r.same, "svx export check: a city its first save does not change: the same without it too");
+    g_flip = true;
+    run(true);
+    g_flip = false;
+    g_check(!r.same && r.differing == 1, "svx export check: one byte of the export changed: different");
+    MakeLarger();
+    g_check(!save_svx::ExportCheckRun(&ExportTo, true, &r, why, sizeof(why)) && !r.compared && NoLeftovers(stem),
+            "svx export check: a city past the game's counts: the game's own save is refused, nothing compared");
+    Set<int>(kMulti, 1);
+    g_check(!save_svx::ExportCheckRun(&ExportTo, true, &r, why, sizeof(why)), "svx export check: not in a multiplayer game");
+    Set<int>(kMulti, 0);
+    DeleteFileA((stem + "_game_kept.sav").c_str());
+    DeleteFileA((stem + "_export_kept.sav").c_str());
+    Code(0x5a66e0, dir, 5);
+    Code(0x534880, save, 5);
+}
+
+// file_exists 0x52a3a0. A path of 4 is not looked at: it is not there.
+int __cdecl FileExists(const char *path)
+{
+    return path != reinterpret_cast<const char *>(4) && rp::Exists(path) ? 1 : 0;
+}
+
+// The command line's "/sg=<file>".
+void StartFile()
+{
+    const std::string dir = kDir;
+    const auto takes = [&](const char *name) { return save_svx::StartTakesForTest((dir + name).c_str()); };
+    Place(0x52a3a0, reinterpret_cast<const void *>(&FileExists));
+    const char *const names[] = {"s one.svx", "s two.sav", "s both.svx", "s both.sav", "s map.map", "s other.svc", "s.txt"};
+    for (const char *name : names) {
+        Put(dir + name, {1});
+    }
+    g_check(takes("s one.svx") && takes("S ONE.SVX") && takes("s one.sav") && takes("S One.SAV"),
+            "svx start: a .svx is taken, and the .sav of which only the .svx is there; any case, spaces in the name");
+    g_check(takes("s two.sav") && !takes("s two.svx"), "svx start: only the .sav there: it is taken, its .svx is not");
+    g_check(takes("s both.sav") && takes("s both.svx"), "svx start: both there: either is taken");
+    g_check(!takes("s none.sav") && !takes("s none.svx") && !takes("s map.map") && !takes("s other.svc") &&
+                !takes("s other.sav") && !takes("s.txt") && !takes("s one") && !takes("s one.map"),
+            "svx start: none there, another kind of file, a name without its extension: not taken");
+    save_svx::SetForTest(true, false, true);
+    g_check(takes("s one.svx") && takes("s one.sav"), "svx start: the same with the game's own counts");
+    save_svx::SetForTest(false, false, true);
+    g_check(takes("s two.sav") && takes("s both.sav") && !takes("s one.sav") && !takes("s one.svx") && !takes("s both.svx"),
+            "svx start: without our format: the .sav only, as the game");
+    save_svx::SetForTest(true, true, true);
+    const bool bad = save_svx::StartTakesForTest(reinterpret_cast<const char *>(4));
+    g_check(!bad && takes("s two.sav") && !takes("s one.sav") && !takes("s one.svx") && !takes("s both.svx"),
+            "svx start: a fault while looking: not taken, and from then on the .sav only, as the game");
+    save_svx::SetForTest(true, true, true);
+    g_check(takes("s one.sav"), "svx start: ... until the game is started again");
+    // Named by its own extension: that file, also when the .sav is newer.
+    Fresh();
+    Save(kSav, kAuto);
+    GameSave(kSav.c_str());
+    SetTime(kSvx, 0x01d00000);
+    int r = Load(kSvx);
+    g_check(r == 0 && g_loaded == kSvx + ".part", "svx start: a .svx named itself is read, not the newer .sav");
+    r = Load(kSav);
+    g_check(r == 0 && g_loaded == kSav, "svx start: ... the .sav named: the newer of the two");
+    DeleteFileA(kSav.c_str());
+    for (const char *name : names) {
+        DeleteFileA((dir + name).c_str());
+    }
+}
+
+void Shifted()
+{
+    auto sizes = [](uint32_t records) {
+        for (const auto &p : {std::pair<DWORD, uint32_t>{0x52ffd0, 2}, {0x52ffe1, 500}, {0x5307d0, 2}, {0x5307e1, 500}}) {
+            const uint32_t v = records * p.second;
+            Code(p.first + 1, &v, 4);
+        }
+    };
+    Fresh();
+    lt::ForgetForTest(true);
+    lt::SetShiftForTest({4000, 4000, 2000});
+    sizes(4000);
+    BuildingUse(4100) = 7;
+    FigureUse(4001) = 5;
+    Path(2100)[0] = 0x31;
+    int r = Save(kSav, kAuto);
+    svx::File f;
+    Bytes file;
+    bool ok = r == 0 && Parsed(kSvx, &file, &f) && f.header.flags == svx::kStaysLarge && f.header.highest[2] == 2100 &&
+              Size(0x52ffe1) == 2000000 && Size(0x5307e1) == 2000000;
+    const Bytes inside = GameSaveIn(f);
+    Bytes stream;
+    std::string why;
+    save_preview::Unpack(inside.data(), inside.size(), &stream, &why);
+    ok = ok && stream.size() == 4 + 2 * 4101 + 4 + 2 * 4002 + 2000 + 500000;
+    std::memset(Path(0), 0, 4000u * 500);
+    BuildingUse(4100) = 0;
+    r = Load(kSav);
+    g_check(ok && r == 0 && Path(2100)[0] == 0x31 && BuildingUse(4100) == 7 && Size(0x5307d0) == 8000 &&
+                Size(0x52ffd0) == 8000,
+            "svx, shift test: written and read with the game's route items; the test's 4,000 back after each");
+    sizes(1000);
+    Fresh();
+}
+
+} // namespace
+
+void SaveSvxTests(void (*check)(bool ok, const char *what))
+{
+    g_check = check;
+    CreateDirectoryA(kDir, nullptr);
+    int n = 0;
+    const Detour *d = save_svx::Detours(&n);
+    bool sites = n > 0;
+    for (int i = 0; i < n; ++i) {
+        sites = sites && MatchesInCopy(*d[i].site);
+    }
+    g_check(sites, "svx: the hooked places are the exe's");
+    const Site *const *all = save_svx::SitesForTest(&n);
+    sites = n > 0;
+    for (int i = 0; i < n; ++i) {
+        const bool same = MatchesInCopy(*all[i]);
+        if (!same) {
+            std::printf("  not the exe's: %s\n", all[i]->name);
+        }
+        sites = sites && same;
+    }
+    g_check(sites, "svx: every other place that is checked or changed is the exe's too");
+    lt::SetSerializeForTest(&ListSerialize, &ListSerialize);
+    Place(0x547e60, reinterpret_cast<const void *>(&WarningShow));
+    Place(0x482600, reinterpret_cast<const void *>(&RecordMake));
+    Place(0x447c90, reinterpret_cast<const void *>(&FileOpen));
+    // 0x408ac0 returns the exe's own address of its object: here the copy's.
+    Place(0x408ac0, reinterpret_cast<const void *>(+[]() -> void * { return At<void>(0x10bc348); }));
+    save_svx::Originals o;
+    o.saveGame = &GameSave;
+    o.serialize = &GameSerialize;
+    o.missionBegin = &MissionBegin;
+    o.campaignMenu = &CampaignMenu;
+    o.throwFile = &GameThrow;
+    save_svx::SetOriginalsForTest(o);
+    save_svx::SetForTest(true, true, true);
+    g_serialize = DetourOf<int(__cdecl *)(void *, int)>(0x52fda0);
+    g_throw = DetourOf<void(__stdcall *)(int, long, const char *)>(0x77cb64);
+    for (const char *s : {".sav", ".svx"}) {
+        DeleteFileA((kStem + s).c_str());
+    }
+    ContainerChecks();
+    Writing();
+    Refusals();
+    Failures();
+    Fallback();
+    Linked();
+    Places();
+    Chosen();
+    WindowAndExport();
+    ExportRunChecks();
+    StartFile();
+    Shifted();
+    GamesFile();
+    save_svx::ForgetForTest();
+    save_svx::SetForTest(false, false, true);
+    for (const char *s : {".sav", ".svx"}) {
+        DeleteFileA((kStem + s).c_str());
+    }
+    g_check(RemoveDirectoryA(kDir) != 0, "svx: no file left behind by any of these");
+}

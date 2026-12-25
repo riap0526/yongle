@@ -72,6 +72,7 @@ bool g_fault = false;
 class FakePainter : public co::Painter {
 public:
     std::vector<std::string> texts;
+    std::vector<co::Font> fonts; // of each text
     void Fault()
     {
         if (g_fault) {
@@ -88,13 +89,24 @@ public:
     void Knob(int, int) override {}
     void Thumb(int, int) override {}
     void Line(int, int, int) override {}
-    void Text(const char *t, int, int, co::Font) override { texts.push_back(t); }
+    void Text(const char *t, int, int, co::Font f) override
+    {
+        texts.push_back(t);
+        fonts.push_back(f);
+    }
     int TextWidth(const char *t, co::Font) override { return 7 * static_cast<int>(std::strlen(t)); }
     void TipBox(int, int, int, int) override {}
     bool Has(const char *t) const
     {
         for (const auto &s : texts) {
             if (s == t) return true;
+        }
+        return false;
+    }
+    bool Has(const char *t, co::Font f) const
+    {
+        for (size_t i = 0; i < texts.size(); ++i) {
+            if (texts[i] == t && fonts[i] == f) return true;
         }
         return false;
     }
@@ -108,7 +120,11 @@ void Origin(int *x, int *y)
     *x = Origin_x;
     *y = Origin_y;
 }
-void BeginDraw() { g_painter.texts.clear(); }
+void BeginDraw()
+{
+    g_painter.texts.clear();
+    g_painter.fonts.clear();
+}
 void Redraw() { ++g_redraws; }
 void Click() {}
 bool CanDraw(unsigned long) { return true; }
@@ -569,7 +585,8 @@ int main()
     Check(!sh::IsOpen() && g_asks == 0, "export: the click closes the window; nothing done yet");
     sh::RunPending();
     Draw();
-    Check(g_asks == 1 && Content("Athens.sav") == before && sh::IsOpen() && g_painter.Has("Loading adventure"),
+    Check(g_asks == 1 && Content("Athens.sav") == before && sh::IsOpen() && g_painter.Has("Loading adventure") &&
+              !HasStart("Exported") && !g_painter.Has(co::menu_text::kExportFailed),
           "export: a .sav of the name is there: the game's question; No: nothing written, the window again");
     g_askYes = true;
     clickExport();
@@ -579,9 +596,10 @@ int main()
     Check(g_asks == 2 && Content("Athens.sav") == "EXPORTED test_save_host_tmp\\Athens.svx" &&
               CompareFileTime(&exportedTime, &athensTime) == 0,
           "export: Yes: Athens.sav replaced with the game layer's bytes, the .svx's time to the 100 ns");
-    Check(sh::IsOpen() && g_painter.Has(co::menu_text::kExported) &&
-              g_painter.Has("Athens.svx") && g_painter.Has("Athens.sav"),
-          "export: the window again on the file, the line in place of the title, the new .sav listed");
+    Check(sh::IsOpen() && g_painter.Has(co::menu_text::kExported, co::Font::Normal) &&
+              g_painter.Has("Loading adventure", co::Font::Title) && g_painter.Has("Athens.svx") &&
+              g_painter.Has("Athens.sav"),
+          "export: the window again on the file, the line beside the title, the new .sav listed");
     // A file without a .sav of its name: no question.
     Send(WM_KEYDOWN, VK_ESCAPE);
     sh::Open(co::SaveMode::Load);
@@ -623,8 +641,9 @@ int main()
     Draw();
     g_bytesFail = false;
     Check(GetFileAttributesA((std::string(kDir) + "Delos.sav").c_str()) == INVALID_FILE_ATTRIBUTES &&
-              g_painter.Has("The file could not be exported."),
-          "export: it fails: nothing written, the window says so");
+              g_painter.Has("The file could not be exported.", co::Font::Disabled) &&
+              g_painter.Has("Loading adventure", co::Font::Title),
+          "export: it fails: nothing written, the window says so in the other font, the title stays");
     // The time cannot be set after the old .sav was replaced: the new one is removed, so that no .sav newer than the
     // file stays; the window says it failed.
     Send(WM_KEYDOWN, VK_ESCAPE);
@@ -638,7 +657,7 @@ int main()
     Draw();
     sh::SetExportTimeFailsForTest(false);
     Check(g_asks == 3 && GetFileAttributesA((std::string(kDir) + "Delos.sav").c_str()) == INVALID_FILE_ATTRIBUTES &&
-              g_painter.Has("The file could not be exported."),
+              g_painter.Has("The file could not be exported.", co::Font::Disabled),
           "export: the time cannot be set: the new .sav removed, the window says so");
     // A .sav of the name newer than the .svx (the game wrote it by itself after ours failed): into the Recycle Bin
     // before it is replaced; when it cannot go there, it stays and nothing is written. Older or the same second: replaced.
@@ -687,7 +706,7 @@ int main()
         sh::RunPending();
         Draw();
         Check(Content("Delos.sav.binned") == "NEWER" && Content("Delos.sav") == exported &&
-                  g_painter.Has(co::menu_text::kExportedRecycled),
+                  g_painter.Has("Exported. The old .sav is in the Recycle Bin.", co::Font::Normal),
               "export: in the window, a newer .sav recycled: the line says so");
         DeleteFileA(binned.c_str());
         Send(WM_KEYDOWN, VK_ESCAPE);
@@ -701,7 +720,7 @@ int main()
         sh::RunPending();
         Draw();
         Check(Content("Delos.sav") == "NEWER" &&
-                  g_painter.Has(co::menu_text::kExportNotRecycled),
+                  g_painter.Has(co::menu_text::kExportNotRecycled, co::Font::Disabled),
               "export: in the window, a newer .sav that cannot be recycled: kept, the line says why");
         g_recycleAnswer = sf::Removed::Recycled;
         sh::SetExportRecycleForTest(nullptr);

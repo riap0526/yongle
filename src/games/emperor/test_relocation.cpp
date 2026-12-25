@@ -21,6 +21,8 @@
 #include "core/ui/notice.h"
 #include "games/emperor/larger_tables.h"
 #include "games/emperor/relocation.h"
+#include "games/emperor/save_svx.h"
+#include "games/emperor/test_save_svx.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -46,6 +48,7 @@ namespace core::ui::notice { // what the save check shows (stub: remembered)
 void Post(const char *text, bool)
 {
     g_notice = text;
+    SaveSvxNotice(text);
 }
 } // namespace core::ui::notice
 
@@ -208,7 +211,21 @@ void Switch()
 {
     bool capped = true;
     SetEnv(nullptr);
-    Check(emperor::relocation::Requested(&capped) == rl::Mode::kOff && !capped, "switch: not set: off");
+    Check(emperor::relocation::Requested(&capped) == rl::Mode::kEnlarged && !capped,
+          "switch: not set (as a player starts the game): the larger counts");
+    SetEnv(L"    ");
+    Check(emperor::relocation::Requested(&capped) == rl::Mode::kEnlarged && !capped, "switch: blank: as not set");
+    SetEnv(L"off    ");
+    Check(emperor::relocation::Requested(&capped) == rl::Mode::kOff && !capped, "switch: off (padded): the game's own");
+    for (const wchar_t *v : {static_cast<const wchar_t *>(nullptr), L"   ", L"on", L"on   "}) {
+        SetEnvironmentVariableW(L"IMPRESSIONS_SAVE_SVX", v);
+        Check(emperor::save_svx::Wanted(), "switch: our own save format: not set, blank or on: ours");
+    }
+    for (const wchar_t *v : {L"off", L"off   "}) {
+        SetEnvironmentVariableW(L"IMPRESSIONS_SAVE_SVX", v);
+        Check(!emperor::save_svx::Wanted(), "switch: our own save format: off: the game's own files");
+    }
+    SetEnvironmentVariableW(L"IMPRESSIONS_SAVE_SVX", nullptr);
     SetEnv(L"enlarged_capped   ");
     Check(emperor::relocation::Requested(&capped) == rl::Mode::kEnlarged && capped,
           "switch: enlarged_capped (padded): the larger counts, capped");
@@ -999,6 +1016,15 @@ void Hooks(const char *path)
           "figure_tick_index: 8,000 after a loop put back to 2,000 (the game's end); 2,000 and 1,500 left alone");
 }
 
+void SaveSvx(const char *path)
+{
+    if (!LoadExe(path) || !rl::Run(emperor::relocation::Plan(), rl::Mode::kEnlarged, true, true)) {
+        Check(false, "svx: the exe read and the larger tables set");
+        return;
+    }
+    SaveSvxTests(&Check);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -1013,6 +1039,7 @@ int main(int argc, char **argv)
         RealExe(argv[2], rl::Mode::kEnlargedLayout);
         RealExe(argv[2], rl::Mode::kEnlarged);
         RealExe(argv[2], rl::Mode::kEnlargedGuarded);
+        SaveSvx(argv[2]);
         Hooks(argv[2]);
     }
     else {

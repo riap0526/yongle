@@ -6,8 +6,10 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 ### Added
 
+- **Your cities are no longer limited to 4,000 buildings.** You will normally run out of land before you reach the new limit. About 8,000 people and animals can be out on the map at once, instead of about 2,000.
+- **You can export your saves for the original game.** Select a save in the load window and click "Export for the original game". A copy that ends in `.sav` is written to the same folder. A city that has ever gone past the original game's limits can't be exported.
 - **A bigger window for loading, saving and deleting games.** It shows 20 saved games at a time, newest first or by name, with a filter box, and each file's name and save time on the right. Saving starts with your city's name, and names can be up to 50 letters. Deleted games go to the Recycle Bin.
-- **The load and save window shows the selected game's map, date, population and funds.** The map is drawn as the side panel's small map draws it, next to the city's name and the campaign. The file is read in the background, and the saved games are unchanged.
+- **The load and save window shows the selected game's map, date, population and funds.** The map is drawn as the side panel's small map draws it, next to the city's name and the campaign. The file is read in the background, and this doesn't change it.
 - **Copy and paste text in the load and save window's name and filter boxes.** Ctrl+A selects everything; Ctrl+C, Ctrl+X and Ctrl+V (or Ctrl+Insert, Shift+Delete and Shift+Insert) use the Windows clipboard.
 - **Autosave settings: how often and how many.** Options > General has two new autosave settings: save the city every 1, 2, 3, 6 or 12 months, and keep 2 to 10 autosaves. They are numbered, and _1 is always the newest. The save at the start of a mission keeps older copies too, as -old1 and -old2.
 
@@ -15,6 +17,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 ### Changed
 
+- **The original game can't open saves made with this version unless you export them.** Every save is now in Yongle's own format (`.svx`). Your original saves still open in Yongle.
 - **Multiplayer is currently not supported.** Multiplayer Scenarios on the main menu is red and only says so. To play multiplayer, remove `ddraw.dll`.
 
 ### Fixed
@@ -30,9 +33,12 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 ### Upgrade notes
 
+- Before you remove Yongle or go back to an older version, export the saves you want to keep. If you are in the middle of a campaign, finish it first. The original game and older versions of Yongle can't open `.svx` files.
+- Your `.sav` files still open. When you save under the name of one, the old file goes to the Recycle Bin. An automatic save deletes the old `.sav` of the same name without using the Recycle Bin.
+- A shortcut that starts the game with one of your saves (`Emperor.exe /sg=Save\...\name.sav`) still works. When you save under that name, the old `.sav` goes to the Recycle Bin, and the shortcut then opens the new `.svx` instead. If the shortcut names the `.sav` and both files are there, Yongle opens the newer one. A shortcut can also name the `.svx` file itself.
 - New setting: `save_window_sort` in `[ui]`. It takes its default when it is missing; no setting was renamed.
 - New settings: `autosave_interval` and `autosave_count` in `[gameplay]`. They take their defaults when they are missing; no setting was renamed.
-- The regular autosaves now have numbered names (`autosave_history_1.sav`, `_2` and so on, the newest first) instead of one file for each half of the year. Without Yongle, the game writes its own names again.
+- The regular autosaves now have numbered names (`autosave_history_1.svx`, `_2` and so on, the newest first) instead of one file for each half of the year. Without Yongle, the game writes its own names again.
 
 ## 0.3.0 (2026-12-04)
 

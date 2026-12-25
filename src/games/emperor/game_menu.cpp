@@ -375,6 +375,20 @@ void OkBox(const char *title0, const char *text0)
     *kModalSeen = 0; // the mouse buttons' state, cleared as the game's own callers do after a box
 }
 
+bool AskSaveOverMatches()
+{
+    return MatchesInCopy(kModalDialog);
+}
+
+bool AskSaveOver()
+{
+    // As file_dialog_confirm asks (0x401b1b..0x401b48): texts (5, 0x51) and (5, 0x52), Yes / No, as they are. The box
+    // returns 0 or -1 when the game is being closed under it: only 6 is Yes.
+    const int r = Function<ModalDialog_fn>(kModalDialog)(Lang(5, 0x51), Lang(5, 0x52), kYesNo);
+    *kModalSeen = 0; // the mouse buttons' state, cleared as the game's own callers do after a box
+    return r == kYes;
+}
+
 bool Available()
 {
     return g_attached && core::diag::Enabled(g_feature);

@@ -51,7 +51,9 @@ constexpr int kBuildings = 4000, kFigures = 2000, kRoutes = 1000;
 constexpr int kMoreFigures = 8000;
 constexpr DWORD kFigureBytes = 0x19c;
 constexpr DWORD kFreeRing = 0x1032678;
-const LimitTable kRoutePaths{0x10345c0, 500, kRoutes}, kRouteFigures{0x10ae6e0, 2, kRoutes};
+constexpr int kMoreBuildings = 16000;
+// The vtables of the plain classes an empty slot holds: Building and Figure (0x4c71fa, the figure's constructor).
+constexpr DWORD kPlainBuilding = 0x7ab59c, kPlainFigure = 0x7afe60;
 const Var<int> kDaysTotal{0xc82ef4};
 
 const Site kBuildingCreate{"building_create", 0x42d540, {0x83, 0xec, 0x14, 0x53, 0x55, 0x56, 0x8b, 0x74}};
@@ -185,6 +187,11 @@ int g_fullLines[3] = {};
 bool g_cutLogged = false;
 bool g_fillShort = false; // a figure list could not be filled to the larger count
 Shift g_shift;            // the shift test (ShiftNow)
+bool g_marked = false;    // MarkPastTheGame
+bool g_ownSave = true;    // Attach's
+bool g_noSave = false;    // this run must not save (Attach's result, when the save hook is not ours)
+bool g_ours = false;      // the game writes a file for games/emperor/save_svx: the lists end as asked
+Lengths g_oursLists;
 bool g_shiftSaveLogged = false;
 bool g_breakCounts = false; // a test that the comparison sees the figures past 2,000 left uncounted after a load
 
@@ -258,7 +265,7 @@ void Full(int kind)
 
 void TooLargeBody(void *p)
 {
-    *static_cast<bool *>(p) = g_everBuilding || g_everFigure || g_everRoute || Count().Any();
+    *static_cast<bool *>(p) = g_marked || g_everBuilding || g_everFigure || g_everRoute || Count().Any();
 }
 
 void CheckBody(void *why)
@@ -304,7 +311,16 @@ void Serialize(Serialize_fn2 game, DWORD list, int count, DWORD inUse, void *sel
 {
     void *as = self;
     DWORD copy[kListBytes / 4];
-    if (g_attached && self == At<void>(list) && Storing(archive)) {
+    if (g_ours && self == At<void>(list) && Storing(archive)) {
+        const Slots s = SlotsOf(list);
+        const int n = list == kBuildingList ? g_oursLists.buildings : g_oursLists.figures;
+        if (s.Length() > n) {
+            std::memcpy(copy, At<const void>(list), kListBytes);
+            copy[kEnd / 4] = reinterpret_cast<DWORD>(s.begin + n);
+            as = copy;
+        }
+    }
+    else if (g_attached && self == At<void>(list) && Storing(archive)) {
         // The copy cut to the game's count first, outside the guarded part: when the feature is off or its check
         // faults, the file still has the game's count, never the whole larger list.
         const Slots s = SlotsOf(list);
@@ -339,7 +355,21 @@ void ClearBody(void *)
     std::memset(At<BYTE>(kRoutePaths) + kRoutes * kRoutePaths.size, 0, (kRoutePaths.Count() - kRoutes) * kRoutePaths.size);
     std::memset(At<BYTE>(kRouteFigures) + kRoutes * kRouteFigures.size, 0,
                 (kRouteFigures.Count() - kRoutes) * kRouteFigures.size);
-    g_everBuilding = g_everFigure = g_everRoute = false;
+    g_everBuilding = g_everFigure = g_everRoute = g_marked = false;
+}
+
+// The length of a list up to its last slot that is in use or holds an object of a class of its own; at least count.
+int KeptLength(DWORD list, int count, DWORD inUse, DWORD plain)
+{
+    const Slots s = SlotsOf(list);
+    int n = s.Length();
+    for (; n > count; --n) {
+        const BYTE *object = reinterpret_cast<const BYTE *>(s.begin[n - 1]);
+        if (object && (object[inUse] != 0 || *reinterpret_cast<const DWORD *>(object) != plain + g_imageShift)) {
+            break;
+        }
+    }
+    return n;
 }
 
 void FillBody(void *p)
@@ -574,6 +604,18 @@ bool BreakAsked(const wchar_t *what)
     return ShiftVar(L"IMPRESSIONS_LIMIT_SHIFT_BREAK", v) > 0 && std::wcscmp(v, what) == 0;
 }
 
+// This run never saves: here, or by the save hook of games/emperor/save_svx.
+void NoSave(const char *why)
+{
+    g_noSave = true;
+    if (g_ownSave) {
+        NeverSave(why);
+    }
+    else {
+        core_log("larger tables: %s: this run never saves a game", why);
+    }
+}
+
 // The shift test on, after the hooks (capped only). Every place checked first; nothing written when one differs.
 void StartShift()
 {
@@ -621,9 +663,7 @@ void StartShift()
         ok = SetImmediate(kSoldierWalkEnd, kFigures) && ok;
     }
     if (!ok) {
-        const BYTE never[] = {0xb8, 1, 0, 0, 0, 0xc3}; // mov eax, 1; ret
-        PatchCode(kSaveGame.address + g_imageShift, never, sizeof(never));
-        core_log("limit shift: a place could not be written: this run never saves a game");
+        NoSave("limit shift: a place could not be written");
         return;
     }
     g_shift = k;
@@ -634,6 +674,18 @@ void StartShift()
              g_breakCounts ? "; broken on purpose: after a load only the game's own walk (1..1,999) counts figures"
              : breakWalk   ? "; broken on purpose: the walk of 0x54cc60 ends at the game's 2,000"
                            : "");
+}
+
+void SetRouteItems(DWORD records)
+{
+    bool ok = SetImmediate(kRouteFiguresStored, records * kRouteFigures.size);
+    ok = SetImmediate(kRoutePathsStored, records * kRoutePaths.size) && ok;
+    ok = SetImmediate(kRouteFiguresRead, records * kRouteFigures.size) && ok;
+    ok = SetImmediate(kRoutePathsRead, records * kRoutePaths.size) && ok;
+    if (!ok) {
+        core_log("limit shift: the route items' sizes could not be set to %lu records",
+                 static_cast<unsigned long>(records));
+    }
 }
 
 void TickIndexBack()
@@ -795,9 +847,19 @@ bool PutBack(DWORD address, const void *game, std::size_t size, const void *now)
 
 } // namespace
 
-void Attach(bool capped)
+void NeverSave(const char *why)
+{
+    const BYTE never[] = {0xb8, 1, 0, 0, 0, 0xc3}; // mov eax, 1; ret
+    const bool patched = PatchCode(kSaveGame.address + g_imageShift, never, sizeof(never));
+    core_log("larger tables: %s: this run %s", why,
+             patched ? "never saves a game" : "must not be used to save a game");
+}
+
+bool Attach(bool capped, bool ownSave)
 {
     g_capped = capped;
+    g_ownSave = ownSave;
+    g_noSave = false;
     bool ok = true;
     if (capped) {
         const DWORD bound = kRouteBoundGame, larger = 4000;
@@ -818,22 +880,20 @@ void Attach(bool capped)
     ok = core_hook_install(kFiguresRead.name, reinterpret_cast<void *>(kFiguresRead.address),
                            reinterpret_cast<void *>(&emperor_figures_read_detour), &g_emperorFiguresRead) != 0 && ok;
     ok = Install(kFreePush, &Push_detour, o_Push) && ok;
-    ok = Install(kSaveGame, &SaveGame_detour, o_SaveGame) && ok;
+    ok = (!ownSave || Install(kSaveGame, &SaveGame_detour, o_SaveGame)) && ok;
     ok = Install(kFigureTickAll, &TickAll_detour, o_TickAll) && ok;
     ok = Install(kFigureStates, &States_detour, o_States) && ok;
     ok = PutBufferLengths() && ok;
     g_attached = true;
     if (!ok) {
-        const BYTE never[] = {0xb8, 1, 0, 0, 0, 0xc3}; // mov eax, 1; ret
-        const bool patched = PatchCode(kSaveGame.address + g_imageShift, never, sizeof(never));
-        core_log("larger tables: a hook could not be installed: this run %s",
-                 patched ? "never saves a game" : "must not be used to save a game");
-        return;
+        NoSave("a hook could not be installed");
+        return false;
     }
     core_log("larger tables: saving cuts the lists back to %d and %d slots, loading clears the extra routes and fills "
              "the figure list to %d, figure numbers from %d only when the game's ring is empty%s, a larger city is "
-             "not saved",
-             kBuildings, kFigures, kMoreFigures, kFigures, capped ? " (capped: never; the game's counts only)" : "");
+             "%s",
+             kBuildings, kFigures, kMoreFigures, kFigures, capped ? " (capped: never; the game's counts only)" : "",
+             ownSave ? "not saved" : "saved in our own format");
     StartShift();
     if (g_shift.Any()) {
         // The getter's calls with an old number, logged before the test save: only when asked, since the hook on so
@@ -846,12 +906,59 @@ void Attach(bool capped)
                      in ? "watched for numbers 1..K" : "not watched (no hook)");
         }
         const bool animals = Matches(kAnimalNear) && Install(kAnimalNear, &AnimalNear_detour, o_AnimalNear);
-        if (!animals) { // the animals would read empty figures: no test save from this run
-            const BYTE never[] = {0xb8, 1, 0, 0, 0, 0xc3}; // mov eax, 1; ret
-            PatchCode(kSaveGame.address + g_imageShift, never, sizeof(never));
+        if (animals) {
+            core_log("limit shift: the animals' place in their list moved up by K as a figure number");
         }
-        core_log("limit shift: %s", animals ? "the animals' place in their list moved up by K as a figure number"
-                                            : "the animals' search could not be hooked: this run never saves a game");
+        else { // the animals would read empty figures: no test save from this run
+            NoSave("limit shift: the animals' search could not be hooked");
+        }
+    }
+    return !g_noSave;
+}
+
+Lengths Most(bool larger)
+{
+    return larger ? Lengths{kMoreBuildings, kMoreFigures} : Lengths{kBuildings, kFigures};
+}
+
+bool PastTheGame()
+{
+    return g_shift.Any() || TooLargeToSave();
+}
+
+void MarkPastTheGame()
+{
+    g_marked = true;
+}
+
+Lengths LengthsToWrite(bool past)
+{
+    if (past) {
+        return {KeptLength(kBuildingList, kBuildings, kBuildingInUse, kPlainBuilding),
+                KeptLength(kFigureList, kFigures, kFigureInUse, kPlainFigure)};
+    }
+    return Most(false);
+}
+
+void BeginOurWriting(Lengths lists)
+{
+    g_oursLists = lists;
+    g_ours = true;
+    RouteItemsAsTheGame(true);
+}
+
+void EndOurWriting()
+{
+    if (g_ours) {
+        g_ours = false;
+        RouteItemsAsTheGame(false);
+    }
+}
+
+void RouteItemsAsTheGame(bool on)
+{
+    if (g_shift.Any()) {
+        SetRouteItems(on ? kRoutes : kLargerRoutes);
     }
 }
 
@@ -873,10 +980,19 @@ void RebuildNotHooked()
         return;
     }
     // The figures past 2,000 would not be counted after a load: as when a hook of Attach could not be installed.
-    const BYTE never[] = {0xb8, 1, 0, 0, 0, 0xc3}; // mov eax, 1; ret
-    const bool patched = PatchCode(kSaveGame.address + g_imageShift, never, sizeof(never));
-    core_log("larger tables: the rebuild after a load is not hooked: this run %s",
-             patched ? "never saves a game" : "must not be used to save a game");
+    NoSave("the rebuild after a load is not hooked");
+}
+
+bool SavesNothing()
+{
+    return g_noSave;
+}
+
+void AttachedForTest(bool ownSave)
+{
+    g_attached = true;
+    g_ownSave = ownSave;
+    g_noSave = false;
 }
 
 void SetShiftForTest(Shift k)
@@ -1014,7 +1130,8 @@ void NoteRoute(int number)
 
 void ForgetForTest(bool capped)
 {
-    g_everBuilding = g_everFigure = g_everRoute = false;
+    g_everBuilding = g_everFigure = g_everRoute = g_marked = g_ours = g_noSave = false;
+    g_ownSave = true;
     g_refused = g_uncut = g_cutLogged = g_inUseLogged = g_fillShort = g_shiftSaveLogged = g_breakCounts = false;
     g_shift = Shift{};
     g_attached = true;
@@ -1147,6 +1264,11 @@ void ForgetStaleGetsForTest()
 }
 
 int SaveGameForTest(SaveGame_fn game, const char *path)
+{
+    return SaveAsTheGame(game, path);
+}
+
+int SaveAsTheGame(int(__cdecl *game)(const char *), const char *path)
 {
     g_refused = false;
     if (g_shift.Any() && g_uncut) { // the shift test's own save: numbers past the game's counts on purpose

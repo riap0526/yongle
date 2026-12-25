@@ -23,7 +23,7 @@
 //
 // Export (ExportGame): Load's button for a file of the other extension; the export runs at the next game loop pass, as
 // a load or a save does (the game's question box runs a loop of its own), then the window opens again on that file with
-// a line saying what happened.
+// a line below the preview saying what happened.
 //
 // The clipboard (the name and filter boxes' Ctrl+C, X, V): Windows' own, as Unicode text; a clipboard that cannot be
 // opened (another program holds it) or holds no text is as an empty one (logged).

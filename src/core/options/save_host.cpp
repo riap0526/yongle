@@ -374,6 +374,8 @@ struct OpenArgs {
     bool given;
     std::string select = {};  // Load, given: the file selected again (after an export or a refused load)
     std::string message = {}; // ... and the line in place of the title ("": none)
+    std::string exported = {}; // ... or what the export did, below the preview ("": none)
+    bool exportFailed = false;
     int first = -1;      // given: the list's first row shown (-1: where the window last had it)
 };
 
@@ -433,6 +435,7 @@ void OpenNow(void *p)
         if (!a.message.empty()) {
             g_window.ShowMessage(a.message);
         }
+        g_window.ShowExportMessage(a.exported, a.exportFailed);
     }
     g_exportSeen = ExportSeen{}; // the files may have changed
     g_window.Touch(GetTickCount());
@@ -665,27 +668,27 @@ void RunExport(const Pending &p)
         r.declined = true;
         r.why = "the export is off after an error";
     }
-    std::string message;
+    OpenArgs o{SaveMode::Load, std::string(), true};
     if (r.declined) {
         core_log("save window: %s not exported (%s)", p.file.c_str(),
                  r.why.empty() ? "the player declined to replace the .sav" : r.why.c_str());
-        message = r.why.empty() ? std::string() : mt::kExportFailed;
+        o.exportFailed = !r.why.empty();
+        o.exported = o.exportFailed ? mt::kExportFailed : "";
     }
     else {
         ExportArgs a;
         a.path = Folder() + p.file;
         a.target = Folder() + p.name + ".sav";
         if (ExportFileGuarded(&a)) {
-            message = a.recycled ? mt::kExportedRecycled : mt::kExported;
+            o.exported = a.recycled ? mt::kExportedRecycled : mt::kExported;
         }
         else {
             core_log("save window: %s NOT exported: %s", a.path.c_str(), a.why.c_str());
-            message = a.notRecycled ? mt::kExportNotRecycled : mt::kExportFailed;
+            o.exported = a.notRecycled ? mt::kExportNotRecycled : mt::kExportFailed;
+            o.exportFailed = true;
         }
     }
-    OpenArgs o{SaveMode::Load, std::string(), true};
     o.select = p.file;
-    o.message = message;
     o.first = p.first;
     OpenWith(o);
 }

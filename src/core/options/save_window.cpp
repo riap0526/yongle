@@ -35,6 +35,7 @@ constexpr int kNameTimeLoad = 70, kNameTimeSave = 60;
 // The export button (Load): right-aligned before the action button, at most as wide as the room after the sort
 // button.
 constexpr int kExportMostW = kActionX - kButtonGap - (kSortX + kSortW + kButtonGap);
+constexpr int kExportLines = 2; // what an export did, below the preview, in at most this many lines
 
 int ExportX(int width)
 {
@@ -155,7 +156,7 @@ void SaveWindow::Open(SaveMode mode, std::vector<sf::Entry> files, sf::Order ord
     Deselect();
     preview_ = SavePreview{};
     export_ = SaveExport{};
-    message_.clear();
+    ClearMessages();
     selected_ = -1;
     first_ = 0;
     hover_ = pressed_ = HitAt{};
@@ -432,7 +433,7 @@ void SaveWindow::MouseMove(int x, int y)
 
 void SaveWindow::MouseDown(int x, int y, unsigned nowMs)
 {
-    message_.clear();
+    ClearMessages();
     const HitAt h = At(x, y);
     pressed_ = h;
     switch (h.hit) {
@@ -504,7 +505,7 @@ void SaveWindow::RightClick()
 
 void SaveWindow::Key(int vk, bool ctrl, bool shift)
 {
-    message_.clear();
+    ClearMessages();
     if (ctrl && !shift) {
         switch (vk) {
         case 'A':
@@ -655,10 +656,16 @@ void SaveWindow::Char(unsigned char c)
         }
         return; // too long, or a name that would start with a space
     }
-    message_.clear();
+    ClearMessages();
     box_.insert(caret_, 1, static_cast<char>(c));
     ++caret_;
     Edit();
+}
+
+void SaveWindow::ClearMessages()
+{
+    message_.clear();
+    exportMessage_.clear();
 }
 
 void SaveWindow::Draw(Painter &p, unsigned nowMs)
@@ -764,12 +771,31 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
                 y += kLine;
             }
         }
-        else if (!e->note.empty()) { // below the preview, above the buttons
+        else if (!e->note.empty() && exportMessage_.empty()) { // below the preview, above the buttons
             centred(Fit(p, e->note, kRightW - 16, Font::Normal), kBottomY - 30, Font::Normal, false);
         }
     }
     else if (mode_ == SaveMode::Save && !box_.empty()) {
         centred(texts_.newFile, ry + 16, Font::Normal, false);
+    }
+    if (!exportMessage_.empty()) { // below the preview's last line, its own last line just above the buttons
+        const Font f = exportFailed_ ? Font::Disabled : Font::Normal;
+        std::vector<std::string> lines = Wrap(p, exportMessage_, kRightW - 16, f);
+        for (int w = kRightW - 16 - kTile; lines.size() > 1 && w > 0; w -= kTile) { // no last line of one short word
+            std::vector<std::string> narrower = Wrap(p, exportMessage_, w, f);
+            if (narrower.size() > lines.size()) {
+                break;
+            }
+            lines = std::move(narrower);
+        }
+        if (lines.size() > static_cast<size_t>(kExportLines)) {
+            lines.resize(kExportLines);
+        }
+        int y = kBottomY - 26 - (static_cast<int>(lines.size()) - 1) * kLine;
+        for (const std::string &line : lines) {
+            centred(line, y, f, false);
+            y += kLine;
+        }
     }
 
     // The buttons: the sort button on the left, the action and Cancel on the right.

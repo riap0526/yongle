@@ -3,7 +3,9 @@
 #include "core/log.h"
 #include "core/ui/side_extras.h"
 #include "core/settings/settings.h"
+#include "games/emperor/game_menu.h"
 #include "games/emperor/message_list.h"
+#include "games/emperor/save_svx.h"
 #include "games/emperor/save_window.h"
 #include "games/emperor/site.h"
 
@@ -133,7 +135,8 @@ bool Preview(const char *name)
 
 const char kActions[] =
     "win lose side_pause message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
-    "colorblind_on colorblind_off save_load save_save save_delete box_ok box_yes_no";
+    "colorblind_on colorblind_off save_load save_save save_delete save_export_check save_export_check_once "
+    "leave_city box_ok box_yes_no";
 
 bool Action(const char *name, char *why, int size)
 {
@@ -167,6 +170,26 @@ bool Action(const char *name, char *why, int size)
     }
     if (std::strcmp(name, "save_delete") == 0) {
         emperor::save_window::MenuDelete();
+        return true;
+    }
+    // The city saved now by the game's own writer, as .svx and exported, and by the game's own writer again: the last
+    // two compared (the log says). "_once" leaves the first out: a city whose first save changes it must then differ.
+    const bool once = std::strcmp(name, "save_export_check_once") == 0;
+    if (once || std::strcmp(name, "save_export_check") == 0) {
+        if (*kGameScreen != kCityScreen) {
+            std::snprintf(why, size, "%s: not on the city screen (screen 0x%02x)", name, *kGameScreen);
+            return false;
+        }
+        emperor::save_svx::ExportRun r;
+        return emperor::save_svx::ExportCheckRun(&core::options::save_host::ExportFile, !once, &r, why, size);
+    }
+    // The pause menu's Exit to main menu (it asks first): from a campaign's city to the campaign menu.
+    if (std::strcmp(name, "leave_city") == 0) {
+        if (*kGameScreen != kCityScreen) {
+            std::snprintf(why, size, "leave_city: not on the city screen (screen 0x%02x)", *kGameScreen);
+            return false;
+        }
+        emperor::game_menu::Request(emperor::game_menu::Item::MainMenu);
         return true;
     }
     if (std::strcmp(name, "message_list") == 0) {

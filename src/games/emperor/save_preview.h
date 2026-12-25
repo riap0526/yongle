@@ -17,6 +17,9 @@
 
 namespace emperor::save_preview {
 
+// What marks a file of our own format (core/save/svx, written by games/emperor/save_svx) as this game's.
+constexpr char kSvxMark[] = "YONGLE  ";
+
 // The buildings of item 7 as the minimap needs them, and where the 22 cities of item 10 start (by reading up to them).
 struct Walked {
     struct Slot {
@@ -26,6 +29,8 @@ struct Walked {
     };
     std::vector<Slot> slots; // item 7's objects, slot by slot
     size_t cities = 0;       // the stream offset of the first of the 22 city records
+    // The lengths written before the lists of items 7 and 8 (0: the walk did not get past the list).
+    size_t buildingCount = 0, figureCount = 0;
     // How far the walk got: the buildings once item 7 was read whole (each building's own slot number checked), the
     // cities once item 11 was reached. A walk that stops in item 8 still gives the buildings.
     bool slotsRead = false, citiesRead = false;
@@ -35,7 +40,8 @@ struct Walked {
 // read before it stopped).
 using Walk_fn = bool (*)(const std::vector<unsigned char> &stream, Walked *out, std::string *why);
 
-// False when the file is not a save this version reads (why: the reason, for the log). walk: nullptr reads without it
+// False when the file is not a save this version reads (why: the reason, for the log). A file of our own format: the
+// game's save inside it is read, also a city's past the game's counts (the walk follows its longer lists). walk: nullptr reads without it
 // (every building tile drawn with the same picture, the city's record found by its shape), as when the walk fails.
 bool Read(const unsigned char *data, size_t size, core::options::save_preview::Preview *out, std::string *why,
           Walk_fn walk);

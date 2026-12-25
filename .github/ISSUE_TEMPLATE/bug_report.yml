@@ -100,7 +100,7 @@ body:
     id: without
     attributes:
       label: Does it also happen without Yongle?
-      description: Rename or remove `ddraw.dll` and try the same thing in the original game (if the original runs on your system).
+      description: "Rename or remove `ddraw.dll` and try the same thing in the original game (if the original runs on your system). Export the save first: the original game can't open .svx files."
       options:
         - "No, only with Yongle"
         - "Yes, the original game does it too"
@@ -135,7 +135,7 @@ body:
         - `ddraw_proxy.log` (required; from Yongle's folder)
         - `emperor_engine.ini` (if you changed any settings)
         - the screenshots from `shots\` (the `report*` ones if you pressed F12)
-        - a save game, zipped, if the problem depends on it
+        - a save game (.svx or .sav), zipped, if the problem depends on it
     validations:
       required: true
 

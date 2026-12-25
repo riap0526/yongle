@@ -9,7 +9,8 @@
 #   test_loading_status games/emperor/fullscreen: when the loading screens' status line is cleared (a start straight into
 #               a city, through the main menu, while loading), with a fake framing (no DLL)
 #   test_relocation games/emperor/relocation and larger_tables: the larger tables' list and hooks on a copy of the
-#               player's own Emperor.exe's image (no DLL; the exe is only read)
+#               player's own Emperor.exe's image (no DLL; the exe is only read); the saves in our own format
+#               (save_svx): written, read, refused, every failure (no DLL)
 Run 'test_save_preview' 'emulated' @()
 Run 'test_loading_status' 'emulated' @()
 # The larger tables: the switch always; the list and the hooks on the player's own Emperor.exe 1.0.1.0 when -GamePath

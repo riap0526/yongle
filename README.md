@@ -45,7 +45,8 @@ See **[CHANGELOG.md](CHANGELOG.md)** for what changed in each release.
 - **Options window** (F6) with the game's settings and Yongle's together.
 - **Key rebinding** for almost every key, with two keys per action.
 - **Esc closes windows** and opens a **Pause menu** in the city.
-- **Better saved game management:** a bigger load, save and delete window with sorting and a filter, a preview of the selected game (its map, date, population and funds), copy and paste in the name box, and deleted games go to the Recycle Bin.
+- **Larger cities:** room for far more than 4,000 buildings, and for about four times as many people and animals out on the map at once.
+- **Better saved game management:** a bigger load, save and delete window with sorting and a filter, a preview of the selected game (its map, date, population and funds), copy and paste in the name box, deleted games go to the Recycle Bin, and saves can be exported for the original game.
 - **Difficulty and auto defend** in Options: the game has both, but never lets you change them.
 - **Steady game speed:** a big city at a high resolution no longer runs slower than the speed you set, and 100 % is a steady speed, one step above 90 %, instead of as fast as your computer can draw.
 - **Sound:** a master volume, music and sounds that pause while you're switched away, ambient sounds at a steady rate, and the game's unused nature sounds.
@@ -53,7 +54,7 @@ See **[CHANGELOG.md](CHANGELOG.md)** for what changed in each release.
 
 ## How it works
 
-Yongle is a single `ddraw.dll` in the game folder. It replaces the game's DirectDraw with its own (Direct3D 11 or 9 through SDL3) and changes the original `Emperor.exe` in memory only. The game's files and your saves are never modified. If one of Yongle's features runs into an error, it turns itself off and the game carries on as the original would. Delete `ddraw.dll` and the game is exactly as before. A full reimplementation that no longer needs `Emperor.exe` is a long-term goal.
+Yongle is a single `ddraw.dll` in the game folder. It replaces the game's DirectDraw with its own (Direct3D 11 or 9 through SDL3) and changes the original `Emperor.exe` in memory only. The game's installed files are never modified. When you save, Yongle writes a file in its own format (`.svx`). In the load window, you can export a `.sav` copy for the original game (see the [FAQ](docs/FAQ.md)). If one of Yongle's features runs into an error, it turns itself off and the game carries on as the original would. Delete `ddraw.dll` and you have the original game again; export the saves you want to keep first. A full reimplementation that no longer needs `Emperor.exe` is a long-term goal.
 
 **The original art stays as it is:** Yongle uses only the game's own images, and no AI-generated or AI-upscaled ones.
 
@@ -71,7 +72,7 @@ Yongle is a single `ddraw.dll` in the game folder. It replaces the game's Direct
 
 **Upgrade:** replace `ddraw.dll` and `ddraw.syms` and keep your `emperor_engine.ini`; Yongle brings it up to date at the first start.
 
-**Uninstall:** delete `ddraw.dll`. Which other files Yongle creates, where they are (the game folder, or `Documents\My Games\Yongle` when the game is under Program Files), skipping the intro movie and switching the renderer: see the **[FAQ](docs/FAQ.md)**.
+**Uninstall:** export the saves you want to keep (see the [FAQ](docs/FAQ.md#are-my-saved-games-safe-can-i-go-back-to-the-original-game)), then delete `ddraw.dll`. If you are in the middle of a campaign, finish it before you remove Yongle. Which other files Yongle creates, where they are (the game folder, or `Documents\My Games\Yongle` when the game is under Program Files), skipping the intro movie and switching the renderer: see the **[FAQ](docs/FAQ.md)**.
 
 ## Keys
 

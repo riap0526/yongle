@@ -67,6 +67,7 @@
 #include "core/sound/sound.h"
 #include "games/emperor/keys.h"
 #include "games/emperor/language.h"
+#include "games/emperor/larger_tables.h"
 #include "games/emperor/autosave.h"
 #include "games/emperor/message_list.h"
 #include "games/emperor/mp_entry.h"
@@ -590,6 +591,7 @@ extern "C" void emperor_attach(void)
         if (!Matches(*s)) {
             core_log("emperor: %s at 0x%lx does not match the known Emperor.exe; no game hooks installed%s", s->name,
                      s->address, threaded ? " (present falls back to the game's own ~20 FPS)" : "");
+            emperor::larger_tables::RebuildNotHooked(); // they are in already, and people_room will not follow
             return;
         }
     }

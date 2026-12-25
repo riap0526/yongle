@@ -113,6 +113,13 @@ public:
     void ShowMessage(const std::string &text) { message_ = text; }
     // The font of that line (the game's own dialog shows its message in red, or in its title font).
     void SetMessageFont(Font f) { messageFont_ = f; }
+    // What an export did, below the preview until the next key or click; the title stays. failed: in the font of a
+    // button that does nothing.
+    void ShowExportMessage(const std::string &text, bool failed)
+    {
+        exportMessage_ = text;
+        exportFailed_ = failed;
+    }
 
     SaveMode Mode() const { return mode_; }
     save_files::Order Order() const { return order_; }
@@ -178,6 +185,7 @@ private:
     void DoAction();
     void DoExport();
     void ToggleSort();
+    void ClearMessages();
     void Request(SaveRequest::Kind kind, std::string name = std::string());
     void Edit(); // after the box changed: Load / Delete filter, Save picks a file of that name
     bool BoxFocus() const { return true; }
@@ -206,7 +214,8 @@ private:
     SaveExport export_;
     int exportW_ = 240; // the export button's width, from its text at the last Draw
     int selected_ = -1, first_ = 0;
-    std::string message_;
+    std::string message_, exportMessage_;
+    bool exportFailed_ = false;
     HitAt hover_, pressed_;
     int mouseX_ = 0, mouseY_ = 0;
     bool onTip_ = false;    // the cursor was on the button at the last DrawTooltip, since tipMs_
