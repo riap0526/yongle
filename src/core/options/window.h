@@ -145,6 +145,7 @@ struct Row {
 struct Category {
     std::string name; // "" on a page without a category list
     std::vector<Row> rows;
+    std::string key = {}; // the name's key (core/lang/strings.h): the same in every language
 };
 
 struct Page {
@@ -173,12 +174,12 @@ struct Texts {
     std::string pressKey = "Press a key";
     std::string notChanged = "Not changed.";
     std::string notUsable = "That key cannot be used here; try another one.";
-    std::string inUse = "%s is already the key for \"%s\"; try another one."; // the key, the other row's label
+    std::string inUse = "{0} is already the key for \"{1}\"; try another one."; // the key, the other row's label
     std::string reserved = "The game keeps this key for itself; choose another one.";
     std::string clearHint = "Backspace: no key."; // shown while a key is awaited
     std::string keyTip = "Click to change; right-click to remove."; // the tooltip of a key box
     std::string keepTitle = "Keep this setting?";
-    std::string keepCountdown = "The previous setting comes back in %d s."; // seconds left
+    std::string keepCountdown = "The previous setting comes back in {0} s."; // seconds left
     std::string keep = "Keep", revert = "Revert";
 };
 

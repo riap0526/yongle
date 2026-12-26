@@ -10,6 +10,7 @@
 
 #include <vector>
 
+#include "core/lang/strings.h"
 #include "core/options/window.h"
 
 namespace core::options::setting_rows {
@@ -32,7 +33,11 @@ void Toggle(std::vector<Row> &rows, const char *section, const char *key);
 // The last row shown only while the row `key` (same page) has `value` (its ini spelling): for items whose condition
 // the registry does not hold.
 void ShownIf(std::vector<Row> &rows, const char *key, const char *value);
-void Header(std::vector<Row> &rows, const char *title);
+void Header(std::vector<Row> &rows, const char *title); // as shown
+void Header(std::vector<Row> &rows, const core::lang::Str &title);
+// A page and a category without rows yet, named in the language now.
+Page NewPage(const core::lang::Str &name);
+Category NewCategory(const core::lang::Str &name);
 // After a page is built: each shownIf's value as the other row's choice index.
 void Resolve(Page &page);
 

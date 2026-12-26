@@ -1,5 +1,8 @@
 #include "core/options/save_window.h"
 
+#include "core/lang/cjk/utf8.h"
+#include "core/lang/strings.h"
+
 #include <algorithm>
 #include <cstring>
 #include <vector>
@@ -105,30 +108,23 @@ std::vector<std::string> Wrap(Painter &p, const std::string &text, int width, Fo
     return lines;
 }
 
-// The text cut to a width with "..." (measured as names are drawn).
-std::string Fit(Painter &p, const std::string &text, int width, Font f)
+// The text cut to a width with "...", measured as it is drawn: a file's name (one byte a letter) or a text (UTF-8).
+std::string Fit(Painter &p, const std::string &text, int width, Font f, bool name)
 {
-    if (p.NameTextWidth(text.c_str(), f) <= width) {
+    const auto wide = [&](const std::string &s) {
+        return name ? p.NameTextWidth(s.c_str(), f) : p.TextWidth(s.c_str(), f);
+    };
+    if (wide(text) <= width) {
         return text;
     }
     std::string s = text;
-    while (!s.empty() && p.NameTextWidth((s + "...").c_str(), f) > width) {
-        s.pop_back();
+    while (!s.empty() && wide(s + "...") > width) {
+        s.resize(name ? s.size() - 1 : core::lang::cjk::CutAt(s, s.size() - 1));
     }
     while (!s.empty() && s.back() == ' ') {
         s.pop_back();
     }
     return s + "...";
-}
-
-std::string Format(const std::string &pattern, const std::string &value)
-{
-    std::string out = pattern;
-    const size_t at = out.find("%s");
-    if (at != std::string::npos) {
-        out.replace(at, 2, value);
-    }
-    return out;
 }
 
 } // namespace
@@ -733,7 +729,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
         else if (hover_.hit == Hit::Row && hover_.row == row) {
             f = Font::Accent;
         }
-        p.NameText(Fit(p, e.file, kListW - 24, f).c_str(), kListX + 12, ry + 4, f);
+        p.NameText(Fit(p, e.file, kListW - 24, f, true).c_str(), kListX + 12, ry + 4, f);
     }
     p.Inset(kScrollX, kListY, kScrollW, kListH);
     auto state = [&](Hit h) {
@@ -749,7 +745,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     const int ry = save ? kListY - 6 : kBoxY;
     const sf::Entry *e = SelectedEntry();
     auto centred = [&](const std::string &s, int y, Font f, bool name) {
-        const std::string fit = name ? Fit(p, s, kRightW - 16, f) : s;
+        const std::string fit = name ? Fit(p, s, kRightW - 16, f, true) : s;
         const int w = name ? p.NameTextWidth(fit.c_str(), f) : p.TextWidth(fit.c_str(), f);
         if (name) {
             p.NameText(fit.c_str(), kRightX + (kRightW - w) / 2, y, f);
@@ -761,18 +757,19 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     if (e) {
         centred(e->file, ry + 16, Font::Gold, true);
         if (timeText_) {
-            centred(Format(texts_.saved, timeText_(e->written)), ry + (save ? 38 : 40), Font::Normal, false);
+            centred(core::lang::FormatPattern(texts_.saved, timeText_(e->written)), ry + (save ? 38 : 40), Font::Normal,
+                    false);
         }
         if (!e->openable) { // why, in as many lines as it needs (there is no preview below it)
             int y = ry + 64;
             for (const std::string &line :
                  Wrap(p, e->note.empty() ? texts_.notOpenable : e->note, kRightW - 16, Font::Normal)) {
-                centred(Fit(p, line, kRightW - 16, Font::Normal), y, Font::Normal, false);
+                centred(Fit(p, line, kRightW - 16, Font::Normal, false), y, Font::Normal, false);
                 y += kLine;
             }
         }
         else if (!e->note.empty() && exportMessage_.empty()) { // below the preview, above the buttons
-            centred(Fit(p, e->note, kRightW - 16, Font::Normal), kBottomY - 30, Font::Normal, false);
+            centred(Fit(p, e->note, kRightW - 16, Font::Normal, false), kBottomY - 30, Font::Normal, false);
         }
     }
     else if (mode_ == SaveMode::Save && !box_.empty()) {
@@ -851,7 +848,7 @@ void SaveWindow::DrawPreview(Painter &p)
         if (s.empty()) {
             return;
         }
-        const std::string fit = Fit(p, s, kRightW - 16, f);
+        const std::string fit = Fit(p, s, kRightW - 16, f, false);
         p.Text(fit.c_str(), kRightX + (kRightW - p.TextWidth(fit.c_str(), f)) / 2, y, f);
     };
     if (preview_.state == SavePreview::State::Reading) {

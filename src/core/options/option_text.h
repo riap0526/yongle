@@ -34,4 +34,12 @@ void SetGameTexts(const Text *texts, int count);
 const Text *Find(const char *section, const char *key); // the game's, else the shared one, else nullptr
 const ChoiceText *Choice(const Text &t, const char *spell); // its own entry, else "*", else nullptr
 
+// The table's texts in the language now (core/lang/strings.h), valid until the program ends; their keys are made of the
+// setting's section and key: setting.<section>.<key>.label, .summary, .choice.<spelling>, .choice.<spelling>.short.
+// "" for one the table does not have.
+const char *Label(const Text &t);
+const char *Summary(const Text &t);
+const char *ChoiceHelp(const Text &t, const ChoiceText &c);
+const char *ChoiceShown(const Text &t, const ChoiceText &c);
+
 } // namespace core::options::option_text

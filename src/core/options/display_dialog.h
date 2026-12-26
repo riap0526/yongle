@@ -23,6 +23,8 @@
 // Threads: Attach at start-up; everything else on the game thread.
 #pragma once
 
+#include <string>
+
 namespace core::options::display_dialog {
 
 // Our buttons, numbered from 1 as the game's button records number theirs (the hover variable, button_param).
@@ -82,7 +84,7 @@ struct Game {
     void (*arrow)(const Item &item, bool pressed);   // an arrow button (item.arrow)
     // Text centred in width; y as the game's dialog passes it (the button's top + kTextDown).
     void (*gameText)(GameText t, int x, int y, int width, TextLook look);
-    void (*text)(const char *text, int x, int y, int width, TextLook look);
+    void (*text)(const char *text, int x, int y, int width, TextLook look); // UTF-8
     void (*endDraw)(); // after the dialog: as the game's own drawing ends (the clip back to the screen, ...)
 };
 
@@ -114,9 +116,9 @@ int MaxScale(int nativeW, int nativeH, int minW, int minH);
 // no step to take.
 int StepScale(int current, int dir, int nativeW, int nativeH, int minW, int minH);
 // The two status lines ("Resolution: 2048 x 1152", "Display scale: 125%" / "Display scale: Auto (135%)" /
-// "Display scale: off"), in the games' character set (plain ASCII).
-void StatusLines(int screenW, int screenH, bool scaled, int scale, int effectiveScale, char *line1, int size1,
-                 char *line2, int size2);
+// "Display scale: off"), UTF-8.
+void StatusLines(int screenW, int screenH, bool scaled, int scale, int effectiveScale, std::string *line1,
+                 std::string *line2);
 
 // For the offline tests: the game layer's part again, the session closed and the guard on.
 void DetachForTest();

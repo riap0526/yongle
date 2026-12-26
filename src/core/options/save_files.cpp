@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include "core/lang/strings.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -49,6 +51,7 @@ DWORD WINAPI AheadThread(void *)
 
 // The game's path buffer (100 bytes) holds the folder, the name, ".sav" (4) and the ending zero (1).
 constexpr int kPathBuffer = 100, kExtAndZero = 5;
+constexpr core::lang::Str kAm{"save.am", " AM"}, kPm{"save.pm", " PM"};
 
 char Lower(char c)
 {
@@ -345,7 +348,7 @@ std::string FormatTime(int year, int month, int day, int hour, int minute, const
     else {
         const bool two = timePattern.find(L"hh") != std::wstring::npos;
         const int h12 = hour % 12 == 0 ? 12 : hour % 12;
-        time = Number(h12, two ? 2 : 1) + ":" + Number(minute, 2) + (hour < 12 ? " AM" : " PM");
+        time = Number(h12, two ? 2 : 1) + ":" + Number(minute, 2) + core::lang::Tr(hour < 12 ? kAm : kPm);
     }
     return date + " " + time;
 }

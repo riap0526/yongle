@@ -393,7 +393,7 @@ void TestDifficulty()
     d.attack = true;
     g_caption.clear();
     Set(defend.value, 0);
-    Check(d.defend && d.toggles == 1 && g_caption == co::menu_text::kAutoDefendLocked,
+    Check(d.defend && d.toggles == 1 && g_caption == co::menu_text::kAutoDefendLocked.english,
           "auto defend: while enemies attack: not switched off, the notice shown");
     Check(!go::ToggleAutoDefend() && d.defend, "auto defend: ... the menu's toggle refused too");
     d.defend = false;

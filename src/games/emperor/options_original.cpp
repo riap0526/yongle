@@ -1,6 +1,7 @@
 #include "games/emperor/options_original.h"
 
 #include "core/diag/guard.h"
+#include "core/lang/convert.h"
 #include "core/log.h"
 #include "core/options/game_options.h"
 #include "core/platform/files.h"
@@ -87,10 +88,10 @@ volatile int &Int(DWORD address)
     return *Var<int>{address};
 }
 
-std::string Lang(int group, int index)
+std::string Lang(int group, int index) // UTF-8
 {
     const char *s = Function<Lang_fn>(kLangString)(group, index);
-    return s ? s : "";
+    return core::lang::FromGame(s ? s : "");
 }
 
 int Speed(int which)

@@ -12,6 +12,7 @@
 #include <string>
 
 #include "core/hook/site.h"
+#include "core/lang/convert.h"
 #include "core/log.h"
 #include "core/options/save_host.h"
 #include "games/emperor/options_original.h"
@@ -38,12 +39,13 @@ bool Read(const unsigned char *data, size_t size, co::save_preview::Preview *out
     return emperor::save_preview::Read(data, size, out, why, &emperor::save_walk::Walk);
 }
 
-void Words(const co::save_preview::Preview &p, std::string *city, std::string *date, std::string *)
+void Words(const co::save_preview::Preview &p, std::string *city, std::string *date, std::string *campaign)
 {
-    *city = p.cityText >= 0 ? GameText(kCityGroup, p.cityText) : p.city;
+    *city = p.cityText >= 0 ? GameText(kCityGroup, p.cityText) : core::lang::FromGame(p.city);
     // The game adds 1 to a year of the common era only (there is no year 0 on its panel).
     *date = sh::DateText(GameText(kMonthGroup, p.month), p.year < 0 ? p.year : p.year + 1, GameText(kEraGroup, 0),
                          GameText(kEraGroup, 1));
+    *campaign = core::lang::FromGame(*campaign);
 }
 
 } // namespace
@@ -60,6 +62,12 @@ void Attach()
     }
     sh::AttachPreview(sh::PreviewGame(&Read, emperor::save_preview::MinimapSetup(dir, &Read32), &Words,
                                       L"DATA\\China_General.sg3", kPopulationIconGroup, kFundsIconGroup));
+}
+
+void WordsForTest(const co::save_preview::Preview &p, std::string *city, std::string *date, std::string *campaign)
+{
+    *campaign = p.campaign;
+    Words(p, city, date, campaign);
 }
 
 } // namespace emperor::save_preview_host

@@ -79,8 +79,8 @@ void Texts(Row &r, const char *key)
 {
     const ot::Text *t = ot::Find("game", key);
     if (t) {
-        r.label = t->label ? t->label : key;
-        r.help = t->summary ? t->summary : "";
+        r.label = t->label ? ot::Label(*t) : key;
+        r.help = ot::Summary(*t);
     }
 }
 
@@ -304,7 +304,7 @@ void MessageRows(std::vector<Row> &rows)
         for (int k = 0; k < 3; ++k) {
             r.choices.push_back(g.messageModeName(2 - k));
             const ot::ChoiceText *c = t ? ot::Choice(*t, spells[k]) : nullptr;
-            r.choiceHelp.push_back(c ? c->help : "");
+            r.choiceHelp.push_back(c ? ot::ChoiceHelp(*t, *c) : "");
         }
         r.value = V(kMessage, i);
         r.defaultValue = 2 - std::clamp(g.messageDefault(i), 0, 2);

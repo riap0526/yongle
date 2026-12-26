@@ -20,7 +20,8 @@ bool OpenHotkeys(); // the Hotkeys window alone (the game's Options menu); false
 // The pause menu: Continue, Replay map, Load / Save / Delete game, Options, Exit to
 // main menu, Exit game; the game is paused while it is open. false: not available.
 bool OpenPause();
-bool OpenCategory(int page, const char *name); // at the category of that name (its first when none has it)
+// At the category of that name (its first when none has it).
+bool OpenCategory(int page, const core::lang::Str &category);
 // The pages and categories the menus open (BuildPages' order).
 constexpr int kPageGeneral = 0, kPageVideo = 1, kPageAudio = 2;
 // Game thread, before the game's frame is presented: draws the window over it. caller: the game address screen_present
@@ -38,6 +39,7 @@ const core::options::pause_menu::PauseGame &PauseGame();
 bool Frame(core::options::options_host::GameFrame *out);
 
 // For the offline test (src/games/emperor/test_restore.cpp): the Hotkeys window's page as it would be built now.
+std::vector<core::options::Page> PagesForTest();
 std::vector<core::options::Page> KeyPagesForTest();
 
 } // namespace emperor::options_window

@@ -162,8 +162,8 @@ void NewBoxForCore(const char *text, bool red)
 
 void ShowZoom(int percent)
 {
-    char text[32];
-    std::snprintf(text, sizeof(text), core::ui::notice::kZoomFormat, percent);
+    const std::string shown = core::ui::notice::ZoomText(percent);
+    const char *const text = shown.c_str();
     if (g_zoomSlot >= 0) {
         Slot *s = SlotAt(g_zoomSlot);
         if (s->inUse != 0 && s->id == -1 && std::memcmp(s->text, g_zoomText, kTextSize) == 0) {

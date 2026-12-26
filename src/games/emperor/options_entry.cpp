@@ -1,5 +1,7 @@
 #include "games/emperor/options_entry.h"
 
+#include "core/lang/convert.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/game_options.h"
 #include "core/ui/dropdown_hit.h"
@@ -230,6 +232,12 @@ int MakeFileMenu(const MenuItem *game, int count, MenuItem *out)
 const DWORD kBars[] = {0x81e480, 0x81e4b0, 0x81e4e0, 0x81e510, 0x81e540, 0x81e570}; // menu_bar_select 0x449590
 const DWORD kItemsSingle = 0x81e2a0, kItemsOther = 0x81e2f0;
 
+// One of our texts for the game, which holds on to it while a menu is open.
+const char *Kept(const core::lang::Str &text)
+{
+    return core::lang::KeptForGame(core::lang::Tr(text));
+}
+
 const char *__cdecl Lang_detour(int group, int index)
 {
     if (group == kPauseGroup && index == kTextPaused) { // the pause banner: the player's pause keys
@@ -240,26 +248,26 @@ const char *__cdecl Lang_detour(int group, int index)
     }
     if (g_fileOn && group == kFileGroup && index >= kTextCityShot && index <= kTextExitToMainMenu) {
         switch (index) {
-        case kTextCityShot: return ot::kMenuCityScreenshot;
-        case kTextMinimapShot: return ot::kMenuMinimapScreenshot;
-        case kTextReplayMap: return ot::kMenuReplayMap;
-        default: return ot::kMenuExitToMainMenu;
+        case kTextCityShot: return Kept(ot::kMenuCityScreenshot);
+        case kTextMinimapShot: return Kept(ot::kMenuMinimapScreenshot);
+        case kTextReplayMap: return Kept(ot::kMenuReplayMap);
+        default: return Kept(ot::kMenuExitToMainMenu);
         }
     }
     if (g_optionsOn && group == kOptionsGroup && index >= kTextGeneral) {
         switch (index) {
-        case kTextGeneral: return ot::kMenuGeneral;
-        case kTextVideo: return ot::kMenuVideo;
-        case kTextAudio: return ot::kMenuAudio;
-        case kTextHotkeys: return ot::kMenuHotkeys;
+        case kTextGeneral: return Kept(ot::kMenuGeneral);
+        case kTextVideo: return Kept(ot::kMenuVideo);
+        case kTextAudio: return Kept(ot::kMenuAudio);
+        case kTextHotkeys: return Kept(ot::kMenuHotkeys);
         case kTextAutosave: return o_Lang(group, *kAutosaveDisabled != 0 ? kAutosaveOff : kAutosaveOn);
-        case kTextDifficulty: return ot::kMenuDifficulty;
-        case kTextAutoDefend: return *kAutoCombat != 0 ? ot::kMenuAutoDefendOn : ot::kMenuAutoDefendOff;
+        case kTextDifficulty: return Kept(ot::kMenuDifficulty);
+        case kTextAutoDefend: return Kept(*kAutoCombat != 0 ? ot::kMenuAutoDefendOn : ot::kMenuAutoDefendOff);
         default: break;
         }
     }
     if (g_optionsOn && group == kMainMenuGroup && index == kTextWebsite) {
-        return ot::kMainMenuOptions;
+        return Kept(ot::kMainMenuOptions);
     }
     return o_Lang(group, index);
 }
@@ -283,17 +291,20 @@ int __cdecl Width_detour(int group)
     if (g_optionsOn && group == kOptionsGroup) {
         if (g_ourWidth == 0) {
             const bool difficulty = core::options::game_options::DifficultyAttached();
-            g_ourWidth = Tiles({ot::kMenuGeneral, ot::kMenuVideo, ot::kMenuAudio, ot::kMenuHotkeys,
+            g_ourWidth = Tiles({Kept(ot::kMenuGeneral), Kept(ot::kMenuVideo), Kept(ot::kMenuAudio), Kept(ot::kMenuHotkeys),
                                 o_Lang(kOptionsGroup, kAutosaveOn), o_Lang(kOptionsGroup, kAutosaveOff),
-                                difficulty ? ot::kMenuDifficulty : "", difficulty ? ot::kMenuAutoDefendOn : "",
-                                difficulty ? ot::kMenuAutoDefendOff : ""});
+                                difficulty ? Kept(ot::kMenuDifficulty) : "",
+                                difficulty ? Kept(ot::kMenuAutoDefendOn) : "",
+                                difficulty ? Kept(ot::kMenuAutoDefendOff) : ""});
         }
         return std::max(w, g_ourWidth);
     }
     if (g_fileOn && group == kFileGroup) {
         if (g_fileWidth == 0) {
-            g_fileWidth = Tiles({g_shotsOn ? ot::kMenuCityScreenshot : "", g_shotsOn ? ot::kMenuMinimapScreenshot : "",
-                                 g_pauseMenuOn ? ot::kMenuReplayMap : "", g_pauseMenuOn ? ot::kMenuExitToMainMenu : ""});
+            g_fileWidth = Tiles({g_shotsOn ? Kept(ot::kMenuCityScreenshot) : "",
+                                 g_shotsOn ? Kept(ot::kMenuMinimapScreenshot) : "",
+                                 g_pauseMenuOn ? Kept(ot::kMenuReplayMap) : "",
+                                 g_pauseMenuOn ? Kept(ot::kMenuExitToMainMenu) : ""});
         }
         return std::max(w, g_fileWidth);
     }

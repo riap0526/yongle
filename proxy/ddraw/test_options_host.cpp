@@ -11,6 +11,7 @@
 #include "core/options/setting_rows.h"
 #include "core/settings/settings.h"
 #include "core/ui/settings_view.h"
+#include "draw_record.h"
 
 #include <windows.h>
 
@@ -92,8 +93,16 @@ public:
     void Knob(int x, int y) override { Add("knob", x, y, 16); }
     void Thumb(int x, int y) override { Add("thumb", x, y, 26); }
     void Line(int x, int y, int w) override { Add("line", x, y, w); }
-    void Text(const char *t, int x, int y, co::Font f) override { Add("text", x, y, TextWidth(t, f), t); }
-    int TextWidth(const char *t, co::Font) override { return 7 * static_cast<int>(std::strlen(t)); }
+    void Text(const char *t, int x, int y, co::Font f) override
+    {
+        RecordDraw("text", t, x, y, 0, static_cast<int>(f));
+        Add("text", x, y, TextWidth(t, f), t);
+    }
+    int TextWidth(const char *t, co::Font f) override
+    {
+        RecordDraw("width", t, 0, 0, 0, static_cast<int>(f));
+        return 7 * static_cast<int>(std::strlen(t));
+    }
     void TipBox(int x, int y, int w, int) override { Add("tip", x, y, w); }
     const Op *Find(const char *t) const
     {
@@ -134,7 +143,14 @@ co::Row CheckRow(const char *label, int slot)
     r.value = {Get, Set, reinterpret_cast<const void *>(static_cast<intptr_t>(slot))};
     return r;
 }
-std::vector<co::Page> Pages() { return {{"General", {{"", {CheckRow("Smooth scrolling", 0)}}}}}; }
+bool g_sameNames = false; // a language in which two categories have one name
+std::vector<co::Page> Pages()
+{
+    if (g_sameNames) {
+        return {{"General", {{"Same", {CheckRow("Smooth scrolling", 0)}, "c.one"}, {"Same", {CheckRow("Second", 0)}, "c.two"}}}};
+    }
+    return {{"General", {{"", {CheckRow("Smooth scrolling", 0)}}}}};
+}
 std::vector<co::Page> KeyPages() { return {{"Hotkeys", {{"", {CheckRow("A key row's stand-in", 1)}}}}}; }
 bool Reserved(unsigned, unsigned) { return false; }
 
@@ -167,7 +183,8 @@ bool Filled(unsigned char v)
 }
 
 const char *const kEmergency[][2] = {{"video", "resolution"}};
-const oh::OptionsGame kGame(kPause, "Test options", &Pages, &KeyPages, &Reserved, kEmergency, 1, false, &Frame);
+const oh::OptionsGame kGame(kPause, core::lang::Str{"t.title", "Test options"}, &Pages, &KeyPages, &Reserved, kEmergency,
+                            1, false, &Frame);
 
 void Send(UINT m, WPARAM w = 0, int x = 0, int y = 0) { g_modal->message(m, w, 0, x, y); }
 void ClickAt(int x, int y)
@@ -221,6 +238,18 @@ int main()
     oh::Open(0, 0);
     Send(WM_RBUTTONUP, 0, 100, 100);
     Check(!oh::IsOpen(), "a right click closes the window");
+
+    // A category opened by its name's key: another one may be shown with the same name in some language.
+    g_sameNames = true;
+    oh::OpenCategory(0, core::lang::Str{"c.one", "One"});
+    Present();
+    Check(g_painter.Find("Smooth scrolling") && !g_painter.Find("Second"), "a category by its key: the first of one name");
+    Send(WM_RBUTTONUP, 0, 100, 100);
+    oh::OpenCategory(0, core::lang::Str{"c.two", "Two"});
+    Present();
+    Check(!g_painter.Find("Smooth scrolling") && g_painter.Find("Second"), "... and the second");
+    Send(WM_RBUTTONUP, 0, 100, 100);
+    g_sameNames = false;
 
     // Options from the pause menu: over it; closing the window shows the pause menu again.
     pm::Open("Pause", {"Continue", "Options", "Exit"});

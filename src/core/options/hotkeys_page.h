@@ -26,7 +26,8 @@ struct KeyPageGame {
 // The page (title "Hotkeys"), from the actions registered now. In a dry run only the settings are collected.
 Page Build(const KeyPageGame &game);
 
-// A game's "See Water" as "Water" (its overlay buttons' texts start with "See "); other texts as they are.
+// A game's "See Water" as "Water" (its overlay buttons' texts start with "See ", or with a word the language gives);
+// other texts as they are. UTF-8.
 std::string OverlayWord(const std::string &gameText);
 
 // The panel's note for a key chosen for one of our key settings: ours first (F5 and Alt+Enter switch window and full

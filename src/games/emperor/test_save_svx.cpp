@@ -617,7 +617,7 @@ void Refusals()
         const char *text;
     };
     std::vector<Bad> bad;
-    const char *const damaged = notice::kSaveDamaged, *const newerOne = notice::kSaveFromNewerVersion;
+    const char *const damaged = notice::kSaveDamaged.english, *const newerOne = notice::kSaveFromNewerVersion.english;
     bad.emplace_back("svx: refused: the file's end missing", Bytes(good.begin(), good.end() - 7), damaged);
     Bytes b = good;
     b[b.size() / 2] ^= 1;
@@ -672,8 +672,8 @@ void Refusals()
         e.openable = true;
         save_svx::Classify(kSvx, &e);
         CloseHandle(held);
-        g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveInUse && !e.openable &&
-                    e.note == notice::kSaveInUse,
+        g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveInUse.english && !e.openable &&
+                    e.note == notice::kSaveInUse.english,
                 "svx: refused: another program has the file: not given to the game, the player told so; listed so");
     }
     // The file for the game cannot be written (a folder has its name).
@@ -684,20 +684,20 @@ void Refusals()
         BuildingUse(77) = 0x5a;
         const int r = Load(kSav);
         RemoveDirectoryA(part.c_str());
-        g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveDiskFull && Get(kSvx) == good,
+        g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveDiskFull.english && Get(kSvx) == good,
                 "svx: refused: the file for the game cannot be written: the disk may be full, the save as it was");
     }
     // With the game's own counts: a marked file never reaches the game.
     save_svx::SetForTest(true, false, true);
     Fresh();
     int r = Load(kSav);
-    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveNeedsLargerLimits,
+    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveNeedsLargerLimits.english,
             "svx: without the larger tables: a marked file refused, the player told what it needs");
     svx::Header onlyMarked;
     onlyMarked.flags = svx::kStaysLarge;
     Put(kSvx, with(inside, onlyMarked)); // every number within the game's counts now
     r = Load(kSav);
-    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveNeedsLargerLimits,
+    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveNeedsLargerLimits.english,
             "svx: without the larger tables: a file only marked, nothing past the game's counts: refused too");
     Put(kSvx, good);
     save_svx::SetForTest(true, true, true);
@@ -712,7 +712,7 @@ void Refusals()
         save_svx::RefusedSave refused;
         const bool taken = save_svx::TakeRefusal(&refused);
         g_check(r == 1 && taken == held && (g_posted == nullptr) == held && NoLeftovers(kStem) &&
-                    (!held || (refused.path == kSvx && refused.text == notice::kSaveDamaged)),
+                    (!held || (refused.path == kSvx && refused.text == notice::kSaveDamaged.english)),
                 held ? "svx: the game does not open its save: ... kept for who asked for the read"
                      : "svx: the game does not open its save: the player told");
     }
@@ -764,7 +764,7 @@ void Failures()
         rp::SetFailForTest(rp::Step::None);
         const std::string what = std::string("svx fails at ") + rp::StepName(step) +
                                  ": not saved, no \"Game saved\", the old file as it was, nothing left over";
-        g_check(r == 1 && Get(kSvx) == good && NoLeftovers(kStem) && g_shown == 0 && g_posted == notice::kGameNotSaved,
+        g_check(r == 1 && Get(kSvx) == good && NoLeftovers(kStem) && g_shown == 0 && g_posted == notice::kGameNotSaved.english,
                 what.c_str());
     }
     // When the exception is not ours to stop.
@@ -832,7 +832,7 @@ void Fallback()
     for (int n : g_made) {
         made += n;
     }
-    g_check(r == 1 && Get(kSvx) == good && *kWarnings == 1 && g_shown == 0 && g_posted == notice::kGameNotSaved,
+    g_check(r == 1 && Get(kSvx) == good && *kWarnings == 1 && g_shown == 0 && g_posted == notice::kGameNotSaved.english,
             "svx: a fault inside the game's writing: not saved, the old file as it was, the Warnings switch put back");
     g_check(made == 2 && g_made[5] == 1 && g_made[231] == 1,
             "svx: ... the two records whose memory was freed are made again, the other 230 left alone");
@@ -841,7 +841,7 @@ void Fallback()
     g_check(g_thrown == 1, "svx: ... a file exception after it is thrown as in the game");
     // Our writer off now.
     r = Save(kSav, kAuto);
-    g_check(r == 1 && g_saves == 0 && Get(kSvx) == good && !rp::Exists(kSav) && g_posted == notice::kGameNotSaved,
+    g_check(r == 1 && g_saves == 0 && Get(kSvx) == good && !rp::Exists(kSav) && g_posted == notice::kGameNotSaved.english,
             "svx, off after a fault: a city past the game's counts is not saved; told so, not that the city is too large");
     Fresh();
     BuildingUse(10) = 1;
@@ -852,12 +852,12 @@ void Fallback()
             "svx, off after a fault: a city of the game's size: the game's own .sav; the .svx of the name stays");
     DeleteFileA(kSav.c_str());
     r = Load(kSvx);
-    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveRestart,
+    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveRestart.english,
             "svx, off after a fault: a .svx still kept from the game, the player told to start it again");
     g_posted = nullptr;
     BuildingUse(77) = 0x5a;
     r = Load(kSav);
-    g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveRestart,
+    g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveRestart.english,
             "svx, off after a fault: a .sav of which only the .svx is there: refused, the city as it was");
     const std::string own = std::string(kDir) + "own.sav";
     GameSave(own.c_str());
@@ -885,7 +885,7 @@ void Fallback()
     save_svx::SetForTest(true, true, false);
     Fresh();
     r = Save(kSav, kAuto);
-    g_check(r == 1 && g_saves == 0 && g_posted == notice::kGameNotSaved,
+    g_check(r == 1 && g_saves == 0 && g_posted == notice::kGameNotSaved.english,
             "svx: a hook the larger tables need is missing: nothing saved, the game's writer not called");
     save_svx::SetForTest(true, true, true);
 
@@ -898,7 +898,7 @@ void Fallback()
     DeleteFileA(kSav.c_str());
     MakeLarger();
     r = Save(kSav, kPlayer);
-    g_check(r == 1 && g_saves == 0 && g_posted == notice::kCityTooLargeToSave,
+    g_check(r == 1 && g_saves == 0 && g_posted == notice::kCityTooLargeToSave.english,
             "svx: a multiplayer game past the game's counts: not saved, the player told");
     Set<int>(kMulti, 0);
 
@@ -972,7 +972,7 @@ void Linked()
     g_opened.clear();
     g_posted = nullptr;
     r = begin();
-    g_check(r == 0 && g_opened.empty() && g_posted == notice::kSaveDamaged && NoLeftovers(stem),
+    g_check(r == 0 && g_opened.empty() && g_posted == notice::kSaveDamaged.english && NoLeftovers(stem),
             "svc: a damaged one: \"not there\" for the game, which does not open it; the player told");
     DeleteFileA(svc.c_str());
     g_posted = nullptr;
@@ -1154,10 +1154,10 @@ void LinkedNotKept()
     bad[bad.size() / 2] ^= 1;
     Put(svc, bad);
     b = Begin(dat);
-    g_check(!b.started && b.told && b.text == notice::kSaveDamaged && !g_posted && g_opened.empty(),
+    g_check(!b.started && b.told && b.text == notice::kSaveDamaged.english && !g_posted && g_opened.empty(),
             "svc: a damaged one: the reason for the campaign menu, no notice");
     b = Begin(dat, 0x586bed);
-    g_check(!b.started && !b.told && g_posted == notice::kSaveDamaged, "svc: ... in Open Play: a notice, as before");
+    g_check(!b.started && !b.told && g_posted == notice::kSaveDamaged.english, "svc: ... in Open Play: a notice, as before");
     clear();
     b = Begin(dat);
     g_check(!b.started && b.told && !b.text && g_opened == dat, "svc: neither there: the campaign menu says so");
@@ -1167,7 +1167,7 @@ void LinkedNotKept()
     held = CreateFileA(dat.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     b = Begin(dat);
     CloseHandle(held);
-    g_check(!b.started && b.told && b.text == notice::kSaveInUse, "svc: the game's .dat, held by another program: so told");
+    g_check(!b.started && b.told && b.text == notice::kSaveInUse.english, "svc: the game's .dat, held by another program: so told");
     b = Begin(dat);
     g_check(b.started && !b.told && g_opened == dat, "svc: ... and read once it is free");
     g_linkedPath = nullptr;
@@ -1350,7 +1350,7 @@ void LinkedByTheGame()
     Put(dat, games);
     Put(svc, ours);
     b = Begin(dat);
-    g_check(!b.started && b.told && b.text == notice::kSaveRestart && g_opened.empty(),
+    g_check(!b.started && b.told && b.text == notice::kSaveRestart.english && g_opened.empty(),
             "svc, our reader off, ours the newer of the two: refused, not the older one in its place");
     DeleteFileA(svc.c_str());
     MakeLarger();
@@ -1401,7 +1401,7 @@ void HookMissing()
     save_svx::ChooseFile(kSvx);
     BuildingUse(77) = 0x5a;
     const int r = Load(kSav);
-    g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveRestart,
+    g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveRestart.english,
             "svx, a hook missing: ... and is refused: start the game again; the city as it was");
     for (int i = 0; i < 6; ++i) {
         Code(at[i], calls[i], 6);
@@ -1639,7 +1639,7 @@ void Chosen()
     SetTime(kSvx, kNew);
     g_posted = nullptr;
     r = Load(kSav);
-    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveRestart,
+    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveRestart.english,
             "svx, off after a fault: none chosen, ours the newer: refused, not the older .sav read");
     core::options::save_files::Entry e;
     e.size = ours.size();
@@ -1707,17 +1707,17 @@ void WindowAndExport()
     g_check(classified(small).empty() && classified(marked).empty() &&
                 classified(svx::Build(kMark, header(svx::kStaysLarge, 15999, 7999, 3999), {blocks})).empty(),
             "svx: listed: a file of this format, also one of a larger city: can be read");
-    g_check(classified(headerBad) == notice::kSaveDamaged, "svx: listed: a broken header: damaged");
-    g_check(classified(newer) == notice::kSaveFromNewerVersion, "svx: listed: written by a newer version");
-    g_check(classified(svx::Build(kMark, header(svx::kStaysLarge, 16000, 0, 0), {blocks})) == notice::kSaveFromNewerVersion &&
+    g_check(classified(headerBad) == notice::kSaveDamaged.english, "svx: listed: a broken header: damaged");
+    g_check(classified(newer) == notice::kSaveFromNewerVersion.english, "svx: listed: written by a newer version");
+    g_check(classified(svx::Build(kMark, header(svx::kStaysLarge, 16000, 0, 0), {blocks})) == notice::kSaveFromNewerVersion.english &&
                 classified(svx::Build(kMark, header(svx::kStaysLarge, 0, 8000, 0), {blocks})) ==
-                    notice::kSaveFromNewerVersion &&
+                    notice::kSaveFromNewerVersion.english &&
                 classified(svx::Build(kMark, header(svx::kStaysLarge, 0, 0, 4000), {blocks})) ==
-                    notice::kSaveFromNewerVersion,
+                    notice::kSaveFromNewerVersion.english,
             "svx: listed: building 16,000, figure 8,000 or route 4,000: larger than there is room for");
     save_svx::SetForTest(true, false, true);
-    g_check(classified(marked) == notice::kSaveNeedsLargerLimits &&
-                classified(svx::Build(kMark, header(0, 4000, 0, 0), {blocks})) == notice::kSaveNeedsLargerLimits &&
+    g_check(classified(marked) == notice::kSaveNeedsLargerLimits.english &&
+                classified(svx::Build(kMark, header(0, 4000, 0, 0), {blocks})) == notice::kSaveNeedsLargerLimits.english &&
                 classified(small).empty(),
             "svx: listed without the larger tables: a marked file needs them, the others do not");
     save_svx::SetForTest(true, true, true);

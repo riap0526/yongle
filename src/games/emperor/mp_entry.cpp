@@ -113,7 +113,7 @@ int __cdecl MenuText(int group, int id, int x, int y, int width, int font, int z
 
 void ShowBox(void *)
 {
-    game_menu::OkBox(ot::kMainMenuMultiplayerTitle, ot::kMainMenuMultiplayerText);
+    game_menu::OkBox(core::lang::Tr(ot::kMainMenuMultiplayerTitle), core::lang::Tr(ot::kMainMenuMultiplayerText));
 }
 
 // In place of the game's handler: the box, and the dialog's choice left as it is (-1), so the main menu does nothing

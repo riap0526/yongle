@@ -191,6 +191,16 @@ void AfterConfirm(bool yes, bool fromPause, void (*action)(), const char *logPre
 namespace {
 
 constexpr int kMargin = 20; // the text's glyphs at least this far inside the panel's sides (its frame is ~10 px)
+constexpr int kScreenEdge = 8; // a panel that has to fit the screen: this far from its sides
+constexpr int kLeastScreen = 640;
+constexpr size_t kLeastLetters = 8;
+
+// The games put the box, w wide, in the screen's middle; its panel starts there and is up to 16 pixels wider.
+bool OnScreen(int w, int panel, int screenWidth)
+{
+    const int left = screenWidth / 2 - w / 2;
+    return left >= kScreenEdge && left + panel <= screenWidth - kScreenEdge;
+}
 
 // Where the visible letters of s (spaces around them) have their middle, in the font measured by width, when s is
 // drawn from 0: the leading spaces' width plus half the letters'.
@@ -211,10 +221,11 @@ double GlyphMiddle(const std::string &s, ConfirmBox::Width_fn width, double *lef
 
 } // namespace
 
-void LayOutConfirm(const ConfirmBox &box, std::string *title, std::string *text, int minWidth)
+bool LayOutConfirm(const ConfirmBox &box, std::string *title, std::string *text, int minWidth, int screenWidth)
 {
     const std::string t0 = *title, s0 = *text;
-    double best = 1e18;
+    constexpr double kNone = 1e18;
+    double best = kNone;
     std::string bestT = t0, bestS = s0;
     for (int c = 0; c <= 2; ++c) {
         for (int d = 0; d <= 12; ++d) {
@@ -231,6 +242,9 @@ void LayOutConfirm(const ConfirmBox &box, std::string *title, std::string *text,
                         continue;
                     }
                     const int w = chosen + 20, panel = (w / 16 + 1) * 16;
+                    if (screenWidth > 0 && !OnScreen(w, panel, screenWidth)) {
+                        continue;
+                    }
                     const double mid = panel / 2.0;
                     double sl = 0, sr = 0;
                     const double sMid = GlyphMiddle(s, box.textWidth, &sl, &sr);
@@ -254,6 +268,25 @@ void LayOutConfirm(const ConfirmBox &box, std::string *title, std::string *text,
     }
     *title = bestT;
     *text = bestS;
+    return best < kNone;
+}
+
+void FitText(const ConfirmBox &box, std::string *title, const NamedText &text, int screenWidth, std::string *out)
+{
+    *out = text.Whole();
+    if (text.Letters() > kLeastLetters && screenWidth >= kLeastScreen) {
+        for (size_t n = text.Letters();; *out = text.Cut(n)) {
+            // The texts alone are measured first: a layout measures thousands of times.
+            const int wide = std::max(box.titleMeasure(title->c_str()), box.textWidth(out->c_str())) + 20;
+            if (screenWidth / 2 - wide / 2 >= kScreenEdge && LayOutConfirm(box, title, out, 0, screenWidth)) {
+                return;
+            }
+            if (--n < kLeastLetters) {
+                break;
+            }
+        }
+    }
+    LayOutConfirm(box, title, out, 0);
 }
 
 std::string PadToWidth(std::string text, int wide, int (*width)(const char *text))

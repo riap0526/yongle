@@ -7,6 +7,7 @@
 #include "core/game.h"
 #include "core/options/display_dialog.h"
 #include "core/settings/settings.h"
+#include "draw_record.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -102,8 +103,9 @@ void GameText(o::GameText t, int, int, int, o::TextLook)
 {
     g_texts.push_back("#" + std::to_string(o::kTextIndex[static_cast<int>(t)]));
 }
-void Text(const char *s, int, int, int, o::TextLook)
+void Text(const char *s, int x, int y, int w, o::TextLook look)
 {
+    RecordDraw("text", s, x, y, w, static_cast<int>(look));
     g_texts.push_back(s);
 }
 void End()
@@ -153,14 +155,14 @@ int main()
     Check(o::StepScale(185, 1, 2560, 1440, 1024, 768) == 185, "+ at the largest scale stays");
     Check(o::StepScale(100, -1, 2560, 1440, 1024, 768) == 100, "- at 100% stays");
     Check(o::StepScale(250, -1, 2560, 1440, 1024, 768) == 180, "- from a scale too large: from the one in effect");
-    char a[48], b[48];
-    o::StatusLines(2048, 1152, true, 125, 125, a, sizeof(a), b, sizeof(b));
-    Check(std::strcmp(a, "Resolution: 2048 x 1152") == 0 && std::strcmp(b, "Display scale: 125%") == 0,
+    std::string a, b;
+    o::StatusLines(2048, 1152, true, 125, 125, &a, &b);
+    Check(a == "Resolution: 2048 x 1152" && b == "Display scale: 125%",
           "status: scaled 125%");
-    o::StatusLines(1896, 1066, true, 0, 135, a, sizeof(a), b, sizeof(b));
-    Check(std::strcmp(b, "Display scale: Auto (135%)") == 0, "status: auto");
-    o::StatusLines(1024, 768, false, 125, 125, a, sizeof(a), b, sizeof(b));
-    Check(std::strcmp(a, "Resolution: 1024 x 768") == 0 && std::strcmp(b, "Display scale: off") == 0,
+    o::StatusLines(1896, 1066, true, 0, 135, &a, &b);
+    Check(b == "Display scale: Auto (135%)", "status: auto");
+    o::StatusLines(1024, 768, false, 125, 125, &a, &b);
+    Check(a == "Resolution: 1024 x 768" && b == "Display scale: off",
           "status: a fixed size");
 
     // The layout: nine buttons inside the panel, none overlapping.

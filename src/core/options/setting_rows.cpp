@@ -264,8 +264,8 @@ void Add(std::vector<Row> &rows, const char *section, const char *key)
     r.id = key;
     const option_text::Text *text = option_text::Find(section, key);
     // The shared texts name the game's product as {product} (the registry's own are filled in already).
-    r.label = text && text->label ? cs::GameNames(text->label) : it.label;
-    r.help = text && text->summary ? cs::GameNames(text->summary) : it.help ? it.help : "";
+    r.label = text && text->label ? cs::GameNames(option_text::Label(*text)) : cs::Label(i);
+    r.help = text && text->summary ? cs::GameNames(option_text::Summary(*text)) : cs::Help(i);
     r.restart = it.effect == cs::Effect::Restart && !(text && text->noRestartMark);
     r.relayout = it.effect == cs::Effect::Relayout;
     r.value = {&SettingGet, &SettingSet, &s};
@@ -278,7 +278,7 @@ void Add(std::vector<Row> &rows, const char *section, const char *key)
         r.step = s.step;
         r.maxNow = it.maxNow;
         r.hasAuto = it.autoWord != nullptr;
-        r.unit = it.unit ? it.unit : "";
+        r.unit = cs::Unit(i);
         break;
     case cs::Type::Choice: {
         r.kind = Kind::Choice;
@@ -308,8 +308,8 @@ void Add(std::vector<Row> &rows, const char *section, const char *key)
     for (const auto &v : s.spell) {
         const option_text::ChoiceText *c = text ? option_text::Choice(*text, v.c_str()) : nullptr;
         const bool own = c && std::strcmp(c->spell, "*") != 0; // a name of its own only for its own entry
-        r.choices.push_back(own && c->shown ? std::string(c->shown) : Shown(v));
-        r.choiceHelp.push_back(c ? c->help : "");
+        r.choices.push_back(own && c->shown ? std::string(option_text::ChoiceShown(*text, *c)) : Shown(v));
+        r.choiceHelp.push_back(c ? option_text::ChoiceHelp(*text, *c) : "");
         r.choiceRestart.push_back(own && c->restart);
     }
     r.defaultValue = Parse(s, it.defaultValue);
@@ -360,6 +360,21 @@ void Header(std::vector<Row> &rows, const char *title)
     r.kind = Kind::Header;
     r.label = title;
     rows.push_back(std::move(r));
+}
+
+void Header(std::vector<Row> &rows, const core::lang::Str &title)
+{
+    Header(rows, core::lang::Tr(title));
+}
+
+Page NewPage(const core::lang::Str &name)
+{
+    return Page{core::lang::Tr(name), {}};
+}
+
+Category NewCategory(const core::lang::Str &name)
+{
+    return Category{core::lang::Tr(name), {}, name.key};
 }
 
 // shownIf: the index of the item's shownIfValue among the other row's choices.

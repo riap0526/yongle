@@ -1,5 +1,6 @@
 #include "core/options/window.h"
 
+#include "core/lang/strings.h"
 #include "core/ui/hotkey.h"
 
 #include <algorithm>
@@ -725,10 +726,7 @@ void Window::KeyPressed(int vk, unsigned mods)
                                   static_cast<int>(r) == row;
                 const DraftValue &d = drafts_[p][c][r];
                 if ((d.value == code && !(here && captureCol_ == 0)) || (d.toggle == code && !(here && captureCol_ == 1))) {
-                    char why[256];
-                    std::snprintf(why, sizeof(why), texts_.inUse.c_str(), KeyText(code).c_str(),
-                                  rows[r].label.c_str());
-                    note_ = why;
+                    note_ = core::lang::FormatPattern(texts_.inUse, KeyText(code), rows[r].label);
                     noteError_ = true;
                     return;
                 }
@@ -901,10 +899,10 @@ void Window::ConfirmBox(Painter &p)
     p.Panel(kConfirmX, kConfirmY, kConfirmW, kConfirmH);
     const char *title = texts_.keepTitle.c_str();
     p.Text(title, kConfirmX + (kConfirmW - p.TextWidth(title, Font::Gold)) / 2, kConfirmY + 24, Font::Gold);
-    char line[128];
     const int left = std::max(0, static_cast<int>(confirm_.until - now_) + 999) / 1000;
-    std::snprintf(line, sizeof(line), texts_.keepCountdown.c_str(), left);
-    p.Text(line, kConfirmX + (kConfirmW - p.TextWidth(line, Font::Normal)) / 2, kConfirmY + 56, Font::Normal);
+    const std::string line = core::lang::FormatPattern(texts_.keepCountdown, left);
+    p.Text(line.c_str(), kConfirmX + (kConfirmW - p.TextWidth(line.c_str(), Font::Normal)) / 2, kConfirmY + 56,
+           Font::Normal);
     const int by = kConfirmY + kConfirmH - 44, mid = kConfirmX + kConfirmW / 2;
     TextButton(p, texts_.keep.c_str(), mid - 8 - kConfirmButtonW, by, kConfirmButtonW, 0, Font::Normal,
                hover_.hit == Hit::Keep);

@@ -171,6 +171,8 @@ set(CORE_SOURCES
     src/core/settings/intro_movie.cpp
     src/core/lang/eng_check.cpp
     src/core/lang/pack.cpp
+    src/core/lang/strings.cpp
+    src/core/lang/convert.cpp
     src/core/lang/hooks.cpp
     src/core/lang/glyphs.cpp
     src/core/lang/cjk/utf8.cpp
@@ -243,6 +245,11 @@ if(NOT GAME_INI_DELIM EQUAL -1)
 endif()
 configure_file(tools/cmake/ini_template.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/ini_template.h @ONLY)
 target_include_directories(ddraw PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+
+# Our own texts and their translations, for the offline tests below: a test that shows none takes nothing from it.
+add_library(language_texts STATIC src/core/lang/strings.cpp src/core/lang/convert.cpp src/core/lang/cjk/utf8.cpp)
+target_include_directories(language_texts PRIVATE src)
+link_libraries(language_texts)
 
 # Smoke test that loads a ddraw.dll by path and calls DirectDrawCreate (not the game).
 add_executable(test_load proxy/ddraw/test_load.c)
@@ -635,8 +642,10 @@ add_executable(test_ini proxy/ddraw/test_ini.cpp src/core/settings/ini_text.cpp)
 target_include_directories(test_ini PRIVATE src)
 target_link_options(test_ini PRIVATE -static)
 
-# Offline test of core/lang (the language folder: the file checks, pack.ini, the choice, the redirection).
+# Offline test of core/lang (the language folder: the file checks, pack.ini, the choice, the redirection; our own texts
+# and their translations, the conversion to and from the game's bytes).
 add_executable(test_lang proxy/ddraw/test_lang.cpp src/core/lang/eng_check.cpp src/core/lang/pack.cpp src/core/lang/glyphs.cpp src/core/diag/guard.cpp src/core/hook/hook.cpp
+    src/core/options/menu_text.cpp src/core/ui/notice_text.cpp
     src/core/settings/ini_text.cpp src/core/log.cpp)
 target_include_directories(test_lang PRIVATE src)
 target_link_options(test_lang PRIVATE -static)

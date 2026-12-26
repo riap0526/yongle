@@ -28,6 +28,7 @@
 #include <windows.h>
 
 #include "core/hook/limit_table.h"
+#include "core/lang/strings.h"
 
 namespace emperor::larger_tables {
 
@@ -96,7 +97,7 @@ void EndOurWriting();
 void RouteItemsAsTheGame(bool on);
 // save_game_save as a run without our own format has it: the game's own save, refused (with this notice) for a city past
 // the game's counts.
-int SaveAsTheGame(int(__cdecl *game)(const char *), const char *path, const char *refused);
+int SaveAsTheGame(int(__cdecl *game)(const char *), const char *path, const core::lang::Str *refused);
 
 // The shift test (only with the capped variant, only when the environment asks for it: IMPRESSIONS_LIMIT_SHIFT =
 // "<buildings K>,<figures K>,<routes K>"): the city was saved by a tool with every building, figure and route number

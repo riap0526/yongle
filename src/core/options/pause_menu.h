@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "core/options/menu.h"
+#include "core/options/named_text.h"
 #include "core/options/window.h"
 
 namespace core::options::pause_menu {
@@ -103,6 +104,13 @@ struct ConfirmBox {
 // Spaces added before and after the title and the text so that, with the box's rules, the title, the text and the
 // buttons sit as near the panel's middle as they can, the text at least 20 pixels inside the panel's sides, and the box
 // at least minWidth + 20 wide (0: no minimum). Both games' confirmations of ours go through it.
-void LayOutConfirm(const ConfirmBox &box, std::string *title, std::string *text, int minWidth);
+// screenWidth: only spaces with which the whole panel stays on a screen that wide (0: whatever its width); false, and
+// the texts unchanged, when there are none.
+bool LayOutConfirm(const ConfirmBox &box, std::string *title, std::string *text, int minWidth, int screenWidth = 0);
+
+// The same for a text with a name in it: the whole name when the panel fits on the screen with it, else as many of its
+// letters as fit. Eight letters stay in any case (a sentence that is too wide by itself). Below 640, which no game screen
+// is, the width is not known and nothing is cut.
+void FitText(const ConfirmBox &box, std::string *title, const NamedText &text, int screenWidth, std::string *out);
 
 } // namespace core::options::pause_menu

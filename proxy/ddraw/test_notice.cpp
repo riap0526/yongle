@@ -8,6 +8,7 @@
 #include "core/diag/guard.h"
 #include "core/log.h"
 #include "core/ui/notice.h"
+#include "draw_record.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -24,6 +25,7 @@ std::vector<std::string> g_caption;
 namespace core::output {
 void SetNotice(const char *utf8, unsigned)
 {
+    RecordDraw("caption", utf8);
     g_caption.push_back(utf8);
 }
 } // namespace core::output
@@ -58,6 +60,7 @@ bool ShowsBoxes()
 
 void NewBox(const char *text, bool red)
 {
+    RecordDraw(red ? "red box" : "box", text);
     if (g_faultNext) {
         g_faultNext = false;
         (void)*g_null; // a fault inside the game layer's box, as a game function faulting would be
@@ -129,6 +132,41 @@ int main()
           "a 150-character text: cut to 99");
     Clear();
 
+    // The same for the 99 characters a box shows: once.
+    notice::Post((longText + "a").c_str());
+    notice::Post((longText + "b").c_str());
+    notice::OnFrame();
+    Check(g_boxes.size() == 1, "two texts with the same first 99 characters: one box");
+    Clear();
+
+    // One of our texts in another language: the box gets the game's bytes, 99 of them and no half a letter; the log
+    // has the English.
+    static const char *s_text;
+    core::lang::g_lookup.store([](const core::lang::Str &) { return s_text; });
+    std::string accents;
+    for (int k = 0; k < 120; ++k) {
+        accents += "\xc3\xa9";
+    }
+    s_text = accents.c_str();
+    notice::Post(notice::kPictureUnavailable, true);
+    notice::OnFrame();
+    Check(g_boxes.size() == 1 && g_boxes[0].text == std::string(99, '\xe9') && g_boxes[0].red,
+          "120 accented letters: 99 in the game's character set");
+    s_text = "\xc3\x89t\xc3\xa9: {0} %";
+    Check(notice::ZoomText(125) == "\xc9t\xe9: 125 %", "the zoom box's text in another language");
+    core::lang::g_lookup.store(nullptr);
+    Clear();
+    std::string log;
+    if (FILE *f = std::fopen("test_notice.log", "rb")) {
+        char part[4096];
+        for (size_t n = 0; (n = std::fread(part, 1, sizeof(part), f)) != 0;) {
+            log.append(part, n);
+        }
+        std::fclose(f);
+    }
+    Check(log.find(std::string(" (red): ") + notice::kPictureUnavailable.english) != std::string::npos,
+          "the log has it in English");
+
     // The zoom: the latest wins, after the texts of the same frame; once.
     notice::Zoom(50);
     notice::Zoom(75);
@@ -144,9 +182,7 @@ int main()
     Clear();
 
     // The zoom format (the same text in both games).
-    char zoomText[32];
-    std::snprintf(zoomText, sizeof(zoomText), notice::kZoomFormat, 125);
-    Check(std::strcmp(zoomText, "Zoom: 125%") == 0, "the zoom box's text");
+    Check(notice::ZoomText(125) == "Zoom: 125%", "the zoom box's text");
 
     // A screen where the game clears its boxes: the texts and the zoom wait, in order, until the city.
     g_shows = false;

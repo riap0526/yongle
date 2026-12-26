@@ -1,5 +1,6 @@
 #include "games/emperor/display_options.h"
 
+#include "core/lang/convert.h"
 #include "core/log.h"
 #include "core/options/display_dialog.h"
 #include "games/emperor/site.h"
@@ -195,8 +196,8 @@ void GameTextBox(dd::GameText t, int x, int y, int width, dd::TextLook look)
 
 void Text(const char *s, int x, int y, int width, dd::TextLook look)
 {
-    Function<TextCentered_fn>(kTextCentered)(s, *kDialogX + x, *kDialogY + y, width, ImageId(kFontButton),
-                                             Color(look), 0);
+    Function<TextCentered_fn>(kTextCentered)(core::lang::ForGame(s).Get(), *kDialogX + x, *kDialogY + y, width,
+                                             ImageId(kFontButton), Color(look), 0);
 }
 
 void EndDraw()
@@ -239,6 +240,12 @@ void __cdecl Draw_detour()
 void OnLoop()
 {
     dd::OnLoop();
+}
+
+bool DrawForTest()
+{
+    dd::Attach(kGame);
+    return dd::Draw();
 }
 
 bool Attach()

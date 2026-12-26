@@ -1,5 +1,6 @@
 #include "games/emperor/side_info.h"
 
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/menu_text.h"
 #include "games/emperor/options_original.h"
@@ -133,14 +134,16 @@ bool Heroes(sr::Block *out)
     for (int w = 0; w < kMoods; ++w) {
         if (count[w] > 0) {
             const bool bad = w < kDiscontented;
-            out->counted.push_back(sr::Row{options_original::GameText(kTextHeroes, kTextMoods + w), sr::Number("%d", count[w]), bad, bad});
+            out->counted.push_back(
+                sr::Row{options_original::GameText(kTextHeroes, kTextMoods + w), std::to_string(count[w]), bad, bad});
             discontented += bad ? count[w] : 0;
         }
     }
     if (discontented > 0) {
-        out->upset = sr::Row{mt::kSideHeroes, sr::Number(mt::kSideDiscontented, discontented), false, true};
+        out->upset = sr::Row{core::lang::Tr(mt::kSideHeroes),
+                             core::lang::Format(mt::kSideDiscontented, discontented), false, true};
     }
-    out->title = mt::kSideHeroes;
+    out->title = core::lang::Tr(mt::kSideHeroes);
     return true;
 }
 

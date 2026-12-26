@@ -1,6 +1,8 @@
 #include "core/ui/notice.h"
 
 #include "core/diag/guard.h"
+#include "core/lang/cjk/utf8.h"
+#include "core/lang/convert.h"
 #include "core/log.h"
 #include "core/output/sdl_output.h"
 
@@ -21,8 +23,9 @@ Game g_game{"notice", Game::Red::kNone, nullptr, nullptr, nullptr};
 
 // Posted texts (any thread), shown at the next frame.
 constexpr int kQueue = 4;
+constexpr size_t kQueuedBytes = 3 * (kTextSize - 1); // a character of the game's is at most 3 bytes in UTF-8
 struct Posted {
-    char text[kTextSize];
+    char text[kQueuedBytes + 1];
     bool red;
     DWORD at; // GetTickCount when posted
 };
@@ -34,6 +37,11 @@ std::atomic<int> g_zoom{-1}; // the zoom to show (-1: nothing new)
 
 bool g_waiting = false; // the last frame did not show the boxes (logged once per wait)
 int g_shownFrames = kSettleFrames; // frames in a row that show the boxes, up to kSettleFrames
+
+std::string InGameBytes(const std::string &text)
+{
+    return std::string(core::lang::ForGame(text.c_str()).Get()).substr(0, kTextSize - 1);
+}
 
 void Flush(void *)
 {
@@ -74,7 +82,7 @@ void Flush(void *)
     g_queued = 0;
     ReleaseSRWLockExclusive(&g_lock);
     for (int k = 0; k < n && core::diag::Enabled(g_feature); ++k) { // SwitchOff from a box stops the rest
-        g_game.newBox(posted[k].text, posted[k].red);
+        g_game.newBox(InGameBytes(posted[k].text).c_str(), posted[k].red);
     }
     const int zoom = g_zoom.exchange(-1);
     if (zoom >= 0 && core::diag::Enabled(g_feature)) {
@@ -109,28 +117,48 @@ void OnFrame()
     }
 }
 
-void Post(const char *text, bool red)
+namespace {
+
+void PostText(const char *all, const char *logged, bool red)
 {
-    core_log("%s%s: %s", g_game.logPrefix, red ? " (red)" : "", text);
+    core_log("%s%s: %s", g_game.logPrefix, red ? " (red)" : "", logged);
     if (!g_attached.load() || !core::diag::Enabled(g_feature)) {
-        core::output::SetNotice(text, 5000);
+        core::output::SetNotice(all, 5000);
         return;
     }
+    const std::string text(all, core::lang::cjk::CutAt(all, kQueuedBytes)), shown = InGameBytes(text);
     AcquireSRWLockExclusive(&g_lock);
     bool waiting = false;
     for (int k = 0; k < g_queued && !waiting; ++k) {
-        waiting = std::strncmp(g_queue[k].text, text, kTextSize - 1) == 0;
+        waiting = shown == InGameBytes(g_queue[k].text);
         if (waiting) {
             g_queue[k].at = GetTickCount(); // said again: its wait starts again
             g_queue[k].red = g_queue[k].red || red;
         }
     }
     if (!waiting && g_queued < kQueue) {
-        std::snprintf(g_queue[g_queued].text, kTextSize, "%s", text);
+        std::snprintf(g_queue[g_queued].text, sizeof(g_queue[g_queued].text), "%s", text.c_str());
         g_queue[g_queued].at = GetTickCount();
         g_queue[g_queued++].red = red;
     }
     ReleaseSRWLockExclusive(&g_lock);
+}
+
+} // namespace
+
+void Post(const char *text, bool red)
+{
+    PostText(text, text, red);
+}
+
+void Post(const core::lang::Str &text, bool red)
+{
+    PostText(core::lang::Tr(text), text.english, red);
+}
+
+std::string ZoomText(int percent)
+{
+    return InGameBytes(core::lang::Format(kZoomFormat, percent));
 }
 
 void SwitchOff(const char *why)

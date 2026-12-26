@@ -3,6 +3,7 @@
 #include "core/diag/guard.h"
 #include "core/display/virtual_display.h"
 #include "core/input/keys.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/menu_text.h"
 #include "core/options/save_host.h"
@@ -24,6 +25,7 @@ namespace pm = core::options::pause_menu;
 namespace mt = core::options::menu_text;
 namespace cs = core::settings;
 namespace sr = core::options::setting_rows;
+using core::lang::Tr;
 
 const OptionsGame *g_game = nullptr;
 Window g_window; // the options window
@@ -165,32 +167,32 @@ void Kept()
 void Prepare(Window &w, bool keys)
 {
     Look look;
-    look.title = g_game->title;
+    look.title = Tr(g_game->title);
     look.hotkeysButton = g_game->keyPages != kNoHotkeys;
     if (keys) {
-        look.title = mt::kHotkeysTitle;
+        look.title = Tr(mt::kHotkeysTitle);
         look.hotkeysButton = look.applyButton = false;
         look.plainHeaders = true; // Augustus's hotkey list: the section titles in gold at the left
         look.columnsAbove = true; // ... and "Hotkey" / "Alternative" above the list
     }
     w.SetLook(look);
     Texts t;
-    t.pressKey = mt::kPressKey;
-    t.notChanged = mt::kKeyNotChanged;
-    t.notUsable = mt::kKeyNotUsable;
-    t.inUse = mt::kKeyInUse;
-    t.reserved = mt::kKeyReserved;
-    t.clearHint = mt::kKeyClearHint;
-    t.keyTip = mt::kKeyTip;
-    t.keepTitle = mt::kKeepTitle;
-    t.keepCountdown = mt::kKeepCountdown;
-    t.keep = mt::kKeep;
-    t.revert = mt::kRevert;
+    t.pressKey = Tr(mt::kPressKey);
+    t.notChanged = Tr(mt::kKeyNotChanged);
+    t.notUsable = Tr(mt::kKeyNotUsable);
+    t.inUse = Tr(mt::kKeyInUse);
+    t.reserved = Tr(mt::kKeyReserved);
+    t.clearHint = Tr(mt::kKeyClearHint);
+    t.keyTip = Tr(mt::kKeyTip);
+    t.keepTitle = Tr(mt::kKeepTitle);
+    t.keepCountdown = Tr(mt::kKeepCountdown);
+    t.keep = Tr(mt::kKeep);
+    t.revert = Tr(mt::kRevert);
     w.SetTexts(t);
     // The game's keys are in the Hotkeys window's list: a key in use says which action has it (no game key note).
     w.SetReservedKey(g_game->reservedKey);
     w.SetOnKept(&Kept);
-    w.SetRestartTip(mt::kRestartTip);
+    w.SetRestartTip(Tr(mt::kRestartTip));
 }
 
 void OpenKeys(bool alone)
@@ -209,7 +211,7 @@ void OpenKeys(bool alone)
 struct Where {
     int page, category;
     bool keys;        // the Hotkeys window alone
-    const char *name; // the category by its name (nullptr: by number)
+    const char *key; // the category by its name's key (nullptr: by number)
 };
 
 void OpenNow(void *p)
@@ -226,10 +228,10 @@ void OpenNow(void *p)
     sr::Clear();
     g_window.SetPages(g_game->pages());
     int category = w.category;
-    if (w.name && w.page >= 0 && w.page < static_cast<int>(g_window.PageCount())) {
+    if (w.key && w.page >= 0 && w.page < static_cast<int>(g_window.PageCount())) {
         const auto &cats = g_window.Categories(w.page);
         for (size_t k = 0; k < cats.size(); ++k) {
-            if (cats[k].name == w.name) {
+            if (cats[k].key == w.key) {
                 category = static_cast<int>(k);
             }
         }
@@ -429,9 +431,9 @@ bool Open(int page, int category)
     return OpenAt(Where{page, category, false, nullptr}, "not available after an error (the game's own options stay)");
 }
 
-bool OpenCategory(int page, const char *name)
+bool OpenCategory(int page, const core::lang::Str &category)
 {
-    return OpenAt(Where{page, 0, false, name}, "not available after an error (the game's own options stay)");
+    return OpenAt(Where{page, 0, false, category.key}, "not available after an error (the game's own options stay)");
 }
 
 bool OpenHotkeys()

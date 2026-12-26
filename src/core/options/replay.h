@@ -9,6 +9,8 @@
 #include <string>
 #include <utility>
 
+#include "core/options/named_text.h"
+
 namespace core::options::replay {
 
 // What a check found. Built by one of the functions below, so that no field is forgotten.
@@ -23,20 +25,14 @@ public:
 
     static Answer Yes()
     {
-        return Answer(Kind::Yes, {}, {});
+        return Answer(Kind::Yes, "");
     }
-    // file: with its extension, as the player sees it in the folder (folder: its name alone).
-    static Answer MissingFile(std::string file, std::string folder)
+    // file: with its extension, as the player sees it in the folder (folder: its name alone); both in the game's bytes.
+    static Answer MissingFile(std::string file, std::string folder);
+    static Answer MissingCity();
+    static Answer Other(NamedText sentence)
     {
-        return Answer(Kind::MissingFile, std::move(file), std::move(folder));
-    }
-    static Answer MissingCity()
-    {
-        return Answer(Kind::MissingCity, {}, {});
-    }
-    static Answer Other(std::string sentence)
-    {
-        return Answer(Kind::Other, std::move(sentence), {});
+        return Answer(Kind::Other, std::move(sentence));
     }
 
     bool Can() const
@@ -48,25 +44,21 @@ public:
         return kind_;
     }
     // The sentence for the player ("" when the mission can be replayed).
-    std::string Text() const;
-
-private:
-    Answer(Kind kind, std::string text, std::string folder)
-        : kind_(kind), text_(std::move(text)), folder_(std::move(folder))
+    const NamedText &Text() const
     {
+        return text_;
     }
 
-    Kind kind_;
-    std::string text_, folder_;
-};
+private:
+    Answer(Kind kind, NamedText text) : kind_(kind), text_(std::move(text)) {}
 
-// A file's name without the characters the games' text drawing takes as codes or cannot draw (the games' own campaigns
-// start with one, to sort them), a long one cut.
-std::string ShownName(const std::string &name);
+    Kind kind_;
+    NamedText text_;
+};
 
 struct ReplayGame {
     using Check_fn = Answer (*)();
-    using Show_fn = void (*)(const char *title, const char *text);
+    using Show_fn = void (*)(const char *title, const NamedText &text);
     using Confirm_fn = bool (*)();
     using Void_fn = void (*)();
 

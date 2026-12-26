@@ -7,6 +7,7 @@
 #include "core/options/setting_rows.h"
 #include "core/options/updates.h"
 #include "core/options/window.h"
+#include "draw_record.h"
 
 #include <cstdio>
 #include <cstring>
@@ -52,8 +53,16 @@ public:
     void Knob(int, int) override {}
     void Thumb(int, int) override {}
     void Line(int, int, int) override {}
-    void Text(const char *t, int x, int y, co::Font f) override { texts.push_back({t, x, y, f}); }
-    int TextWidth(const char *t, co::Font) override { return 7 * static_cast<int>(std::strlen(t)); }
+    void Text(const char *t, int x, int y, co::Font f) override
+    {
+        RecordDraw("text", t, x, y, 0, static_cast<int>(f));
+        texts.push_back({t, x, y, f});
+    }
+    int TextWidth(const char *t, co::Font f) override
+    {
+        RecordDraw("width", t, 0, 0, 0, static_cast<int>(f));
+        return 7 * static_cast<int>(std::strlen(t));
+    }
     void TipBox(int, int, int, int) override {}
     const Drawn *Find(const char *t) const
     {

@@ -1,7 +1,10 @@
 // Texts for players (a text check scans every string literal here, for both games).
 #include "core/options/option_text.h"
 
+#include "core/lang/strings.h"
+
 #include <cstring>
+#include <string>
 
 namespace core::options::option_text {
 namespace {
@@ -229,7 +232,36 @@ const Text *In(const Text *table, int count, const char *section, const char *ke
     return nullptr;
 }
 
+const char *Shown(const Text &t, const std::string &part, const char *english)
+{
+    if (!english) {
+        return "";
+    }
+    const std::string key = std::string("setting.") + t.section + "." + t.key + "." + part;
+    return core::lang::Tr(core::lang::Str(key.c_str(), english)); // the answer does not depend on key's life
+}
+
 } // namespace
+
+const char *Label(const Text &t)
+{
+    return Shown(t, "label", t.label);
+}
+
+const char *Summary(const Text &t)
+{
+    return Shown(t, "summary", t.summary);
+}
+
+const char *ChoiceHelp(const Text &t, const ChoiceText &c)
+{
+    return Shown(t, std::string("choice.") + c.spell, c.help);
+}
+
+const char *ChoiceShown(const Text &t, const ChoiceText &c)
+{
+    return Shown(t, std::string("choice.") + c.spell + ".short", c.shown);
+}
 
 void SetGameTexts(const Text *texts, int count)
 {

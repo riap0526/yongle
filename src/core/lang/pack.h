@@ -2,6 +2,8 @@
 // (the same names and folders as the English ones), with a pack.ini that says what it is. The game layer hooks the
 // functions that open those files and asks Redirect for each name; the core decides whether a language is in use,
 // checks each file against the English one (core/lang/eng_check.h) and answers with the language's file or nothing.
+// The folder can also hold our own texts in that language (common.txt: those both games share, game.txt: this game's;
+// core/lang/strings.h), with or without the game's files.
 //
 // Without a languages folder, or when anything does not fit, nothing changes: the game reads its English files.
 // Nothing here knows a game: the game layer names its files and its folder name for pack.ini's "game".
@@ -25,23 +27,33 @@ struct GameFile {
     GameFile(const char *name, FileKind kind) : name(name), kind(kind) {}
 };
 
-// What the game layer tells the core: pack.ini's name for this game ("zeus", "emperor") and its text files.
+// What the game layer tells the core: pack.ini's name for this game ("zeus", "emperor"), its text files and the game
+// address of its letter table (character - 0x20 -> the number of its image in a font, 0: none; core/lang/glyphs.h).
 struct GameFiles {
     const char *game;
     const GameFile *files;
     int count;
-    GameFiles(const char *game, const GameFile *files, int count) : game(game), files(files), count(count) {}
+    unsigned long letters;
+    GameFiles(const char *game, const GameFile *files, int count, unsigned long letters)
+        : game(game), files(files), count(count), letters(letters)
+    {
+    }
 };
 
-// pack.ini as read: usable or not (and why not), and its name for the log.
+// pack.ini as read: the folder usable or not (and why not), the same for the game's own files in it, and who it is.
+// The texts are UTF-8 ("" when missing or not UTF-8).
 struct PackInfo {
-    bool ok;
+    bool ok = false;
     std::string why;
-    std::string name;
+    bool gameFilesOk = true;
+    std::string gameFilesWhy;
+    std::string name, nameEn;                            // [pack] name (in the language itself), name_en
+    std::string translators, translatorsEn, reviewedBy; // [credits] translators, translators_en, reviewed_by
 };
 
-// pack.ini's text: [pack] format = 1 (another or none: not usable); encoding missing or 1252 (the game's fonts have
-// the letters of Windows-1252 only); game missing or this game's name.
+// pack.ini's text: [pack] format = 1 (another or none: not usable); game missing or this game's name; encoding is that
+// of the game's own files only (missing or 1252: the game's fonts have the letters of Windows-1252 only, with another
+// one they are not used); our texts are always UTF-8.
 PackInfo ReadPack(const std::string &ini, const char *game);
 
 // Whether a folder name can be a language: letters, digits, '-' and '_' only (it is put into the game's file names).
@@ -52,9 +64,10 @@ bool FolderNameUsable(const std::string &name);
 int ChooseFolder(const std::vector<std::string> &usable, const std::string &uiLanguage);
 
 // Looks for languages\ in base ("" in the game: the game's current folder, which must be the exe's folder; the
-// offline tests give a folder of their own), reads each folder's pack.ini and chooses one (uiLanguage: Windows'
-// display language name, e.g. "nl-NL"). Logs what it found. Once, before the game opens its text files.
-void Setup(const GameFiles &files, const std::string &base, const std::string &uiLanguage);
+// offline tests give a folder of their own), reads each folder's pack.ini, chooses one (uiLanguage: Windows' display
+// language name, e.g. "nl-NL") and puts its texts of ours in use (core/lang/strings.h; letters: the letter table, or
+// nullptr). Logs what it found. Once, before the game opens its text files.
+void Setup(const GameFiles &files, const std::string &base, const std::string &uiLanguage, const unsigned char *letters);
 
 // Setup for the game: base "" when the current folder is the exe's, else no language (logged); Windows' display
 // language.

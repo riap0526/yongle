@@ -42,6 +42,8 @@ typedef struct core_game_info {
        (core/hook/relocate.h). at_exe_entry: nonzero when this runs at the exe's entry point, before any of the game's
        own code (0 when the start-up work runs in DllMain or from a later call). NULL: nothing. */
     void (*before_hooks)(int at_exe_entry);
+    /* exe_label's key in the languages' files (core/lang/strings.h). NULL: always in English. */
+    const char *exe_label_key;
 } core_game_info;
 
 /* Provided by the game layer (src/games/<game>/game.cpp); only the entry point calls it. */

@@ -2,6 +2,7 @@
 
 #include "core/diag/guard.h"
 #include "core/game.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/settings/ini_text.h"
 #include "core/ui/hotkey.h"
@@ -32,6 +33,7 @@ struct Slot {
     core::diag::Feature guard; // applying this item's changes (switched off when a callback faults)
     char guardName[80];
     std::string label, help; // the item's label and help with the game's names filled in (GameText)
+    const char *labelEnglish, *helpEnglish; // as registered
 };
 
 Slot g_items[kMaxItems];
@@ -358,11 +360,37 @@ std::string GameText(const char *text)
     return s;
 }
 
+// The names are filled in after the translation was chosen: its fingerprint is of the text as registered.
+std::string Shown(int index, const char *part, const char *english)
+{
+    if (!english) {
+        return "";
+    }
+    const Item &it = g_items[index].item;
+    const std::string key = std::string("setting.") + it.section + "." + it.key + "." + part;
+    return GameText(core::lang::Tr(core::lang::Str(key.c_str(), english)));
+}
+
 } // namespace
 
 std::string GameNames(const char *text)
 {
     return GameText(text);
+}
+
+std::string Label(int index)
+{
+    return Shown(index, "name", index >= 0 && index < g_count ? g_items[index].labelEnglish : nullptr);
+}
+
+std::string Help(int index)
+{
+    return Shown(index, "help", index >= 0 && index < g_count ? g_items[index].helpEnglish : nullptr);
+}
+
+std::string Unit(int index)
+{
+    return Shown(index, "unit", index >= 0 && index < g_count ? g_items[index].item.unit : nullptr);
 }
 
 int Register(const Item &item)
@@ -374,6 +402,8 @@ int Register(const Item &item)
     }
     Slot &s = g_items[g_count];
     s.item = item;
+    s.labelEnglish = item.label;
+    s.helpEnglish = item.help;
     s.label = GameText(item.label);
     s.help = GameText(item.help);
     s.item.label = item.label ? s.label.c_str() : nullptr;

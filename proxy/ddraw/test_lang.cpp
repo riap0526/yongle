@@ -1,17 +1,28 @@
 // Offline test of core/lang (no DLL, no game files): the checks of a language's text files against the English ones
 // (made-up files of the games' layouts), pack.ini, the choice of a folder, and the redirection of the game's file
-// names in a languages folder of the test's own (makes and removes test_lang_tmp\).
+// names in a languages folder of the test's own; our own texts and their translations (the lines, what does not fit, the
+// values, letters the fonts do not have, several threads) and the conversion to and from the game's bytes (makes and
+// removes test_lang_tmp\, writes test_lang.log).
+#include "core/lang/cjk/utf8.h"
+#include "core/lang/convert.h"
 #include "core/lang/eng_check.h"
 #include "core/lang/glyphs.h"
 #include "core/lang/pack.h"
+#include "core/lang/strings.h"
+#include "core/options/menu_text.h"
+#include "core/ui/notice.h"
+#include "core/log.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
+#include <type_traits>
 #include <vector>
 
 // glyphs.cpp's Attach hashes the font files (core/platform/exe_identity, which needs the output and the game
@@ -152,7 +163,18 @@ void Packs()
           "pack.ini: encoding 1252, this game (any case)");
     Check(!ReadPack("[pack]\nname = x\n", "zeus").ok, "pack.ini: no format: not used");
     Check(!ReadPack("[pack]\nformat = 2\n", "zeus").ok, "pack.ini: an unknown format: not used");
-    Check(!ReadPack("[pack]\nformat = 1\nencoding = 1250\n", "zeus").ok, "pack.ini: encoding 1250: not used");
+    PackInfo info = ReadPack("[pack]\nformat = 1\nencoding = 1250\n", "zeus");
+    Check(info.ok && !info.gameFilesOk && !info.gameFilesWhy.empty(),
+          "pack.ini: encoding 1250: only the game's own files are not used");
+    info = ReadPack("\xef\xbb\xbf[pack]\r\nformat = 1\r\nname = Fran\xc3\xa7" "ais\r\nname_en = French\r\n"
+                    "[credits]\r\ntranslators = Ren\xc3\xa9, Zo\xc3\xab\r\ntranslators_en = Rene\r\nreviewed_by = Ada\r\n",
+                    "zeus");
+    Check(info.ok && info.gameFilesOk && info.name == "Fran\xc3\xa7" "ais" && info.nameEn == "French" &&
+              info.translators == "Ren\xc3\xa9, Zo\xc3\xab" && info.translatorsEn == "Rene" && info.reviewedBy == "Ada",
+          "pack.ini: the names and the credits (UTF-8, a BOM, CRLF)");
+    info = ReadPack("[pack]\nformat = 1\nname = Fran\xe7" "ais\nname_en = French\n[other]\ntranslators = x\n", "zeus");
+    Check(info.ok && info.name.empty() && info.nameEn == "French" && info.translators.empty(),
+          "pack.ini: a name that is not UTF-8 is left out; credits only from [credits]");
     Check(!ReadPack("[pack]\nformat = 1\ngame = emperor\n", "zeus").ok, "pack.ini: the other game: not used");
     Check(!ReadPack("[other]\nformat = 1\n", "zeus").ok, "pack.ini: format outside [pack]: not used");
     Check(FolderNameUsable("nl") && FolderNameUsable("zh-TW") && FolderNameUsable("pt_BR"), "folder names: codes");
@@ -204,7 +226,7 @@ void Folder()
     const GameFile files[] = {{"Game_Text.eng", FileKind::Text},
                               {"Game_MM.eng", FileKind::Messages},
                               {"Model\\Game eventmsg.txt", FileKind::Keyed}};
-    const GameFiles game{"zeus", files, 3};
+    const GameFiles game{"zeus", files, 3, 0};
     const std::string base = kTmp;
     RemoveTree(base);
     CreateDirectoryA(kTmp, nullptr);
@@ -213,7 +235,7 @@ void Folder()
     WriteFile(base + "Game_MM.eng", MakeMessages({{"Fire", "", "A house burned"}}));
     WriteFile(base + "Model\\Game eventmsg.txt", "PHRASE_fire \"A fire!\"\n");
 
-    Setup(game, base, "nl-NL");
+    Setup(game, base, "nl-NL", nullptr);
     Check(Current().empty() && Redirect("Game_Text.eng") == nullptr, "folder: no languages folder: the game's files");
 
     CreateDirectoryA((base + "languages").c_str(), nullptr);
@@ -223,11 +245,11 @@ void Folder()
     WriteFile(nl + "Game_Text.eng", MakeText({{"Pauze", "Spel gepauzeerd"}, {"Boerderij"}}));
     WriteFile(nl + "Game_MM.eng", MakeMessages({{"Brand", "", "Een huis brandde"}}));
     WriteFile(nl + "Model\\Game eventmsg.txt", "PHRASE_FIRE \"Brand!\"\n");
-    Setup(game, base, "en-US");
+    Setup(game, base, "en-US", nullptr);
     Check(Current().empty(), "folder: a folder without pack.ini: not used");
 
     WriteFile(nl + "pack.ini", "[pack]\r\nformat = 1\r\nname = Nederlands\r\n");
-    Setup(game, base, "en-US");
+    Setup(game, base, "en-US", nullptr);
     Check(Current() == "nl", "folder: with pack.ini: used (the only one, whatever Windows' language)");
     const char *text = Redirect("game_text.ENG");
     Check(text && std::string(text) == nl + "Game_Text.eng", "folder: the text file redirected (name in any case)");
@@ -240,11 +262,11 @@ void Folder()
 
     // A text file of another version: the English one; the others still the language's.
     WriteFile(nl + "Game_Text.eng", MakeText({{"Pauze"}, {"Boerderij"}}));
-    Setup(game, base, "en-US");
+    Setup(game, base, "en-US", nullptr);
     Check(Redirect("Game_Text.eng") == nullptr, "folder: a text file with other counts: the English one");
     Check(Redirect("Game_MM.eng") != nullptr, "folder: ... the messages still the language's");
     DeleteFileA((nl + "Game_MM.eng").c_str());
-    Setup(game, base, "en-US");
+    Setup(game, base, "en-US", nullptr);
     Check(Redirect("Game_MM.eng") == nullptr, "folder: a file the language does not have: the English one");
 
     // Two languages: Windows' language decides; a broken pack.ini is not counted.
@@ -252,20 +274,397 @@ void Folder()
     CreateDirectoryA(de.c_str(), nullptr);
     WriteFile(de + "pack.ini", "[pack]\nformat = 1\n");
     WriteFile(de + "Game_MM.eng", MakeMessages({{"Feuer", "", "Ein Haus"}}));
-    Setup(game, base, "de-DE");
+    Setup(game, base, "de-DE", nullptr);
     Check(Current() == "de", "folder: two languages: Windows' one");
-    Setup(game, base, "fr-FR");
+    Setup(game, base, "fr-FR", nullptr);
     Check(Current().empty(), "folder: two languages, neither Windows': none");
     WriteFile(de + "pack.ini", "[pack]\nformat = 1\ngame = emperor\n");
-    Setup(game, base, "fr-FR");
+    Setup(game, base, "fr-FR", nullptr);
     Check(Current() == "nl", "folder: the other one for another game: the only usable one");
     const std::string bad = base + "languages\\bad name\\";
     CreateDirectoryA(bad.c_str(), nullptr);
     WriteFile(bad + "pack.ini", "[pack]\nformat = 1\n");
-    Setup(game, base, "fr-FR");
+    Setup(game, base, "fr-FR", nullptr);
     Check(Current() == "nl", "folder: a folder name with a space: not counted");
 
+    // Our own texts, without any of the game's files.
+    const Str pause{"side.pause", "Pause"}, zoom{"notice.zoom", "Zoom: {0}%"};
+    Check(Tr(pause) == pause.english, "folder: no text of ours in the folder: the English, the same pointer");
+    RemoveTree(base + "languages\\");
+    CreateDirectoryA((base + "languages").c_str(), nullptr);
+    CreateDirectoryA(nl.c_str(), nullptr);
+    WriteFile(nl + "pack.ini", "[pack]\nformat = 1\nname = Nederlands\nencoding = 1250\n");
+    Setup(game, base, "en-US", nullptr);
+    Check(Current().empty(), "folder: only a pack.ini: not used");
+    WriteFile(nl + "Game_MM.eng", MakeMessages({{"Brand", "", "Een huis brandde"}}));
+    Setup(game, base, "en-US", nullptr);
+    Check(Current().empty(), "folder: only a file of the game in an encoding it cannot show: not used");
+    WriteFile(nl + "common.txt", "side.pause " + Fingerprint("Pause") + " r = Pauze\r\nnotice.zoom - = Inzoomen: {0}%\r\n");
+    Setup(game, base, "en-US", nullptr);
+    Check(Current() == "nl" && std::string(Tr(pause)) == "Pauze" && Format(zoom, 125) == "Inzoomen: 125%",
+          "folder: only common.txt: used");
+    Check(Redirect("Game_MM.eng") == nullptr, "folder: ... the game's file in an encoding it cannot show is not");
+    WriteFile(nl + "game.txt", "side.pause - = Pauze!\n");
+    Setup(game, base, "en-US", nullptr);
+    Check(std::string(Tr(pause)) == "Pauze!" && Format(zoom, 1) == "Inzoomen: 1%", "folder: game.txt after common.txt");
+    const char *kept = Tr(pause);
+    DeleteFileA((nl + "common.txt").c_str());
+    WriteFile(nl + "game.txt", "");
+    Setup(game, base, "en-US", nullptr);
+    Check(Current() == "nl" && Tr(pause) == pause.english, "folder: an empty file: the English");
+    Check(std::string(kept) == "Pauze!", "folder: a text handed out before is still there");
+    WriteFile(nl + "game.txt", "side.pause - = Pauze\n");
+    Setup(game, base, "en-US", nullptr);
+    Check(std::string(Tr(pause)) == "Pauze", "folder: only game.txt: used");
+    WriteFile(nl + "game.txt", "side.pause - = Pauze\n" + std::string(5 * 1024 * 1024, '#'));
+    Setup(game, base, "en-US", nullptr);
+    Check(Tr(pause) == pause.english, "folder: a file that is far too large is not read");
+
     RemoveTree(base);
+    Setup(game, base, "en-US", nullptr);
+    Check(Tr(pause) == pause.english, "folder: gone: the English");
+}
+
+// The strings files' lines and the fingerprints (test_lang_lines.inc).
+void Lines()
+{
+    enum { Skipped, Text, NotUnderstood };
+    const struct {
+        const char *line;
+        int kind;
+        const char *key, *print;
+        bool readOver;
+        const char *text;
+    } lines[] = {
+#define LINE(line, kind, key, print, readOver, text) {line, kind, key, print, readOver, text},
+#define PRINT(english, print)
+#include "test_lang_lines.inc"
+#undef LINE
+#undef PRINT
+    };
+    for (const auto &c : lines) {
+        Line l;
+        const LineKind kind = ReadLine(c.line, &l);
+        const bool same = kind == (c.kind == Text ? LineKind::Text : c.kind == Skipped ? LineKind::Skipped : LineKind::NotUnderstood);
+        Check(same && (c.kind != Text || (l.key == c.key && l.fingerprint == c.print && l.readOver == c.readOver && l.text == c.text)),
+              (std::string("line: ") + c.line).c_str());
+    }
+    const struct {
+        const char *english, *print;
+    } prints[] = {
+#define LINE(line, kind, key, print, readOver, text)
+#define PRINT(english, print) {english, print},
+#include "test_lang_lines.inc"
+#undef LINE
+#undef PRINT
+    };
+    for (const auto &c : prints) {
+        Check(Fingerprint(c.english) == c.print, (std::string("fingerprint: \"") + c.english + "\"").c_str());
+    }
+}
+
+std::string LogText()
+{
+    std::string s;
+    if (std::FILE *f = std::fopen("test_lang.log", "rb")) {
+        char b[4096];
+        size_t n;
+        while ((n = std::fread(b, 1, sizeof(b), f)) > 0) {
+            s.append(b, n);
+        }
+        std::fclose(f);
+    }
+    return s;
+}
+
+int Times(const std::string &text, const std::string &what)
+{
+    int n = 0;
+    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) {
+        ++n;
+    }
+    return n;
+}
+
+void Strings()
+{
+    // A text of ours cannot be handed to a function of the C library by mistake, as its format or otherwise.
+    static_assert(!std::is_convertible_v<Str, const char *>);
+    static constexpr Str kEarly{"a.early", "Early"}; // there before anything runs
+    static_assert(kEarly.english[0] == 'E');
+
+    UseEnglish();
+    const Str plain{"t.plain", "Load"}, one{"t.one", "Saved {0}"}, two{"t.two", "{0} of {1}"},
+        product{"t.product", "{product} saved {0}"};
+    Check(Tr(plain) == plain.english, "text: no language: the English, the same pointer");
+    Check(Format(two, 3, "x") == "3 of x" && Format(plain) == "Load", "text: no language: the values in the English");
+
+    const auto use = [](const std::string &lines) { UseStrings({{"test", lines}}, nullptr); };
+    const auto shown = [&](const Str &s, const std::string &text) {
+        use(std::string(s.key) + " - = " + text + "\n");
+        return std::string(Tr(s));
+    };
+    Check(shown(plain, "Laden") == "Laden", "text: a translation");
+    Check(Tr(one) == one.english, "text: one the language does not have: the English, the same pointer");
+    use("t.plain " + Fingerprint("Load") + " = Laden\n");
+    Check(std::string(Tr(plain)) == "Laden", "text: made from this English");
+    use("t.plain " + Fingerprint("Load it") + " r = Laden\n");
+    Check(Tr(plain) == plain.english, "text: made from another English: the English");
+    use("t.plain 0123 = Laden\n");
+    Check(Tr(plain) == plain.english, "text: a fingerprint that is none: the English");
+
+    // The values: put in by place, never read as a format.
+    use("t.two - = {1}, {0}\n");
+    Check(Format(two, "a", "b") == "b, a", "values: in another order");
+    use("t.two - = {1}, {0}\n");
+    Check(Format(two, "{1}", "{0}") == "{0}, {1}", "values: braces in a value stay as they are");
+    Check(shown(one, "%s%n%d") == one.english, "values: %s%n%d instead of {0}: the English");
+    Check(shown(one, "%s%n%d {0}") == "%s%n%d {0}" && Format(one, "x") == "%s%n%d x", "values: %s%n%d beside {0}: letters");
+    Check(shown(one, "Bewaard") == one.english, "values: {0} left out: the English");
+    Check(shown(one, "Bewaard {9}") == one.english, "values: {9}: the English");
+    Check(shown(one, "{0} {0}") == one.english, "values: {0} twice: the English");
+    Check(shown(one, "{0} {") == one.english && shown(one, "{0} }") == one.english && shown(one, "{0") == one.english &&
+              shown(one, "{0} {}") == one.english,
+          "values: a single brace: the English");
+    Check(shown(plain, "Laden {0}") == plain.english, "values: one the English does not have: the English");
+    Check(shown(product, "{0}: {product}") == "{0}: {product}" && shown(product, "{0}: Yongle") == product.english,
+          "values: names such as {product} count too");
+    Check(FormatPattern("{0} {1} {2} {name} {", 1) == "1 {1} {2} {name} {", "values: too few given: left as written");
+    Check(FormatPattern("{0}%, {1} %d", -5, 7u) == "-5%, 7 %d" && FormatPattern("{0}", std::string("y")) == "y" &&
+              FormatPattern("{0}{1}", 1L, 2UL) == "12" && FormatPattern("{0}", static_cast<const char *>(nullptr)).empty(),
+          "values: numbers and texts");
+    Check(FormatPattern("{} {0}", 1) == "{} 1", "values: empty braces are none");
+    use("t.plain - = Laden\n");
+    const bool dutch = std::string(Tr(plain)) == "Laden";
+    UseEnglish();
+    Check(dutch && Tr(plain) == plain.english, "text: back to English: the same pointer");
+
+    // Which line counts, and what is left out.
+    use("t.plain - = een\nt.plain - = twee\n");
+    Check(std::string(Tr(plain)) == "twee", "file: the same key twice: the later one");
+    use("t.plain - = een\nt.plain - = \n");
+    Check(Tr(plain) == plain.english, "file: ... also when it cannot be used");
+    UseStrings({{"a", "t.plain - = een\nt.one - = een {0}\n"}, {"b", "t.plain - = twee\n"}}, nullptr);
+    Check(std::string(Tr(plain)) == "twee" && Format(one, 1) == "een 1", "file: ... in two files: the later file's");
+    use("\xef\xbb\xbft.plain - = Laden\r\n\r\n# x\r\nt.one - = Op {0}");
+    Check(std::string(Tr(plain)) == "Laden" && Format(one, 1) == "Op 1", "file: a BOM, CRLF, no line end at the end");
+    Check(shown(plain, "") == plain.english, "file: an empty translation: the English");
+    Check(shown(plain, "caf\xe9 x") == plain.english, "file: not UTF-8: the English");
+    Check(shown(plain, "caf\xc3") == plain.english && Times(LogText(), "t.plain: not UTF-8") == 2,
+          "file: a character cut off: the English, the log says why");
+    Check(shown(plain, "a\tb") == plain.english && shown(plain, std::string("a\0b", 3)) == plain.english,
+          "file: a Tab or a zero byte: the English");
+    Check(shown(plain, "a\\nb") == "a\nb", "file: a new line");
+    Check(shown(plain, std::string(kLongest, 'a')).size() == kLongest &&
+              shown(plain, std::string(kLongest + 1, 'a')) == plain.english,
+          "file: too long: the English");
+    use("t.one - = caf\xe9 {0}\nt.plain - = Laden\nnonsense\n");
+    Check(std::string(Tr(plain)) == "Laden" && Tr(one) == one.english, "file: a bad line does not take the others with it");
+    const std::string log = LogText();
+    Check(log.find("test: 1 texts; 2 more not used (line 1, t.one: not UTF-8)") != std::string::npos,
+          "file: the log has the numbers and the first bad line");
+    use("t.x - = " "\xff\xfet\0.\0x\0\n");
+    Check(Tr(plain) == plain.english, "file: another encoding altogether: the English");
+
+    // The log once for each text that does not fit, and not without an end.
+    use("log.once - = Bewaard\n");
+    const Str once{"log.once", "Saved {0}"};
+    for (int i = 0; i < 5; ++i) {
+        Tr(once);
+    }
+    Check(Times(LogText(), "log.once: the English text is shown") == 1, "log: a text that does not fit: once");
+    std::string many;
+    std::vector<std::string> keys;
+    for (int i = 0; i < 100; ++i) {
+        keys.push_back("log.many" + std::to_string(i));
+        many += keys.back() + " 00000000 = x\n";
+    }
+    use(many);
+    for (const std::string &k : keys) {
+        Tr(Str{k.c_str(), "y"});
+    }
+    const int logged = Times(LogText(), "log.many");
+    Check(logged > 0 && logged <= 20 && Times(LogText(), "are not logged any more") == 1, "log: at most 20 of them");
+    use("log.next 00000000 = x\n");
+    Tr(Str{"log.next", "y"});
+    Check(Times(LogText(), "log.next: the English text is shown") == 1, "log: another language: counted anew");
+    use("t.plain 00000000 = Laden\n");
+    const bool refused = Tr(plain) == plain.english;
+    use("t.plain " + Fingerprint("Load") + " = Laden\n");
+    const bool taken = std::string(Tr(plain)) == "Laden";
+    use("t.plain 00000000 = Laden\n");
+    Check(refused && taken && Tr(plain) == plain.english, "text: judged anew when a language is loaded");
+}
+
+// Letters the fonts do not have.
+void Letters()
+{
+    unsigned char letters[224] = {}; // as the games': none for the space, '#' or a brace
+    for (int c = 'A'; c <= 'z'; ++c) {
+        letters[c - 0x20] = 1;
+    }
+    letters[0xe9 - 0x20] = 1; // e acute
+    letters[0x8c - 0x20] = 1; // OE
+    const Str s{"t.letters", "Saved"}, value{"t.value", "Saved {0} by {product}"};
+    const auto shown = [&](const Str &str, const std::string &text) {
+        UseStrings({{"test", std::string(str.key) + " - = " + text + "\n"}}, letters);
+        return std::string(Tr(str));
+    };
+    Check(shown(s, "Enregistr\xc3\xa9 \xc5\x92\\nx") == "Enregistr\xc3\xa9 \xc5\x92\nx", "letters: the fonts have them");
+    Check(shown(s, "zapisa\xc5\x82") == s.english, "letters: not in Windows-1252: the English");
+    Check(shown(s, "x\xe2\x84\xa2") == s.english, "letters: in Windows-1252, not in the fonts: the English");
+    Check(shown(s, "\xe5\xad\x98\xe6\xa1\xa3") == s.english, "letters: Chinese: the English");
+    Check(shown(s, "x#") == s.english, "letters: a sign the fonts do not have: the English");
+    Check(shown(s, "a\xc2\x81") == s.english, "letters: a character Windows-1252 leaves undefined: the English");
+    Check(shown(value, "{product}: {0}") == value.english && (letters[':' - 0x20] = 1) &&
+              shown(value, "{product}: {0}") == "{product}: {0}",
+          "letters: a {value}'s braces are not letters");
+    Check(shown(s, "a\xc2\xa0z") == "a z", "letters: a no-break space the fonts do not have: a space");
+    letters[0xa0 - 0x20] = 1;
+    Check(shown(s, "a\xc2\xa0z") == "a\xc2\xa0z", "letters: ... they have: kept");
+    UseStrings({{"test", "t.letters - = a\xc2\x81\n"}}, nullptr);
+    Check(Tr(s) == s.english, "letters: ... also when the fonts are not known");
+    Check(LogText().find("t.letters: the game's fonts do not have U+0142") != std::string::npos, "letters: the log says which");
+}
+
+// Texts asked for on two threads while the language changes; what was handed out stays readable.
+void Threads()
+{
+    const Str s{"t.thread", "English {0}"};
+    std::atomic<bool> stop{false};
+    std::atomic<int> wrong{0}, asked{0};
+    const auto ask = [&] {
+        std::vector<const char *> kept;
+        while (!stop.load()) {
+            const char *t = Tr(s);
+            if (kept.size() < 2000) {
+                kept.push_back(t);
+            }
+            const std::string text = t;
+            if (text != s.english && text.compare(0, 9, "Taal {0} ") != 0) {
+                ++wrong;
+            }
+            ++asked;
+        }
+        for (const char *t : kept) {
+            const std::string text = t;
+            wrong += text != s.english && text.compare(0, 9, "Taal {0} ") != 0;
+        }
+    };
+    std::thread a(ask), b(ask);
+    for (int i = 0; i < 1000; ++i) {
+        UseStrings({{"test", "t.thread - = Taal {0} " + std::to_string(i) + "\n"}}, nullptr);
+        if (i % 7 == 0) {
+            UseEnglish();
+        }
+    }
+    while (asked.load() < 1000) {
+        Sleep(1);
+    }
+    stop = true;
+    a.join();
+    b.join();
+    Check(wrong.load() == 0, "threads: 1,000 changes while two threads ask: always a whole text");
+
+    // Two threads ask for the same text first, at the same moment: one answer, one line in the log.
+    constexpr int kRounds = 300;
+    const Str fits{"t.first_fits", "Load"}, not_{"t.first_not", "Load"};
+    std::atomic<int> round{0}, ready{0}, different{0};
+    const auto first = [&] {
+        for (int i = 1; i <= kRounds; ++i) {
+            ++ready;
+            while (round.load() < i) {
+            }
+            different += std::strcmp(Tr(fits), "Laden") != 0 || Tr(not_) != not_.english;
+        }
+        ++ready;
+    };
+    std::thread c(first), d(first);
+    for (int i = 1; i <= kRounds + 1; ++i) {
+        while (ready.load() < 2 * i) { // both are done with the round before
+            Sleep(0);
+        }
+        if (i <= kRounds) {
+            UseStrings({{"first", "t.first_fits - = Laden\nt.first_not 00000000 = Laden\n"}}, nullptr);
+            round = i;
+        }
+    }
+    c.join();
+    d.join();
+    Check(different.load() == 0, "threads: two ask first together: the same answer");
+    Check(Times(LogText(), "t.first_not: the English text is shown") == kRounds, "threads: ... and one line in the log");
+    UseEnglish();
+}
+
+// Every text with values, made by the C library's format as it once was and by ours; the samples all differ, so that two
+// values in the wrong order show.
+void Sentences()
+{
+    namespace mt = core::options::menu_text;
+    namespace nt = core::ui::notice;
+    UseEnglish();
+    const auto old = [](const char *format, auto... values) {
+        char text[512];
+        std::snprintf(text, sizeof(text), format, values...);
+        return std::string(text);
+    };
+    const char *const s = "{1} %s", *const t = "B {0}", *const u = "%d C";
+    Check(Format(nt::kZoomFormat, 125) == old("Zoom: %d%%", 125), "sentence: the zoom");
+    Check(Format(mt::kKeepCountdown, 15) == old("The previous setting comes back in %d s.", 15), "sentence: the countdown");
+    Check(Format(mt::kKeyInUse, s, t) == old("%s is already the key for \"%s\"; try another one.", s, t),
+          "sentence: a key in use");
+    Check(Format(mt::kOverlayName, s) == old("%s overlay", s), "sentence: an overlay's name");
+    Check(Format(mt::kReplayMissingFile, s, t) == old("The file \"%s\" is missing from the %s folder.", s, t),
+          "sentence: a file missing for a replay");
+    Check(Format(mt::kUpdatesFailed, s) == old("Your browser could not be opened. The page is:\n%s", s),
+          "sentence: no browser");
+    Check(Format(mt::kSaved, s) == old("Saved %s", s), "sentence: when a city was saved");
+    Check(Format(mt::kSaveDateAfter, s, t, 117) == old("%s %s %d", s, t, 117) &&
+              Format(mt::kSaveDateBefore, s, 584, t) == old("%s %d %s", s, 584, t),
+          "sentence: a preview's date, before and after year 1");
+    Check(Format(mt::kSaveMission, s, 3) == old("%s, mission %d", s, 3), "sentence: a mission");
+    Check(Format(mt::kSideUnemployedValue, 206, 8) == old("%d (%d%%)", 206, 8) &&
+              Format(mt::kSideMonths, 7) == old("%d months", 7) && Format(mt::kSideDiscontented, 4) == old("%d discontented", 4),
+          "sentence: the side panel's");
+    const Str resolution{"dialog.display.resolution", "Resolution: {0} x {1}"};
+    Check(Format(resolution, 2048, 1152) == old("Resolution: %d x %d", 2048, 1152), "sentence: the resolution");
+    Check(Format(Str{"t.untested", "Untested {0}: {1} was made for the {2}."}, s, t, u) ==
+              old("Untested %s: %s was made for the %s.", s, t, u),
+          "sentence: three texts");
+}
+
+// A text for the game to hold on to.
+void Kept()
+{
+    const char *const plain = "Load", *const french = "\xc3\x89t\xc3\xa9", *const other = "\xc3\x89t\xc3\xa9s";
+    const char *const kept = KeptForGame(french);
+    Check(KeptForGame(plain) == plain, "kept: ASCII only: the same pointer");
+    Check(std::string(kept) == "\xc9t\xe9" && KeptForGame(french) == kept, "kept: converted once, the same pointer again");
+    Check(std::string(KeptForGame(other)) == "\xc9t\xe9s" && std::string(kept) == "\xc9t\xe9", "kept: another text beside it");
+}
+
+void Convert()
+{
+    bool all = true;
+    for (int i = 1; i < 256; ++i) {
+        for (int k = 1; k < 256; ++k) {
+            const char two[3] = {static_cast<char>(i), static_cast<char>(k), 0};
+            const std::string ours = FromGame(two);
+            all = all && cjk::Classify(ours) != cjk::Kind::OneByte && std::string(ForGame(ours.c_str()).Get()) == two;
+        }
+    }
+    Check(all, "convert: every two bytes of the game's, in and out again");
+    Check(FromGame("caf\xe9 \x8c\x99") == "caf\xc3\xa9 \xc5\x92\xe2\x84\xa2", "convert: from the game");
+    const char *ascii = "Load a saved game";
+    const ForGame same(ascii);
+    Check(same.Get() == ascii, "convert: ASCII only: the same pointer");
+    const std::string both = FormatPattern("{0} \xc3\xa9t\xc3\xa9", FromGame("caf\xe9"));
+    Check(std::string(ForGame(both.c_str()).Get()) == "caf\xe9 \xe9t\xe9", "convert: the game's \xe9 and ours in one text");
+    const char *raw = "caf\xe9 x";
+    Check(ForGame(raw).Get() == raw, "convert: the game's bytes that came in unconverted: as they are");
+    Check(std::string(ForGame("a\xe5\xad\x98z").Get()) == "a?z", "convert: a character without a byte: ?");
+    Check(std::string(ForGame("\xc3\xa9" "a\xc3").Get()) == "\xe9" "a", "convert: cut off at the end: left out");
+    Check(std::string(ForGame(nullptr).Get()).empty() && std::string(ForGame("").Get()).empty(), "convert: nothing");
 }
 
 // The letter tables (core/lang/glyphs.h Changes) on a made-up table with Zeus's values for the letters concerned.
@@ -339,12 +738,21 @@ void Glyphs()
 
 int main()
 {
+    std::remove("test_lang.log");
+    core_log_open(GetModuleHandleW(nullptr), "test_lang.log");
     Glyphs();
     Texts();
     Messages();
     Keyed();
     Packs();
     Folder();
+    Lines();
+    Strings();
+    Letters();
+    Threads();
+    Convert();
+    Sentences();
+    Kept();
     std::printf("\n%s (%d failure(s))\n", g_failures ? "FAILED" : "ALL PASSED", g_failures);
     return g_failures ? 1 : 0;
 }

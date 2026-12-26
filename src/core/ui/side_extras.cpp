@@ -142,7 +142,7 @@ Shown Now()
 
 const char *PauseWord(int paused)
 {
-    return paused ? co::menu_text::kSideResume : co::menu_text::kSidePause;
+    return core::lang::Tr(paused ? co::menu_text::kSideResume : co::menu_text::kSidePause);
 }
 
 void DrawBlock(co::Painter &p, const Shown &s)
@@ -378,8 +378,8 @@ void DrawnNow(void *arg)
     }
     if (call.controls) {
         g_space.label = g.speedLabel();
-        const int wordW = std::max(p.TextWidth(co::menu_text::kSidePause, co::Font::SideButton),
-                                   p.TextWidth(co::menu_text::kSideResume, co::Font::SideButton));
+        const int wordW = std::max(p.TextWidth(PauseWord(0), co::Font::SideButton),
+                                   p.TextWidth(PauseWord(1), co::Font::SideButton));
         g_space.layout = LayOut(panel, g.look, p.TextWidth(g_space.label.c_str(), co::Font::SideLabel),
                                 p.TextWidth("100%", co::Font::SideValue), wordW);
         g_space.layout.shown = g_space.layout.shown && Inside(g_space.layout.area, c);

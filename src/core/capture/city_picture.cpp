@@ -54,13 +54,13 @@ int g_stripRows = 64;
 int g_minimapDifferences = 0; // the last minimap's pixels drawn differently by its two drawings
 
 // In the game's own notice boxes (on our caption line when those are not available).
-void Notice(const char *text)
+void Notice(const core::lang::Str &text)
 {
     notice::Post(text);
 }
 
 // An error or something to do first: in red, as the game's own warnings.
-void Warn(const char *text)
+void Warn(const core::lang::Str &text)
 {
     notice::Post(text, true);
 }

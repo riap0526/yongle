@@ -1,54 +1,33 @@
 // Replay map's check, message and question: see replay.h.
 #include "core/options/replay.h"
 
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/menu_text.h"
 #include "core/options/pause_menu.h"
 
-#include <cstdio>
-#include <cstring>
+#include <utility>
 
 namespace core::options::replay {
 
-std::string Answer::Text() const
+Answer Answer::MissingFile(std::string file, std::string folder)
 {
-    switch (kind_) {
-    case Kind::Yes: return "";
-    case Kind::MissingFile: {
-        char text[300];
-        std::snprintf(text, sizeof(text), menu_text::kReplayMissingFile, ShownName(text_).c_str(), folder_.c_str());
-        return text;
-    }
-    case Kind::MissingCity: return menu_text::kReplayMissingCity;
-    case Kind::Other: return text_;
-    }
-    return "";
+    constexpr std::size_t kExtension = 4; // stays when the name is cut
+    return Answer(Kind::MissingFile,
+                  NamedText(menu_text::kReplayMissingFile, std::move(file), kExtension, std::move(folder)));
 }
 
-std::string ShownName(const std::string &name)
+Answer Answer::MissingCity()
 {
-    // Long enough for every file that comes with the games; the box has one line, which grows with its text, and must
-    // fit on a screen 800 pixels wide.
-    constexpr std::size_t kLongest = 36, kEnd = 4;
-    std::string s;
-    for (const char c : name) {
-        if (!std::strchr("#&@[]^{}", c)) {
-            s += c;
-        }
-    }
-    if (s.size() > kLongest) { // the end stays: it is the extension
-        s = s.substr(0, kLongest - 3 - kEnd) + "..." + s.substr(s.size() - kEnd);
-    }
-    return s;
+    return Answer(Kind::MissingCity, core::lang::Tr(menu_text::kReplayMissingCity));
 }
 
 void Ask(const ReplayGame &game, bool fromPause)
 {
     const Answer answer = game.check ? game.check() : Answer::Yes();
     if (!answer.Can()) {
-        const std::string text = answer.Text();
-        core_log("%s: replay: not possible: %s", game.logPrefix, text.c_str());
-        game.show(menu_text::kReplayCant, text.c_str());
+        core_log("%s: replay: not possible: %s", game.logPrefix, answer.Text().ForLog().c_str());
+        game.show(core::lang::Tr(menu_text::kReplayCant), answer.Text());
         if (fromPause) {
             pause_menu::Reopen();
         }

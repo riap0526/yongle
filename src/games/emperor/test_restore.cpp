@@ -53,7 +53,9 @@
 #include "games/emperor/save_window.h"
 #include "games/emperor/save_svx.h"
 #include "games/emperor/save_preview.h"
+#include "games/emperor/save_preview_host.h"
 #include "games/emperor/game_load.h"
+#include "games/emperor/display_options.h"
 #include "games/emperor/game_menu.h"
 #include "games/emperor/deterministic.h"
 #include "games/emperor/deterministic_trace.h"
@@ -63,6 +65,8 @@
 #include "games/emperor/uptime.h"
 #include "core/scroll/zoom.h"
 #include "games/emperor/zoom.h"
+#include "../proxy/ddraw/draw_record.h"
+#include "../proxy/ddraw/draw_settings.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -219,6 +223,9 @@ int g_failures = 0;
 
 void Check(bool ok, const char *what)
 {
+    if (accents::On()) {
+        return;
+    }
     std::printf("  %-74s %s\n", what, ok ? "ok" : "FAILED");
     if (!ok) {
         ++g_failures;
@@ -1966,6 +1973,8 @@ struct ModalCall {
 
 int __cdecl FakeModal(const char *title, const char *text, int buttons)
 {
+    RecordDraw("title", title);
+    RecordDraw("box", text, buttons);
     ++g_modal.calls;
     g_modal.title = title;
     g_modal.text = text;
@@ -1979,8 +1988,9 @@ int __cdecl FakeModal(const char *title, const char *text, int buttons)
     return 1;
 }
 
-int __cdecl FakeMenuTextWidth(const char *text, int)
+int __cdecl FakeMenuTextWidth(const char *text, int font)
 {
+    RecordDraw("width", text, 0, 0, 0, font);
     return static_cast<int>(std::strlen(text)) * 8;
 }
 
@@ -2855,6 +2865,7 @@ int g_noticeCalls = 0, g_noticeWarnings = -1;
 
 void __cdecl FakeShowText(const char *text, char)
 {
+    RecordDraw("notice", text);
     ++g_noticeCalls;
     g_noticeWarnings = At<BYTE>(aWarnings);
     if (Fires("city_warning_show_text")) {
@@ -2878,8 +2889,9 @@ int __fastcall FakeNoticeImageId(void *, void *, int id)
 {
     return id;
 }
-int __cdecl FakeNoticeWidth(const char *text, int)
+int __cdecl FakeNoticeWidth(const char *text, int font)
 {
+    RecordDraw("width", text, 0, 0, 0, font);
     return static_cast<int>(std::strlen(text)) * 7;
 }
 
@@ -2930,7 +2942,7 @@ const char *__cdecl FakeLangE(int group, int index)
 {
     static char buf[32];
     std::snprintf(buf, sizeof(buf), "%d,%d", group, index);
-    return buf;
+    return accents::Game(buf);
 }
 
 void DifficultyOptions()
@@ -3018,6 +3030,9 @@ void DifficultyOptions()
     Check(order && items[5].flags == 1 && items[6].flags == 1 && items[4].flags == 0 &&
               reinterpret_cast<DWORD>(items[5].handler) == 0x449460,
           "menu: General, Video, Audio, Hotkeys, Difficulty, Autosave (the game's), Auto defend; 20 px apart");
+    for (int k = 0; k < 60; ++k) {
+        accents::See("menu", emperor::options_entry::MenuTextForTest(k, &FakeLangE));
+    }
     Check(std::strcmp(emperor::options_entry::MenuTextForTest(25, &FakeLangE), "Difficulty") == 0 &&
               std::strcmp(emperor::options_entry::MenuTextForTest(26, &FakeLangE), "Auto Defend - OFF") == 0,
           "menu: the texts Difficulty and Auto Defend - OFF");
@@ -3044,7 +3059,110 @@ const char *__cdecl FakeLangKeysE(int group, int index) // "See ..." as the game
 {
     static char buf[32];
     std::snprintf(buf, sizeof(buf), group == 14 ? "See name %d,%d" : "name %d,%d", group, index);
-    return buf;
+    return accents::Game(buf);
+}
+
+// The options window's pages, named with their keys; with accents also a preview's words (FakeLangE's texts).
+// Our texts in the game's own boxes: the questions before leaving a city, the question before a save is written over
+// (the game's texts), a notice, the zoom made and rewritten in place, the Display options dialog.
+int __cdecl FakeTextLines(const char *text)
+{
+    RecordDraw("lines", text);
+    return static_cast<int>(std::strlen(text));
+}
+void __cdecl FakeTextCopy(const char *text, char *out, int n)
+{
+    RecordDraw("copy", text);
+    std::memcpy(out, text, static_cast<size_t>(n) + 1);
+}
+void __cdecl FakeTextCentered(const char *text, int x, int y, int width, int font, int, int)
+{
+    RecordDraw("text", text, x, y, width, font);
+}
+void __cdecl FakeDraws()
+{
+}
+
+void OurBoxes()
+{
+    PlantMultiplayerEntry(2);
+    FakesForMultiplayerEntry(); // the game's box, the widths and the font's image
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeLangE));
+    emperor::game_menu::MenuExit();
+    Check(g_modal.calls == 1 && g_modal.buttons == 4 && At<char>(0x10de045) != 0x54, "exit: asked, Yes and No");
+    emperor::game_menu::MenuMainMenu();
+    emperor::game_menu::MenuReplay();
+    Check(g_modal.calls == 3 && g_modal.buttons == 4, "to the main menu, replay: asked");
+    Check(!emperor::game_menu::AskSaveOver() && g_modal.calls == 4, "a save written over: asked");
+
+    Thunk(0x547d30, reinterpret_cast<const void *>(&FakeShowText));
+    Thunk(0x527b70, reinterpret_cast<const void *>(&FakeTextLines));
+    Thunk(0x5279d0, reinterpret_cast<const void *>(&FakeTextCopy));
+    At<BYTE>(aWarnings) = 1;
+    emperor::notice::InstallForTest();
+    core::ui::notice::Post(core::ui::notice::kSaveDamaged);
+    core::ui::notice::OnFrame();
+    const int calls = g_noticeCalls;
+    core::ui::notice::Zoom(50);
+    core::ui::notice::OnFrame();
+    core::ui::notice::Zoom(125);
+    core::ui::notice::OnFrame();
+    const char *const slot = reinterpret_cast<const char *>(aNoticeSlots + 0x78 + 0x12 + g_imageShift);
+    accents::See("the zoom's box", slot);
+    Check(calls == 1 && g_noticeCalls == 2 && std::strstr(slot, "125%"), "a notice; the zoom's box rewritten in place");
+
+    Thunk(0x5282a0, reinterpret_cast<const void *>(&FakeTextCentered));
+    for (const DWORD at : {0x5363f0, 0x536180, 0x535f50, 0x413960, 0x5bf860}) {
+        Thunk(at, reinterpret_cast<const void *>(&FakeDraws)); // the panel, the buttons, the game's own texts, the arrows
+    }
+    At<int>(0x10de01c) = 1920;
+    At<int>(0x10de018) = 1080;
+    Check(emperor::display_options::DrawForTest(), "the Display options dialog drawn");
+}
+
+// The settings' texts (the core's settings, the keys and the game layer's own table).
+void SettingTexts()
+{
+    core_config_load(nullptr);
+    emperor::keys::RegisterSettings();
+    emperor::options_text::Register();
+    Check(accents::AskSettingTexts() > 60, "settings' texts: every registered setting asked");
+    // The pause banner with one key, two and none, as the game gets it.
+    namespace cs = core::settings;
+    const int pause = cs::Find("keys", "pause");
+    bool banners = pause >= 0;
+    for (const char *keys : {"P", "Space, P", "none"}) {
+        cs::Request(pause, keys, false);
+        cs::RunPending();
+        const char *const text = emperor::keys::PauseText();
+        banners = banners && text && std::strstr(text, "ame paused");
+        accents::See("banner", text);
+    }
+    Check(banners, "the pause banner's three texts");
+}
+
+void OptionsPages()
+{
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeLangE));
+    emperor::options_text::Register();
+    emperor::options_original::AttachForTest();
+    const auto pages = accents::SeePages(emperor::options_window::PagesForTest());
+    bool keys = !pages.empty();
+    for (const auto &page : pages) {
+        for (const auto &c : page.categories) {
+            keys = keys && c.key.empty() == c.name.empty();
+        }
+    }
+    Check(keys, "options pages: every category that has a name has its key");
+    core::options::save_preview::Preview p;
+    std::string city, date, campaign;
+    p.city = accents::Game("Anyang");
+    p.campaign = accents::Game("A campaign");
+    emperor::save_preview_host::WordsForTest(p, &city, &date, &campaign);
+    Check(city == "Anyang" && campaign == "A campaign", "a preview's city and campaign: the save's own names");
+    for (const std::string &t : {city, date, campaign}) {
+        accents::SeeShown("preview", t);
+    }
 }
 
 void KeyPage()
@@ -3080,7 +3198,7 @@ void KeyPage()
     Thunk(0x5278b0, reinterpret_cast<void *>(&FakeLangKeysE));
     emperor::options_text::Register();
     emperor::options_original::AttachForTest();
-    const auto pages = emperor::options_window::KeyPagesForTest();
+    const auto pages = accents::SeePages(emperor::options_window::KeyPagesForTest());
     Check(pages.size() == 1 && pages[0].categories.size() == 1, "key page: one page, one category");
     if (pages.size() != 1 || pages[0].categories.size() != 1) {
         return;
@@ -3419,14 +3537,16 @@ void SidePanelMessages()
 struct SideFakes {
     int resets = 0, texts = 0, images = 0, clips = 0, content = 0, bottom = 0;
 } g_side;
-int __cdecl FakeSideText(const char *, int, int, int, int, int)
+int __cdecl FakeSideText(const char *text, int x, int y, int font, int, int)
 {
+    RecordDraw("text", text, x, y, 0, font);
     ++g_side.texts;
     At<int>(0x10c72c8) = 12; // text_draw leaves the font's line height
     return 0;
 }
-int __cdecl FakeSideWidth(const char *text, int)
+int __cdecl FakeSideWidth(const char *text, int font)
 {
+    RecordDraw("width", text, 0, 0, 0, font);
     return static_cast<int>(std::strlen(text)) * 6;
 }
 void __cdecl FakeSideClip()
@@ -3557,7 +3677,7 @@ const char *__cdecl FakeLangSide(int group, int index)
     static const char *const kTexts[] = {"Nu Wa", "Shen Nong", "Huang Di", "Xi Wang Mu", "Zao Jun", "Guan Di", "Guan Yin",
                                          "Bodhidharma", "Sun Wu Kong", "Confucius", "Sun Tzu", "Mencius", "Angry", "Unhappy",
                                          "Neglected", "Contented", "Pleased", "Happy", "Joyful", "Exalted"};
-    return group == 185 && index >= 0 && index < 20 ? kTexts[index] : "";
+    return group == 185 && index >= 0 && index < 20 ? accents::Game(kTexts[index]) : "";
 }
 
 void SideInfo()
@@ -3579,6 +3699,7 @@ void SideInfo()
     const auto read = [] {
         sr::Data d;
         emperor::side_info::Read(&d);
+        accents::SeeSide(d);
         return d;
     };
     sr::Data d = read();
@@ -4159,10 +4280,12 @@ const char *__cdecl FakeAskText(int group, int index)
 {
     g_askGroup = group;
     g_askIndex[g_askTexts++ & 1] = index;
-    return index == 0x51 ? "File Exists" : "Overwrite existing file?";
+    return accents::Game(index == 0x51 ? "File Exists" : "Overwrite existing file?");
 }
 int __cdecl FakeAskBox(const char *title, const char *text, int buttons)
 {
+    RecordDraw("title", title);
+    RecordDraw("box", text, buttons);
     g_modal.title = title;
     g_modal.text = text;
     g_modal.buttons = buttons;
@@ -4232,7 +4355,7 @@ void __cdecl FakeResumeR()
 
 const char *__cdecl FakeTextR(int group, int index)
 {
-    return group == 293 && index == 0 ? "Resume Campaign" : group == 293 && index == 1 ? "Load Saved Mission" : "";
+    return accents::Game(group == 293 && index == 0 ? "Resume Campaign" : group == 293 && index == 1 ? "Load Saved Mission" : "");
 }
 
 std::string g_drawnR;                  // the box's text as it is drawn, each line with where it is
@@ -4242,6 +4365,7 @@ bool g_drawsR = false;                 // FakeOkBoxR draws its text as the box d
 void __cdecl FakeTextCenteredR(const char *text, int x, int y, int width, int font, int, int)
 {
     const std::string line = text;
+    accents::See("a line of the box", text);
     g_linesR += line;
     const size_t from = line.find_first_not_of(' '), to = line.find_last_not_of(' ');
     g_drawnR += std::to_string(y) + ":" + line.substr(from, to + 1 - from) + (x == 10 && width == 500 && font == 7 ? "|" : "?");
@@ -4314,6 +4438,12 @@ void BoxLines()
     Check(g_drawnR == "50:The first|66:The second, the widest one|82:The third line|" && BoxIsR(9, 102) &&
               g_sizedR.find("widest") != std::string::npos,
           "... three lines: two rows higher, the free rows above them the same");
+    // Letters past 0x7f, two bytes in our texts and one in the game's: the box is still known as one of several lines.
+    emperor::game_menu::OkBox("Title \xc3\xa9o", "First \xc3\xa9o\nSecond, the widest one \xc3\xa9o\nThird \xc3\xa9o");
+    Check(g_drawnR == "50:First \xe9o|66:Second, the widest one \xe9o|82:Third \xe9o|" && BoxIsR(9, 102) &&
+              g_sizedR.find("widest one \xe9o") != std::string::npos &&
+              g_modal.title.find("Title \xe9o") != std::string::npos,
+          "... with accents: every line and the title once in the game's bytes, the box as high");
     emperor::game_menu::OkBox("Title", "One line");
     Check(g_drawnR == "48:One line|" && BoxIsR(7, 70), "... one line where the game has it");
     static core::diag::Feature box{"test: a box that faults"};
@@ -4484,7 +4614,8 @@ void BoxWidths(const char *exe)
     }
     Thunk(0x527a80, reinterpret_cast<void *>(&FontWidthX));
     struct {
-        const char *what, *title, *text;
+        const char *what;
+        core::lang::Str title, text;
     } const boxes[] = {
         {"a mission whose city is missing", text::kMissionCant, text::kMissionMissingCity},
         {"a mission whose city is damaged", text::kMissionCant, text::kMissionDamagedCity},
@@ -4494,7 +4625,7 @@ void BoxWidths(const char *exe)
         {"a save not read before the game is started again", text::kMissionCant, word::kSaveRestart},
     };
     for (const auto &b : boxes) {
-        emperor::game_menu::OkBox(b.title, b.text);
+        emperor::game_menu::OkBox(b.title.english, b.text.english);
         int x = 0, y = 0, columns = 0, rows = 0;
         std::sscanf(g_callsX.c_str(), "panel %d %d %d %d", &x, &y, &columns, &rows);
         std::printf("  %4d x %d  %s\n", columns * 16, rows * 16, b.what);
@@ -4572,6 +4703,8 @@ void BoxOfTheGame()
 
 int __cdecl FakeOkBoxR(const char *title, const char *text, int buttons)
 {
+    RecordDraw("title", title);
+    RecordDraw("box", text, buttons);
     ++g_boxesR;
     g_screenAtBoxR = At<unsigned char>(aScreenR);
     g_modal.title = title;
@@ -4622,8 +4755,10 @@ bool SaysR(const std::string &text, const char *why) // the box may be laid out 
 }
 
 // The box fails after it has set its own screen, as 0x5bfe60 does first.
-int __cdecl FaultingOkBoxR(const char *, const char *, int)
+int __cdecl FaultingOkBoxR(const char *title, const char *text, int buttons)
 {
+    RecordDraw("title", title);
+    RecordDraw("box", text, buttons);
     ++g_boxesR;
     At<unsigned char>(aScreenR) = 0x54;
     At<char>(aRedrawR) = 0;
@@ -4739,7 +4874,7 @@ void SaveRefused()
 {
     namespace co = core::options;
     const char *const kRefusedFile = "test_restore_refused.svx", *const kGoodFile = "test_restore_good.sav";
-    const char *const kWhy = core::ui::notice::kSaveDamaged;
+    const char *const kWhy = core::ui::notice::kSaveDamaged.english;
     int &notices = core::output::g_captionNotices;
     emperor::save_svx::SetForTest(true, true, true);
     // Without the game's box, Resume Campaign goes on as the game does, with a notice.
@@ -4898,8 +5033,8 @@ void MissionNoCity()
     PassesR(3);
     Check(g_boxesR == 0 && At<unsigned char>(aScreenR) == 0x30, "a mission without its city: the menu is drawn first");
     PassesR(1);
-    Check(g_boxesR == 1 && g_screenAtBoxR == 0x30 && SaysR(g_modal.title, text::kMissionCant) &&
-              SaysR(g_modal.text, text::kMissionMissingCity) && g_modal.buttons == 0 && notices == 0,
+    Check(g_boxesR == 1 && g_screenAtBoxR == 0x30 && SaysR(g_modal.title, text::kMissionCant.english) &&
+              SaysR(g_modal.text, text::kMissionMissingCity.english) && g_modal.buttons == 0 && notices == 0,
           "... then the game's box says that the mission does not start, and why");
     PassesR(5);
     Check(g_boxesR == 1, "... once");
@@ -4915,8 +5050,8 @@ void MissionNoCity()
     emperor::save_svx::SetOriginalsForTest(o);
     BriefingR(kDat);
     PassesR(4);
-    Check(g_boxesR == 1 && SaysR(g_modal.title, text::kMissionCant) &&
-              SaysR(g_modal.text, text::kMissionDamagedCity) && notices == 0,
+    Check(g_boxesR == 1 && SaysR(g_modal.title, text::kMissionCant.english) &&
+              SaysR(g_modal.text, text::kMissionDamagedCity.english) && notices == 0,
           "a mission whose city is damaged: the reason in the box, no notice");
     BriefingR(kDat);
     PassesR(1);
@@ -4971,8 +5106,8 @@ void CityNotKept()
     PassesR(3);
     Check(g_boxesR == 0, "... the next mission's briefing is drawn first");
     PassesR(1);
-    Check(g_boxesR == 1 && g_screenAtBoxR == 0x35 && SaysR(g_modal.title, text::kCityNotKeptTitle) &&
-              SaysR(g_modal.text, text::kCityNotKeptRestart) && g_modal.buttons == 0 && notices == 0,
+    Check(g_boxesR == 1 && g_screenAtBoxR == 0x35 && SaysR(g_modal.title, text::kCityNotKeptTitle.english) &&
+              SaysR(g_modal.text, text::kCityNotKeptRestart.english) && g_modal.buttons == 0 && notices == 0,
           "... then the game's box says so, and to start the game again: nothing is saved in this run");
     PassesR(5);
     Check(g_boxesR == 1, "... once");
@@ -4983,7 +5118,7 @@ void CityNotKept()
     WinR();
     At<unsigned char>(aScreenR) = 0x30;
     PassesR(4);
-    Check(g_boxesR == 1 && g_screenAtBoxR == 0x30 && SaysR(g_modal.text, text::kCityNotKept),
+    Check(g_boxesR == 1 && g_screenAtBoxR == 0x30 && SaysR(g_modal.text, text::kCityNotKept.english),
           "a city not kept: at the campaign menu too; only this save failed: no word of starting again");
     WinR();
     At<unsigned char>(aScreenR) = 0x35;
@@ -5145,7 +5280,7 @@ void LanguageFolder()
     PutFile(de + "pack.ini", "[pack]\nformat = 1\nname = Deutsch\n");
     PutFile(de + "EmperorMM.eng", LangMessagesFile("Feuer \xe4"));
     PutFile(de + "Model\\EmperorEventmsg.txt", "PHRASE_fire \"Feuer!\"\r\n"); // PHRASE_flood missing
-    core::lang::Setup(emperor::language::Files(), base, "de-DE");
+    core::lang::Setup(emperor::language::Files(), base, "de-DE", nullptr);
     Check(core::lang::Current() == "de", "language: the test folder chosen");
 
     int n = 0;
@@ -5245,8 +5380,9 @@ int __cdecl FakeGlyphRichDraw(int, int c, int, int y, int)
     return 8;
 }
 
-int __cdecl FakeGlyphTextWidth(const char *t, int)
+int __cdecl FakeGlyphTextWidth(const char *t, int font)
 {
+    RecordDraw("width", t, 0, 0, 0, font);
     g_glyphSeen = At<unsigned char>(aCharMap - 0x20 + static_cast<unsigned char>(t[0]));
     return 7;
 }
@@ -5348,6 +5484,8 @@ const Scenario kScenarios[] = {
     {"notice_boxes", &NoticeBoxes},
     {"difficulty_options", &DifficultyOptions},
     {"key_page", &KeyPage},
+    {"options_pages", &OptionsPages}, {"our_boxes", &OurBoxes},
+    {"setting_texts", &SettingTexts},
     {"side_panel_messages", &SidePanelMessages},
     {"side_info", &SideInfo},
     {"side_extras", &SideExtras}, {"side_panel_frame", &SidePanelFrame},
@@ -5368,7 +5506,11 @@ int main(int argc, char **argv)
                 core_log_open(GetModuleHandleW(nullptr), "test_restore.log");
                 core::diag::InstallExceptionLog();
                 Setup();
+                accents::Begin();
                 s.run();
+                if (accents::On()) { // what the scenario checks is English: only the conversions count
+                    return accents::Result();
+                }
                 return g_failures ? 1 : 0;
             }
         }
@@ -5378,11 +5520,9 @@ int main(int argc, char **argv)
     char self[MAX_PATH];
     GetModuleFileNameA(nullptr, self, MAX_PATH);
     int failed = 0;
-    for (const Scenario &s : kScenarios) {
-        std::printf("%s\n", s.name);
-        std::fflush(stdout);
+    const auto run = [&self](const char *name) {
         char cmd[MAX_PATH + 64];
-        std::snprintf(cmd, sizeof(cmd), "\"%s\" %s", self, s.name);
+        std::snprintf(cmd, sizeof(cmd), "\"%s\" %s", self, name);
         STARTUPINFOA si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
@@ -5393,11 +5533,20 @@ int main(int argc, char **argv)
             CloseHandle(pi.hProcess);
             CloseHandle(pi.hThread);
         }
+        return code;
+    };
+    for (const Scenario &s : kScenarios) {
+        std::printf("%s\n", s.name);
+        std::fflush(stdout);
+        const DWORD code = run(s.name);
         if (code != 0) {
             std::printf("  scenario %s FAILED (exit code %lu)\n", s.name, code);
             ++failed;
         }
     }
+    failed += accents::RunAgain({"options_pages", "our_boxes", "setting_texts", "save_window_ask", "save_refused",
+                                 "save_refused_start_box_fault", "mission_no_city", "city_not_kept", "multiplayer_entry",
+                                 "side_extras", "side_info", "difficulty_options", "key_page"}, run);
     std::printf("RESULT: %s (%d scenario(s) failed)\n", failed ? "FAIL" : "PASS", failed);
     return failed ? 1 : 0;
 }

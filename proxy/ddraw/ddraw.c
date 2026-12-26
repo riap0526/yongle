@@ -90,7 +90,7 @@ static int deferred_start(int in_loader_lock)
                  "hooks, no game hooks)");
         return 0;
     }
-    /* Which exe this is (log), and a notice when it is not the one this version is tested with. */
+    /* Which exe this is (log). */
     core_exe_check();
     /* Before every hook: work that changes the game's code where hooks check bytes (moving tables). */
     if (game->before_hooks)
@@ -98,6 +98,8 @@ static int deferred_start(int in_loader_lock)
     core_startup_install_hooks();
     if (game->attach)
         game->attach();
+    /* A notice when it is not the exe this version is tested with, now that the language is chosen. */
+    core_exe_tell_untested();
     return 1;
 }
 

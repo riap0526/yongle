@@ -26,6 +26,7 @@
 #include "core/settings/settings.h"
 #include "core/ui/side_extras.h"
 #include "core/ui/side_rows.h"
+#include "draw_record.h"
 #include "test_side_rows_cases.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -157,6 +158,7 @@ struct Fake : co::Painter {
     }
     void Text(const char *t, int x, int y, co::Font f) override
     {
+        RecordDraw("text", t, x, y, 0, static_cast<int>(f));
         ++texts;
         words.push_back(t);
         Fill(x, y, TextWidth(t, f), 12);
@@ -164,8 +166,9 @@ struct Fake : co::Painter {
             *reinterpret_cast<volatile int *>(0x10) = 1;
         }
     }
-    int TextWidth(const char *, co::Font f) override
+    int TextWidth(const char *t, co::Font f) override
     {
+        RecordDraw("width", t, 0, 0, 0, static_cast<int>(f));
         if (f == co::Font::SideRowName || f == co::Font::SideRowValue || f == co::Font::SideRowWarning) {
             return g_rowW;
         }

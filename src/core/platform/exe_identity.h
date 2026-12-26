@@ -11,8 +11,9 @@
 extern "C" {
 #endif
 
-/* Check() below, for the entry point (proxy/ddraw/ddraw.c). */
+/* Check() and TellUntested() below, for the entry point (proxy/ddraw/ddraw.c). */
 int core_exe_check(void);
+void core_exe_tell_untested(void);
 
 #ifdef __cplusplus
 }
@@ -29,8 +30,11 @@ void Sha256(const void *data, std::size_t size, char hex[65]);
 bool Sha256File(const wchar_t *path, char hex[65], std::uint64_t *size);
 
 // From the deferred start-up work, before the game layer's attach: logs the exe and, when it is not the tested one,
-// the caveat and the notice. True when it is the tested exe (or the game layer names none).
+// the caveat. True when it is the tested exe (or the game layer names none).
 bool Check();
+
+// After the game layer's attach, which chooses the language: the notice, when Check found another exe.
+void TellUntested();
 
 // What Check found (false before Check, or when it is not the tested exe).
 bool Tested();

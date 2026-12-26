@@ -53,6 +53,10 @@ void Post(const char *text, bool red)
 {
     g_notices.push_back(std::string(red ? "red:" : "") + text);
 }
+void Post(const core::lang::Str &text, bool red)
+{
+    Post(core::lang::Tr(text), red);
+}
 } // namespace core::ui::notice
 
 namespace core::scroll::picture {
@@ -321,7 +325,7 @@ int main()
 
     // Before Install: the menu's request says "not available".
     cp::RequestCity();
-    Check(g_notices.size() == 1 && g_notices[0] == Red(notice::kPictureUnavailable), "not installed: unavailable");
+    Check(g_notices.size() == 1 && g_notices[0] == Red(notice::kPictureUnavailable.english), "not installed: unavailable");
     Check(!cp::Available(), "not installed: Available is false");
 
     cp::Install(kGame);
@@ -334,16 +338,16 @@ int main()
     Fresh();
     g_works = false;
     Press(false);
-    Check(LastNotice(Red(notice::kPictureUnavailable).c_str()), "drawing not working: unavailable");
+    Check(LastNotice(Red(notice::kPictureUnavailable.english).c_str()), "drawing not working: unavailable");
     Fresh();
     g_panelOpen = true;
     Press(false);
-    Check(LastNotice(Red(notice::kPictureClosePanel).c_str()), "panel open: close it first");
+    Check(LastNotice(Red(notice::kPictureClosePanel.english).c_str()), "panel open: close it first");
     Fresh();
     g_cityScreen = false;
     g_screen = 0x03;
     Press(true);
-    Check(LastNotice(Red(notice::kPictureOnlyCity).c_str()), "not a city screen: only in the city");
+    Check(LastNotice(Red(notice::kPictureOnlyCity.english).c_str()), "not a city screen: only in the city");
     sa::g_after(0);
     Check(g_order.empty() && g_saved.empty(), "refused: nothing drawn at the next city_render");
 
@@ -385,9 +389,9 @@ int main()
     // Still saving: refused until the writer is done.
     g_notices.clear();
     Press(true);
-    Check(LastNotice(Red(notice::kPictureBusy).c_str()), "still saving: busy");
+    Check(LastNotice(Red(notice::kPictureBusy.english).c_str()), "still saving: busy");
     g_saved[0].done(true, "shots\\x.png");
-    Check(LastNotice(notice::kCityPictureSaved), "done: city saved");
+    Check(LastNotice(notice::kCityPictureSaved.english), "done: city saved");
 
     // Strip rows 8 and the seam check: two pictures of the same moment, equal rows.
     Fresh();
@@ -412,7 +416,7 @@ int main()
     sa::g_after(0);
     g_works = g_now = true;
     sa::g_after(0);
-    Check(g_saved.empty() && g_order.empty() && LastNotice(Red(notice::kPictureNotSaved).c_str()),
+    Check(g_saved.empty() && g_order.empty() && LastNotice(Red(notice::kPictureNotSaved.english).c_str()),
           "drawing off after the key: dropped, not saved");
 
     // A drawing the game cannot put back now: not saved, the pictures stay on.
@@ -420,7 +424,7 @@ int main()
     g_canPutBack = false;
     Press(false);
     sa::g_after(0);
-    Check(g_saved.empty() && LastNotice(Red(notice::kPictureNotSaved).c_str()) && g_stripViewY.empty(),
+    Check(g_saved.empty() && LastNotice(Red(notice::kPictureNotSaved.english).c_str()) && g_stripViewY.empty(),
           "cannot put back: nothing drawn, not saved");
     Check(g_drawBuffer == 0 && g_marker == 5 && sa::g_pictureDrawing == 0 && g_stateA == 0,
           "cannot put back: the game's variables as before");
@@ -444,7 +448,7 @@ int main()
         Check(m->Row(0)[0] == 0xF81F && m->Row(1)[1] == 0x07E0 && m->Row(0)[2] == 0 && m->Row(5)[7] == 0x107,
               "minimap: the game's magenta, green and black kept");
         g_saved[0].done(true, "m");
-        Check(LastNotice(notice::kMinimapPictureSaved), "minimap: saved notice");
+        Check(LastNotice(notice::kMinimapPictureSaved.english), "minimap: saved notice");
     }
     Check(cp::MinimapDifferencesForTest() == 0, "minimap: the two drawings equal");
     Check(g_around == 2 && g_order == "hold-minimap drawn release ", "minimap: two drawings, each in aroundDrawing");
@@ -493,14 +497,14 @@ int main()
     g_faultStrip = 2;
     Press(false);
     sa::g_after(0);
-    Check(g_saved.empty() && LastNotice(Red(notice::kPictureNotSaved).c_str()), "fault: not saved");
+    Check(g_saved.empty() && LastNotice(Red(notice::kPictureNotSaved.english).c_str()), "fault: not saved");
     Check(g_stripViewY.size() == 3, "fault: no strip drawn after the one that faulted");
     Check(g_drawBuffer == 0 && g_marker == 5 && sa::g_pictureDrawing == 0 && g_stateA == 0 &&
               g_order == "hold begin drawn release ",
           "fault: the game's variables put back, released");
     g_notices.clear();
     Press(false);
-    Check(LastNotice(Red(notice::kPictureUnavailable).c_str()), "fault: the pictures are off for the run");
+    Check(LastNotice(Red(notice::kPictureUnavailable.english).c_str()), "fault: the pictures are off for the run");
 
     Fresh();
     std::printf("RESULT: %s (%d failure(s))\n", g_failures ? "FAIL" : "PASS", g_failures);

@@ -22,6 +22,7 @@
 
 #include <vector>
 
+#include "core/lang/strings.h"
 #include "core/options/pause_menu.h"
 #include "core/options/window.h"
 
@@ -39,7 +40,7 @@ struct OptionsGame {
     using Key_fn = bool (*)(unsigned vk, unsigned mods);
     using Frame_fn = bool (*)(GameFrame *out); // false: no picture now (the game makes its surfaces again)
 
-    OptionsGame(const pause_menu::PauseGame &pause, const char *title, Pages_fn pages, Pages_fn keyPages,
+    OptionsGame(const pause_menu::PauseGame &pause, const core::lang::Str &title, Pages_fn pages, Pages_fn keyPages,
                 Key_fn reservedKey, const char *const (*emergency)[2], int emergencyCount, bool hideListed,
                 Frame_fn frame)
         : pause(pause), title(title), pages(pages), keyPages(keyPages), reservedKey(reservedKey), emergency(emergency),
@@ -48,7 +49,7 @@ struct OptionsGame {
     }
 
     const pause_menu::PauseGame &pause; // the painter, origin, drawing, redraw, sounds and the pause menu's items
-    const char *title;                  // the window's title (e.g. "Yongle options")
+    core::lang::Str title;              // the window's title (e.g. "Yongle options")
     Pages_fn pages;                     // the options window's pages (core/options/setting_rows; rebuilt at each opening)
     Pages_fn keyPages;                  // the Hotkeys window's page, or kNoHotkeys (no Hotkeys button)
     Key_fn reservedKey;                 // a key nobody may choose (the game's own, ours that stay fixed)
@@ -68,7 +69,7 @@ bool Available(); // attached and not switched off after an error
 // Game thread: opens the window at a page and category (0-based; a category by its name: the page's first when none
 // has it), or the Hotkeys window alone. false: not available (the caller falls back to the game's own dialog).
 bool Open(int page, int category);
-bool OpenCategory(int page, const char *name);
+bool OpenCategory(int page, const core::lang::Str &category);
 bool OpenHotkeys();
 
 bool IsOpen();       // the window, the pause menu or the save window: the game is paused and draws frames only

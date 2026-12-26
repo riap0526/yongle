@@ -6,6 +6,8 @@
 
 #include "core/diag/guard.h"
 #include "core/hook/hook.h"
+#include "core/lang/convert.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/pause_menu.h"
 #include "core/options/save_host.h"
@@ -23,6 +25,8 @@ namespace {
 
 namespace ot = emperor::options_text;
 namespace pm = core::options::pause_menu;
+using core::lang::ForGame;
+using core::lang::Tr;
 
 // modal_dialog_run 0x5bfe60: __cdecl(title, text, buttons), returns 6 for Yes with buttons 4 (Yes / No); runs its own
 // message loop (game_screen 0x54 meanwhile).
@@ -136,6 +140,12 @@ const char *Lang(int group, int index)
     return t ? t : "";
 }
 
+// The same as UTF-8, to go with our texts.
+std::string Words(int group, int index)
+{
+    return core::lang::FromGame(Lang(group, index));
+}
+
 // Screens that close (or step back) with a right click: the dialogs and pop-ups over the city and the map
 // (the function below lists them): Esc does the same.
 bool RightClickScreen(int s)
@@ -202,11 +212,11 @@ const pm::ConfirmBox &Box()
 }
 
 // minWidth: the box at least this wide (the text's measure; 0: as its texts make it).
-bool Confirm(const char *title0, const char *text0, int minWidth = 0)
+bool Confirm(std::string title, std::string text, int minWidth = 0)
 {
-    std::string title = title0, text = text0;
     pm::LayOutConfirm(Box(), &title, &text, minWidth);
-    const int r = Function<ModalDialog_fn>(kModalDialog)(title.c_str(), text.c_str(), kYesNo);
+    const int r = Function<ModalDialog_fn>(kModalDialog)(ForGame(title.c_str()).Get(), ForGame(text.c_str()).Get(),
+                                                         kYesNo);
     *kModalSeen = 0;
     return r == kYes;
 }
@@ -225,12 +235,12 @@ void LeaveNow()
 void Replay(bool fromPause)
 {
     // "Do you wish to leave the current game?"
-    pm::AfterConfirm(Confirm(ot::kMenuReplayMap, Lang(5, 129)), fromPause, &ReplayNow, "game menu", "replay");
+    pm::AfterConfirm(Confirm(Tr(ot::kMenuReplayMap), Words(5, 129)), fromPause, &ReplayNow, "game menu", "replay");
 }
 
 void MainMenu(bool fromPause)
 {
-    pm::AfterConfirm(Confirm(ot::kMenuExitToMainMenu, Lang(5, 129)), fromPause, &LeaveNow, "game menu",
+    pm::AfterConfirm(Confirm(Tr(ot::kMenuExitToMainMenu), Words(5, 129)), fromPause, &LeaveNow, "game menu",
                      "back to the main menu");
 }
 
@@ -238,7 +248,7 @@ int TextWidth(const char *text, int fontGroup)
 {
     const int font = reinterpret_cast<ImageGetId_fn>(kImageGetId + g_imageShift)(
         reinterpret_cast<void *>(kImages + g_imageShift), fontGroup);
-    return Function<TextWidth_fn>(kTextWidth)(text, font);
+    return Function<TextWidth_fn>(kTextWidth)(ForGame(text).Get(), font);
 }
 
 int TitleWidth(const char *text)
@@ -262,7 +272,7 @@ void Exit(bool fromPause)
     // Title "Quit", text "Leave Emperor?" (as Augustus has them; the game's own box at 0x4770bb has them the other way
     // round). The short title would make the box and its buttons small, so the box is at least as wide as the game's
     // own box: "Leave Emperor?" in the title font.
-    const bool yes = Confirm(Lang(5, 0), Lang(5, 1), TextWidth(Lang(5, 1), kTitleFont));
+    const bool yes = Confirm(Words(5, 0), Words(5, 1), TextWidth(Words(5, 1).c_str(), kTitleFont));
     pm::AfterConfirm(yes, fromPause, &QuitNow, "game menu", "exit");
 }
 
@@ -525,7 +535,13 @@ void OkBox(const char *title0, const char *text0)
         g_lines.clear();
     }
     pm::LayOutConfirm(Box(), &title, &g_sized, 0);
-    Function<ModalDialog_fn>(kModalDialog)(title.c_str(), g_sized.c_str(), kOkOnly);
+    // Measured and laid out as UTF-8; from here on in the game's bytes. The box is known by g_sized's own address
+    // (HasLines), so that is what the game is given.
+    g_sized = ForGame(std::string(g_sized).c_str()).Get();
+    for (std::string &line : g_lines) {
+        line = ForGame(std::string(line).c_str()).Get();
+    }
+    Function<ModalDialog_fn>(kModalDialog)(ForGame(title.c_str()).Get(), g_sized.c_str(), kOkOnly);
     g_lines.clear();
     *kModalSeen = 0; // the mouse buttons' state, cleared as the game's own callers do after a box
 }

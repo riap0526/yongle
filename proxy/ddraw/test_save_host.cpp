@@ -10,6 +10,7 @@
 #include "core/options/menu_text.h"
 #include "core/options/save_host.h"
 #include "core/settings/settings.h"
+#include "draw_record.h"
 
 #include <windows.h>
 
@@ -89,12 +90,17 @@ public:
     void Knob(int, int) override {}
     void Thumb(int, int) override {}
     void Line(int, int, int) override {}
-    void Text(const char *t, int, int, co::Font f) override
+    void Text(const char *t, int x, int y, co::Font f) override
     {
+        RecordDraw("text", t, x, y, 0, static_cast<int>(f));
         texts.push_back(t);
         fonts.push_back(f);
     }
-    int TextWidth(const char *t, co::Font) override { return 7 * static_cast<int>(std::strlen(t)); }
+    int TextWidth(const char *t, co::Font f) override
+    {
+        RecordDraw("width", t, 0, 0, 0, static_cast<int>(f));
+        return 7 * static_cast<int>(std::strlen(t));
+    }
     void TipBox(int, int, int, int) override {}
     bool Has(const char *t) const
     {
@@ -159,7 +165,8 @@ void PreviewWords(const co::save_preview::Preview &, std::string *city, std::str
 
 const pm::PauseGame kPause("test", g_painter, co::MenuLook(), &Origin, &BeginDraw, &Redraw, &Click, &CanDraw, &Act,
                            &oh::PauseOptionsKey);
-const oh::OptionsGame kOptions(kPause, "Options", &Pages, oh::kNoHotkeys, &Reserved, nullptr, 0, false, &Frame);
+const oh::OptionsGame kOptions(kPause, core::lang::Str{"t.title", "Options"}, &Pages, oh::kNoHotkeys, &Reserved, nullptr, 0,
+                               false, &Frame);
 
 const char *const kDir = "test_save_host_tmp\\";
 std::string g_city = "New Atlantis.", g_last = "older";
@@ -586,7 +593,7 @@ int main()
     sh::RunPending();
     Draw();
     Check(g_asks == 1 && Content("Athens.sav") == before && sh::IsOpen() && g_painter.Has("Loading adventure") &&
-              !HasStart("Exported") && !g_painter.Has(co::menu_text::kExportFailed),
+              !HasStart("Exported") && !g_painter.Has(co::menu_text::kExportFailed.english),
           "export: a .sav of the name is there: the game's question; No: nothing written, the window again");
     g_askYes = true;
     clickExport();
@@ -596,7 +603,7 @@ int main()
     Check(g_asks == 2 && Content("Athens.sav") == "EXPORTED test_save_host_tmp\\Athens.svx" &&
               CompareFileTime(&exportedTime, &athensTime) == 0,
           "export: Yes: Athens.sav replaced with the game layer's bytes, the .svx's time to the 100 ns");
-    Check(sh::IsOpen() && g_painter.Has(co::menu_text::kExported, co::Font::Normal) &&
+    Check(sh::IsOpen() && g_painter.Has(co::menu_text::kExported.english, co::Font::Normal) &&
               g_painter.Has("Loading adventure", co::Font::Title) && g_painter.Has("Athens.svx") &&
               g_painter.Has("Athens.sav"),
           "export: the window again on the file, the line beside the title, the new .sav listed");
@@ -720,7 +727,7 @@ int main()
         sh::RunPending();
         Draw();
         Check(Content("Delos.sav") == "NEWER" &&
-                  g_painter.Has(co::menu_text::kExportNotRecycled, co::Font::Disabled),
+                  g_painter.Has(co::menu_text::kExportNotRecycled.english, co::Font::Disabled),
               "export: in the window, a newer .sav that cannot be recycled: kept, the line says why");
         g_recycleAnswer = sf::Removed::Recycled;
         sh::SetExportRecycleForTest(nullptr);

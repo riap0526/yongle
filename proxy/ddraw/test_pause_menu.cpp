@@ -5,9 +5,11 @@
 // confirmation's text, and a fault in the game layer's callback (the menu closes and stays unavailable). A fake game
 // layer records what it is asked.
 #include "core/diag/guard.h"
+#include "core/log.h"
 #include "core/options/menu.h"
 #include "core/options/pause_menu.h"
 #include "core/options/replay.h"
+#include "draw_record.h"
 
 #include <windows.h>
 
@@ -45,12 +47,17 @@ public:
     void Knob(int, int) override {}
     void Thumb(int, int) override {}
     void Line(int, int, int) override {}
-    void Text(const char *t, int, int, co::Font) override
+    void Text(const char *t, int x, int y, co::Font f) override
     {
+        RecordDraw("text", t, x, y, 0, static_cast<int>(f));
         ++texts;
         drawn.push_back(t);
     }
-    int TextWidth(const char *t, co::Font) override { return 7 * static_cast<int>(std::strlen(t)); }
+    int TextWidth(const char *t, co::Font f) override
+    {
+        RecordDraw("width", t, 0, 0, 0, static_cast<int>(f));
+        return 7 * static_cast<int>(std::strlen(t));
+    }
     void TipBox(int, int, int, int) override {}
     void Reset() { *this = FakePainter(); }
 };
@@ -116,10 +123,10 @@ rm::Answer Look()
     g_order += "look ";
     return g_answer;
 }
-void ShowBox(const char *title, const char *text)
+void ShowBox(const char *title, const co::NamedText &text)
 {
     g_order += "box ";
-    g_said = std::string(title) + "|" + text;
+    g_said = std::string(title) + "|" + text.Whole();
 }
 bool Question()
 {
@@ -127,6 +134,21 @@ bool Question()
     return g_yes;
 }
 void Go() { g_order += "replay "; }
+
+// Whether the log, opened for it here, has a line with text so far.
+constexpr char kLog[] = "test_pause_menu.log";
+bool LogHas(const char *text)
+{
+    std::string all;
+    if (FILE *f = std::fopen(kLog, "rb")) {
+        char part[4096];
+        for (size_t n; (n = std::fread(part, 1, sizeof part, f)) > 0;) {
+            all.append(part, n);
+        }
+        std::fclose(f);
+    }
+    return all.find(text) != std::string::npos;
+}
 
 void ReplayMap()
 {
@@ -147,8 +169,13 @@ void ReplayMap()
     Check(g_order == "look question " && pm::IsOpen(), "replay: No from the pause menu: it is there again");
     ask(rm::Answer::MissingFile("#Rome_2.pak", "Campaigns"), true, false);
     Check(g_order == "look box " && !pm::IsOpen() &&
-              g_said == "Can't replay this mission|The file \"Rome_2.pak\" is missing from the Campaigns folder.",
+              g_said == "Can't replay this mission|The file \"Rome 2.pak\" is missing from the Campaigns folder.",
           "replay: a file missing: said, without the question");
+    Check(LogHas("not possible: The file \"#Rome_2.pak\" is missing from the Campaigns folder."),
+          "replay: ... the log has the name as the file has it");
+    Check(rm::Answer::MissingFile("Caf\xe9.pak", "\xc9tapes").Text().Whole() ==
+              "The file \"Caf\xc3\xa9.pak\" is missing from the \xc3\x89tapes folder.",
+          "replay: a file's name with accents: UTF-8 in the sentence");
     ask(rm::Answer::MissingCity(), true, true);
     Check(g_order == "look box " && pm::IsOpen() &&
               g_said == "Can't replay this mission|This mission starts with your city from an earlier mission, but its "
@@ -160,10 +187,8 @@ void ReplayMap()
     g_order.clear();
     rm::Ask(rm::ReplayGame("test", nullptr, &ShowBox, &Question, &Go), false);
     Check(g_order == "question replay ", "replay: a game without a check: asked at once");
-    Check(rm::Answer::Yes().Text().empty() && rm::ShownName("&[a]{b}^@#c.pak") == "abc.pak",
-          "replay: the signs the games cannot draw are left out of a name");
-    const std::string cut = rm::ShownName(std::string(100, 'x') + ".pak");
-    Check(cut.size() == 36 && cut.substr(cut.size() - 7) == "....pak", "replay: a long name is cut, its extension stays");
+    Check(rm::Answer::Yes().Text().Whole().empty() && co::NamedText::Shown("&[a]{b}^@#c_d.pak") == "abc d.pak",
+          "replay: a name as the games draw it: without the signs they cannot, '_' a space");
 }
 
 int Width(const char *t) { return 5 * static_cast<int>(std::strlen(t)); }
@@ -180,6 +205,108 @@ int FontW(const char *t, int letter, int space)
 int TitleMeasureW(const char *t) { return FontW(t, 13, 6); }
 int TitleDrawW(const char *t) { return FontW(t, 15, 8); }
 int TextW(const char *t) { return FontW(t, 9, 4); }
+
+// Fonts with letters of different widths, close to the ones Zeus's box has: in the game's bytes, one a letter.
+int Letters(const char *t, int space, int more)
+{
+    int w = 0;
+    const core::lang::ForGame bytes(t);
+    for (const char *c = bytes.Get(); *c; ++c) {
+        w += (*c == ' ' ? space : *c == 'W' ? 22 : std::strchr("il.'!", *c) ? 4 : 9) + more;
+    }
+    return w;
+}
+int NameTitleW(const char *t) { return Letters(t, 9, 3); }
+int NameTitleDrawW(const char *t) { return Letters(t, 8, 2); }
+int NameTextW(const char *t) { return Letters(t, 6, 0); }
+
+std::string Bare(const std::string &s)
+{
+    const size_t a = s.find_first_not_of(' ');
+    return a == std::string::npos ? "" : s.substr(a, s.find_last_not_of(' ') - a + 1);
+}
+
+// A name in the box on screens of three widths: whole where the box has room for it, else as long as it can be.
+void Names()
+{
+    const pm::ConfirmBox box(16, 5, &NameTitleW, &NameTitleDrawW, &NameTextW);
+    const core::lang::Str sentence{"t.file", "The game can't read the file \"{0}.pak\". It may be damaged."};
+    const std::string usual = "The Adventures of Perseus and Medusa and the Gorgons";
+    struct Case {
+        const char *what;
+        std::string name;
+        bool whole[3]; // on a screen 800, 1024, 2560 wide
+    } const cases[] = {
+        {"25 letters", usual.substr(0, 25), {true, true, true}},
+        {"34 letters", usual.substr(0, 34), {true, true, true}}, // (just)
+        {"40 letters", usual.substr(0, 40), {false, true, true}},
+        {"40 W", std::string(40, 'W'), {false, false, true}},
+        {"200 W", std::string(200, 'W'), {false, false, false}},
+        {"60 accents", std::string(60, '\xe9'), {false, false, true}},
+        {"signs and '_'", "#My_" + usual.substr(0, 40) + "_[2]", {false, true, true}},
+    };
+    const int screens[3] = {800, 1024, 2560};
+    for (const Case &c : cases) {
+        const co::NamedText text(sentence, c.name);
+        for (int k = 0; k < 3; ++k) {
+            std::string title = "Can't start this adventure", out;
+            pm::FitText(box, &title, text, screens[k], &out);
+            // Where the game puts the panel (modal_dialog_draw 0x5a04f0).
+            const int w = std::max(NameTitleW(title.c_str()), NameTextW(out.c_str())) + 20;
+            const int left = screens[k] / 2 - w / 2, right = left + (w / 16 + 1) * 16;
+            const std::string shown = Bare(out), whole = text.Whole();
+            const bool isWhole = shown == whole;
+            // The letters shown, and that one more would not fit.
+            size_t letters = 0;
+            for (size_t n = 1; !isWhole && n < text.Letters(); ++n) {
+                letters = text.Cut(n) == shown ? n : letters;
+            }
+            bool most = isWhole;
+            if (letters > 0) {
+                std::string t = "Can't start this adventure", s = letters + 1 < text.Letters() ? text.Cut(letters + 1) : whole;
+                most = !pm::LayOutConfirm(box, &t, &s, 0, screens[k]);
+            }
+            char what[160];
+            std::snprintf(what, sizeof what, "a name in the box: %s, screen %d: %s; panel %d to %d", c.what, screens[k],
+                          isWhole ? "whole" : ("cut at " + std::to_string(letters)).c_str(), left, right);
+            Check(isWhole == c.whole[k] && most && left >= 8 && right <= screens[k] - 8 &&
+                      (isWhole || shown.find("...") != std::string::npos),
+                  what);
+        }
+    }
+    Check(co::NamedText(sentence, "Caf\xe9").Whole() == "The game can't read the file \"Caf\xc3\xa9.pak\". It may be damaged.",
+          "a name in the box: with an accent: UTF-8 in the sentence");
+    const auto fit = [&](const co::NamedText &text, int screen, const char *t = "Title") {
+        std::string title = t, out;
+        pm::FitText(box, &title, text, screen, &out);
+        return Bare(out);
+    };
+    const co::NamedText file(sentence, std::string(90, 'e') + ".map", 4);
+    const std::string cut = fit(file, 800);
+    Check(cut.find("e....map.pak\"") != std::string::npos, "a name in the box: cut, its extension stays");
+    const std::string missing = fit(rm::Answer::MissingFile(std::string(90, 'e') + ".map", "Adventures").Text(), 800);
+    Check(missing.find("e....map\" is missing from the Adventures folder.") != std::string::npos,
+          "a name in the box: the missing file's extension stays");
+    const std::string spaced = fit(co::NamedText(sentence, "Perseus " + std::string(50, ' ') + std::string(90, 'W')), 800);
+    Check(spaced.find("\"Perseus...") != std::string::npos, "a name in the box: no space before the dots");
+    Check(fit(file, 0) == file.Whole() && fit(file, 639) == file.Whole(),
+          "a name in the box: the screen's width not known: whole");
+    Check(fit(co::NamedText(sentence, "Perseus"), 640) == "The game can't read the file \"Perseus.pak\". It may be damaged.",
+          "a name in the box: a short one is never cut");
+    const core::lang::Str wide{"t.wide", "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW {0}"};
+    Check(Bare(fit(co::NamedText(wide, "abcdefghijklmnop"), 800)).substr(51) == "abcdefgh...",
+          "a name in the box: a sentence too wide by itself: eight letters stay");
+    // A text without a name, and one that has room, are laid out as ever.
+    std::string t1 = "Title", s1, t2 = "Title", s2 = std::string(120, 'e');
+    pm::FitText(box, &t1, s2, 800, &s1);
+    pm::LayOutConfirm(box, &t2, &s2, 0);
+    Check(t1 == t2 && s1 == s2, "a text without a name: never cut, laid out as ever");
+    const co::NamedText room(sentence, "Perseus and Medusa");
+    std::string t3 = "Title", s3, t4 = "Title", s4 = room.Whole();
+    pm::FitText(box, &t3, room, 1024, &s3);
+    pm::LayOutConfirm(box, &t4, &s4, 0);
+    Check(t3 == t4 && s3 == s4, "a name that has room: laid out as ever");
+}
 
 const char *const kPairs[3][2] = {{"Replay map", "Do you wish to leave the current game?"},
                                   {"Exit to main menu", "Do you wish to leave the current game?"},
@@ -291,7 +418,12 @@ int main()
           "No from the menu: open again with the same title and items");
     pm::Close("test");
 
+    std::remove(kLog);
+    core_log_open(nullptr, kLog);
     ReplayMap();
+    core_log_close();
+    std::remove(kLog);
+    Names();
 
     // Padding: spaces on both sides until at least as wide; at most 40 times.
     Check(pm::PadToWidth("ab", 30, &Width) == "  ab  ", "padded to the width (both sides)");

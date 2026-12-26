@@ -2,6 +2,7 @@
 // made-up files: what is selected at the start, the filter, the name box's rules, clicks, the double click, keys, the
 // sort button, what is drawn (the file's time, a file the game cannot open, a message in place of the title).
 #include "core/options/save_window.h"
+#include "draw_record.h"
 
 #include <cstdio>
 #include <cstring>
@@ -41,8 +42,16 @@ public:
     void Knob(int, int) override {}
     void Thumb(int, int) override {}
     void Line(int, int, int) override {}
-    void Text(const char *t, int x, int y, co::Font f) override { texts.push_back({t, x, y, f}); }
-    int TextWidth(const char *t, co::Font) override { return 7 * static_cast<int>(std::strlen(t)); }
+    void Text(const char *t, int x, int y, co::Font f) override
+    {
+        RecordDraw("text", t, x, y, 0, static_cast<int>(f));
+        texts.push_back({t, x, y, f});
+    }
+    int TextWidth(const char *t, co::Font f) override
+    {
+        RecordDraw("width", t, 0, 0, 0, static_cast<int>(f));
+        return 7 * static_cast<int>(std::strlen(t));
+    }
     struct Tip {
         int x, y, w, h;
     };
@@ -101,7 +110,7 @@ co::SaveWindow Make(co::SaveMode mode, const std::string &name = "")
     t.sortName = "Sort: by name";
     t.filter = "Filter";
     t.newFile = "New file";
-    t.saved = "Saved %s";
+    t.saved = "Saved {0}";
     t.notOpenable = "Can't open";
     w.SetTexts(t);
     w.SetTimeText(&TimeText);
@@ -117,6 +126,37 @@ const int kButtonsY = co::SaveWindow::kY + co::SaveWindow::kH - 41 + 12;
 const int kCancelX = co::SaveWindow::kX + co::SaveWindow::kW - 24 - 48;
 const int kActionX = kCancelX - 104;
 const int kSortX = co::SaveWindow::kX + 24 + 80;
+
+// A text too long for its line is cut between two letters, a file's name between two bytes (each byte is a letter there).
+void CutTexts()
+{
+    std::string accents;
+    for (int k = 0; k < 80; ++k) {
+        accents += "\xc3\xa9";
+    }
+    size_t noteCut[2] = {}, nameCut[2] = {}; // bytes left, with one more letter in front the second time
+    bool same = true;
+    for (int more = 0; more < 2; ++more) {
+        const std::string text = std::string(static_cast<size_t>(more), 'a') + accents;
+        std::vector<sf::Entry> files = {File(("n" + text).c_str(), 90)};
+        files[0].note = "t" + text;
+        co::SaveWindow w = Make(co::SaveMode::Load);
+        w.Open(co::SaveMode::Load, files, sf::Order::Newest, "");
+        FakePainter p;
+        w.Draw(p, 0);
+        for (const auto &o : p.texts) {
+            if (o.text.size() < 10 || o.text.compare(o.text.size() - 3, 3, "...") != 0) {
+                continue;
+            }
+            const std::string cut = o.text.substr(0, o.text.size() - 3);
+            const bool note = cut[0] == 't';
+            same = same && ((note ? "t" : "n") + text).compare(0, cut.size(), cut) == 0;
+            (note ? noteCut : nameCut)[more] = cut.size();
+        }
+    }
+    Check(same && noteCut[0] % 2 == 1 && noteCut[1] % 2 == 0 && noteCut[1] > 0, "a long text is cut between two letters");
+    Check(nameCut[0] > 0 && nameCut[0] == nameCut[1], "a file's name is cut between two bytes");
+}
 
 void Load()
 {
@@ -493,7 +533,7 @@ void Preview()
 {
     co::SaveWindow w = Make(co::SaveMode::Load);
     co::SaveTexts t;
-    t.saved = "Saved %s";
+    t.saved = "Saved {0}";
     t.reading = "Reading...";
     t.noPreview = "No preview for this file.";
     t.population = "Population:";
@@ -553,6 +593,7 @@ void Preview()
 
 int main()
 {
+    CutTexts();
     Load();
     Save();
     Delete();

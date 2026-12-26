@@ -8,7 +8,6 @@
 #include "core/settings/settings.h"
 
 #include <atomic>
-#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -65,9 +64,7 @@ std::string Note()
     if (failed == 0 || failed != g_press) {
         return "";
     }
-    char text[256];
-    std::snprintf(text, sizeof(text), mt::kUpdatesFailed, core_game()->latest_page + kSchemeLength);
-    return text;
+    return core::lang::Format(mt::kUpdatesFailed, core_game()->latest_page + kSchemeLength);
 }
 
 } // namespace
@@ -85,13 +82,11 @@ void Rows(std::vector<Row> &rows)
     g_pressed = false;
     ++g_press; // what an earlier opening's press still answers is not shown
     setting_rows::Header(rows, mt::kUpdatesTitle);
-    char label[96];
-    std::snprintf(label, sizeof(label), mt::kUpdatesVersion, game->product, game->version);
     Row r;
     r.kind = Kind::Button;
-    r.label = label;
-    r.button = mt::kUpdatesButton;
-    r.help = core::settings::GameNames(mt::kUpdatesTip);
+    r.label = std::string(game->product) + " " + game->version;
+    r.button = core::lang::Tr(mt::kUpdatesButton);
+    r.help = core::settings::GameNames(core::lang::Tr(mt::kUpdatesTip));
     r.press = &Press;
     r.note = &Note;
     rows.push_back(std::move(r));

@@ -1,7 +1,10 @@
 // See pack.h.
 #include "core/lang/pack.h"
 
+#include "core/hook/site.h"
+#include "core/lang/cjk/utf8.h"
 #include "core/lang/eng_check.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/settings/ini_text.h"
 
@@ -17,12 +20,15 @@ namespace {
 
 constexpr const char *kFolder = "languages";
 constexpr int kMaxFiles = 8;
+constexpr const char *kOurFiles[] = {"common.txt", "game.txt"}; // in the order they are read
+constexpr DWORD kLargestOurs = 4 * 1024 * 1024; // bytes; about 100 times what all our texts take
 
 struct State {
     const GameFile *files = nullptr;
     int count = 0;
     std::string base;    // "" in the game
     std::string current; // the folder in use ("" none)
+    PackInfo info;       // its pack.ini
     // Per file: 0 not asked yet, 1 the language's file is used, -1 the English one.
     int verdict[kMaxFiles] = {};
     std::string path[kMaxFiles]; // the language's file, as handed to the game
@@ -71,8 +77,9 @@ std::string LanguagePath(const std::string &folder, const char *name)
     return g_state.base + kFolder + "\\" + folder + "\\" + name;
 }
 
-// A folder that can be used: a usable name, a usable pack.ini, at least one of the game's files.
-bool FolderUsable(const GameFiles &files, const std::string &folder)
+// A folder that can be used: a usable name, a usable pack.ini, at least one of the game's files (in an encoding the
+// game can show) or of ours.
+bool FolderUsable(const GameFiles &files, const std::string &folder, PackInfo *info)
 {
     if (!FolderNameUsable(folder)) {
         core_log("language: languages\\%s: the folder name can only have letters, digits, '-' and '_'; not used",
@@ -84,18 +91,60 @@ bool FolderUsable(const GameFiles &files, const std::string &folder)
         core_log("language: languages\\%s: no pack.ini; not used", folder.c_str());
         return false;
     }
-    const PackInfo pack = ReadPack(ini, files.game);
+    const PackInfo pack = *info = ReadPack(ini, files.game);
     if (!pack.ok) {
         core_log("language: languages\\%s\\pack.ini: %s; not used", folder.c_str(), pack.why.c_str());
         return false;
     }
-    for (int i = 0; i < files.count; ++i) {
+    if (!pack.gameFilesOk) {
+        core_log("language: languages\\%s\\pack.ini: %s; the game's own files there are not used", folder.c_str(),
+                 pack.gameFilesWhy.c_str());
+    }
+    for (int i = 0; pack.gameFilesOk && i < files.count; ++i) {
         if (Exists(LanguagePath(folder, files.files[i].name))) {
             return true;
         }
     }
-    core_log("language: languages\\%s: none of the game's text files is there; not used", folder.c_str());
+    for (const char *name : kOurFiles) {
+        if (Exists(LanguagePath(folder, name))) {
+            return true;
+        }
+    }
+    core_log("language: languages\\%s: no text file that can be used is there; not used", folder.c_str());
     return false;
+}
+
+// Our own texts of the folder in use.
+void LoadOurs(const unsigned char *letters)
+{
+    std::vector<StringFile> files;
+    for (const char *name : kOurFiles) {
+        const std::string path = LanguagePath(g_state.current, name);
+        WIN32_FILE_ATTRIBUTE_DATA found;
+        if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &found)) {
+            core_log("language: languages\\%s: no %s", g_state.current.c_str(), name);
+            continue;
+        }
+        StringFile file{std::string("languages\\") + g_state.current + "\\" + name, {}};
+        if (found.nFileSizeHigh != 0 || found.nFileSizeLow > kLargestOurs) {
+            core_log("language: %s: too large; not used", file.name.c_str());
+        }
+        else if (!ReadWhole(path, &file.text)) {
+            core_log("language: %s: cannot be read; not used", file.name.c_str());
+        }
+        else {
+            files.push_back(std::move(file));
+        }
+    }
+    if (!files.empty()) {
+        UseStrings(files, letters);
+    }
+}
+
+// value when it is UTF-8, else "".
+std::string Utf8Only(const std::string &value)
+{
+    return cjk::Classify(value) == cjk::Kind::OneByte ? std::string() : value;
 }
 
 } // namespace
@@ -105,8 +154,21 @@ PackInfo ReadPack(const std::string &ini, const char *game)
     std::vector<core::settings::IniLine> lines;
     std::vector<int> invalid;
     core::settings::ReadIni(ini, &lines, &invalid);
-    std::string format, encoding, packGame, name;
+    std::string format, encoding, packGame;
+    PackInfo info;
     for (const core::settings::IniLine &l : lines) {
+        if (SameText(l.section.c_str(), "credits")) {
+            if (SameText(l.key.c_str(), "translators")) {
+                info.translators = Utf8Only(l.value);
+            }
+            else if (SameText(l.key.c_str(), "translators_en")) {
+                info.translatorsEn = Utf8Only(l.value);
+            }
+            else if (SameText(l.key.c_str(), "reviewed_by")) {
+                info.reviewedBy = Utf8Only(l.value);
+            }
+            continue;
+        }
         if (!SameText(l.section.c_str(), "pack")) {
             continue;
         }
@@ -120,22 +182,27 @@ PackInfo ReadPack(const std::string &ini, const char *game)
             packGame = l.value;
         }
         else if (SameText(l.key.c_str(), "name")) {
-            name = l.value;
+            info.name = Utf8Only(l.value);
+        }
+        else if (SameText(l.key.c_str(), "name_en")) {
+            info.nameEn = Utf8Only(l.value);
         }
     }
-    if (format.empty()) {
-        return PackInfo{false, "no [pack] format", name};
-    }
-    if (format != "1") {
-        return PackInfo{false, "format " + format + " is not known to this version", name};
-    }
     if (!encoding.empty() && encoding != "1252" && !SameText(encoding.c_str(), "windows-1252")) {
-        return PackInfo{false, "encoding " + encoding + " cannot be shown (only 1252)", name};
+        info.gameFilesOk = false;
+        info.gameFilesWhy = "encoding " + encoding + " cannot be shown (only 1252)";
     }
-    if (!packGame.empty() && !SameText(packGame.c_str(), game)) {
-        return PackInfo{false, "it is for " + packGame + ", not " + game, name};
+    if (format.empty()) {
+        info.why = "no [pack] format";
     }
-    return PackInfo{true, {}, name};
+    else if (format != "1") {
+        info.why = "format " + format + " is not known to this version";
+    }
+    else if (!packGame.empty() && !SameText(packGame.c_str(), game)) {
+        info.why = "it is for " + packGame + ", not " + game;
+    }
+    info.ok = info.why.empty();
+    return info;
 }
 
 bool FolderNameUsable(const std::string &name)
@@ -172,9 +239,10 @@ int ChooseFolder(const std::vector<std::string> &usable, const std::string &uiLa
     return -1;
 }
 
-void Setup(const GameFiles &files, const std::string &base, const std::string &uiLanguage)
+void Setup(const GameFiles &files, const std::string &base, const std::string &uiLanguage, const unsigned char *letters)
 {
     g_state = State{};
+    UseEnglish();
     g_state.files = files.files;
     g_state.count = files.count < kMaxFiles ? files.count : kMaxFiles;
     g_state.base = base;
@@ -194,9 +262,12 @@ void Setup(const GameFiles &files, const std::string &base, const std::string &u
     } while (FindNextFileA(h, &found));
     FindClose(h);
     std::vector<std::string> usable;
+    std::vector<PackInfo> infos;
     for (const std::string &folder : folders) {
-        if (FolderUsable(files, folder)) {
+        PackInfo info;
+        if (FolderUsable(files, folder, &info)) {
             usable.push_back(folder);
+            infos.push_back(std::move(info));
         }
     }
     if (usable.empty()) {
@@ -210,9 +281,11 @@ void Setup(const GameFiles &files, const std::string &base, const std::string &u
         return;
     }
     g_state.current = usable[static_cast<size_t>(chosen)];
+    g_state.info = infos[static_cast<size_t>(chosen)];
     core_log("language: languages\\%s (of %d usable); each file is checked against the English one when the game "
              "opens it",
              g_state.current.c_str(), static_cast<int>(usable.size()));
+    LoadOurs(letters);
 }
 
 void SetupForGame(const GameFiles &files)
@@ -243,7 +316,7 @@ void SetupForGame(const GameFiles &files)
     if (LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT), name, LOCALE_NAME_MAX_LENGTH, 0) > 0) {
         WideCharToMultiByte(CP_ACP, 0, name, -1, ui, sizeof(ui), nullptr, nullptr);
     }
-    Setup(files, "", ui);
+    Setup(files, "", ui, core::site::At<unsigned char>(files.letters));
 }
 
 const char *Redirect(const char *name)
@@ -260,7 +333,10 @@ const char *Redirect(const char *name)
             const std::string path = LanguagePath(g_state.current, f.name);
             std::string lang, english;
             Verdict v{false, {}};
-            if (!Exists(path)) {
+            if (!g_state.info.gameFilesOk) {
+                v.why = g_state.info.gameFilesWhy;
+            }
+            else if (!Exists(path)) {
                 v.why = "not in the language folder";
             }
             else if (!ReadWhole(path, &lang)) {

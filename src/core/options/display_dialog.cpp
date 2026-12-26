@@ -4,6 +4,7 @@
 #include "core/display/logical_size.h"
 #include "core/display/virtual_display.h"
 #include "core/game.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/settings/settings.h"
 
@@ -12,6 +13,10 @@
 #include <cstring>
 
 namespace core::options::display_dialog {
+
+using core::lang::Format;
+using core::lang::Str;
+using core::lang::Tr;
 namespace {
 
 constexpr int kRowWindow = 0x88, kRowNative = 0xa0, kRowScale = 0xd4, kRowAuto = 0xf6;
@@ -243,24 +248,27 @@ void DrawDialog()
     auto gameText = [&](GameText t, const Item &it) { g.gameText(t, it.x, it.y + kTextDown, it.w, look(it.id)); };
     gameText(core::display::Windowed() ? GameText::FullScreen : GameText::Windowed, ItemOf(kWindowButton));
     gameText(GameText::NativeSize, ItemOf(kNativeButton));
-    char scaling[core::settings::kValueSize], scalingText[48];
+    char scaling[core::settings::kValueSize];
     Value("scaling", scaling);
-    std::snprintf(scalingText, sizeof(scalingText), "Scaling: %s",
-                  std::strcmp(scaling, "sharp_bilinear") == 0 ? "sharp bilinear" : scaling);
+    const std::string scalingText =
+        Format(Str{"dialog.display.scaling", "Scaling: {0}"},
+               std::strcmp(scaling, "sharp_bilinear") == 0
+                   ? Tr(Str{"dialog.display.sharp_bilinear", "sharp bilinear"}) : scaling);
     const struct {
         Id id;
         const char *s;
-    } kOwnText[] = {{k100, "100%"}, {kAuto, "Auto"}, {kScalingButton, scalingText}, {kOk, "OK"}};
+    } kOwnText[] = {{k100, "100%"}, {kAuto, Tr(Str{"dialog.display.auto", "Auto"})},
+                    {kScalingButton, scalingText.c_str()}, {kOk, Tr(Str{"dialog.ok", "OK"})}};
     for (const auto &o : kOwnText) {
         const Item &it = ItemOf(o.id);
         g.text(o.s, it.x, it.y + kTextDown, it.w, look(it.id));
     }
     gameText(GameText::Cancel, ItemOf(kCancelButton));
-    char line1[48], line2[48];
+    std::string line1, line2;
     const int scale = ScaleSetting();
-    StatusLines(w, h, Scaled(), scale, EffectiveScale(scale), line1, sizeof(line1), line2, sizeof(line2));
-    g.text(line1, kLeft, kStatusY, kWidth, TextLook::Status);
-    g.text(line2, kLeft, kRowScale + kArrowTextDown, kScaleTextWidth, TextLook::Status);
+    StatusLines(w, h, Scaled(), scale, EffectiveScale(scale), &line1, &line2);
+    g.text(line1.c_str(), kLeft, kStatusY, kWidth, TextLook::Status);
+    g.text(line2.c_str(), kLeft, kRowScale + kArrowTextDown, kScaleTextWidth, TextLook::Status);
     g.endDraw();
 }
 
@@ -331,18 +339,18 @@ int StepScale(int current, int dir, int nativeW, int nativeH, int minW, int minH
     return next;
 }
 
-void StatusLines(int screenW, int screenH, bool scaled, int scale, int effectiveScale, char *line1, int size1,
-                 char *line2, int size2)
+void StatusLines(int screenW, int screenH, bool scaled, int scale, int effectiveScale, std::string *line1,
+                 std::string *line2)
 {
-    std::snprintf(line1, size1, "Resolution: %d x %d", screenW, screenH);
+    *line1 = Format(Str{"dialog.display.resolution", "Resolution: {0} x {1}"}, screenW, screenH);
     if (!scaled) {
-        std::snprintf(line2, size2, "Display scale: off");
+        *line2 = Tr(Str{"dialog.display.scale_off", "Display scale: off"});
     }
     else if (scale == 0) {
-        std::snprintf(line2, size2, "Display scale: Auto (%d%%)", effectiveScale);
+        *line2 = Format(Str{"dialog.display.scale_auto", "Display scale: Auto ({0}%)"}, effectiveScale);
     }
     else {
-        std::snprintf(line2, size2, "Display scale: %d%%", effectiveScale);
+        *line2 = Format(Str{"dialog.display.scale", "Display scale: {0}%"}, effectiveScale);
     }
 }
 

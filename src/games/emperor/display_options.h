@@ -19,4 +19,7 @@ bool Attach();
 // back.
 void OnLoop();
 
+// For the offline test: the dialog drawn once with the game's functions (fakes there), without Attach's checks.
+bool DrawForTest();
+
 } // namespace emperor::display_options

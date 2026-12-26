@@ -3,12 +3,11 @@
 
 #include "core/options/menu_text.h"
 
-#include <cstdio>
-
 namespace core::ui::side_rows {
 namespace {
 
 namespace mt = core::options::menu_text;
+using core::lang::Tr;
 
 constexpr int kMostMonths = 600;
 
@@ -147,13 +146,6 @@ Layout Choose(const Data &data, const Look &look, int width, int room, const Mea
     return Layout{};
 }
 
-std::string Number(const char *format, int n)
-{
-    char s[64];
-    std::snprintf(s, sizeof(s), format, n);
-    return s;
-}
-
 bool Unemployed(int unemployed, int percent, int needed, Row *out)
 {
     *out = Row{};
@@ -161,12 +153,10 @@ bool Unemployed(int unemployed, int percent, int needed, Row *out)
         return false;
     }
     if (needed > 0) { // the games never have both
-        *out = Row{mt::kSideWorkersNeeded, Number("%d", needed)};
+        *out = Row{Tr(mt::kSideWorkersNeeded), std::to_string(needed)};
         return true;
     }
-    char value[64];
-    std::snprintf(value, sizeof(value), mt::kSideUnemployedValue, unemployed, percent);
-    *out = Row{mt::kSideUnemployed, value};
+    *out = Row{Tr(mt::kSideUnemployed), core::lang::Format(mt::kSideUnemployedValue, unemployed, percent)};
     return true;
 }
 
@@ -177,13 +167,14 @@ bool Army(int attackers, int months, Row *out)
         return false;
     }
     if (attackers > 0) {
-        *out = Row{mt::kSideEnemiesAttacking, {}, true, false};
+        *out = Row{Tr(mt::kSideEnemiesAttacking), {}, true, false};
     }
     else if (months > 0) {
-        *out = Row{mt::kSideEnemyArmy, months == 1 ? std::string(mt::kSideOneMonth) : Number(mt::kSideMonths, months)};
+        *out = Row{Tr(mt::kSideEnemyArmy),
+                   months == 1 ? std::string(Tr(mt::kSideOneMonth)) : core::lang::Format(mt::kSideMonths, months)};
     }
     else {
-        *out = Row{mt::kSideNoThreats, {}};
+        *out = Row{Tr(mt::kSideNoThreats), {}};
     }
     return true;
 }

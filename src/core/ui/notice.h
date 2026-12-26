@@ -6,6 +6,10 @@
 // a fault switched it off, Post shows the text on our own caption line (core/output SetNotice) instead.
 #pragma once
 
+#include "core/lang/strings.h"
+
+#include <string>
+
 namespace core::ui::notice {
 
 // The longest text kept, with its terminating zero (the games' boxes hold 99 characters).
@@ -16,23 +20,23 @@ constexpr int kTextSize = 100;
 // name).
 extern const char *const kShadowDifferenceFormat, *const kShadowFaultFormat, *const kShadowOutsideFormat;
 
-// The zoom box's text (printf format with the zoom in percent); the same in every game.
-extern const char *const kZoomFormat;
+// The zoom box's text ({0}: the zoom in percent); the same in every game.
+extern const core::lang::Str kZoomFormat;
 // The city and minimap pictures' texts (core/capture/city_picture); the same in every game.
-extern const char *const kCityPictureSaved, *const kMinimapPictureSaved, *const kPictureNotSaved, *const kPictureBusy,
-    *const kPictureOnlyCity, *const kPictureUnavailable, *const kPictureNoMemory, *const kPictureClosePanel;
+extern const core::lang::Str kCityPictureSaved, kMinimapPictureSaved, kPictureNotSaved, kPictureBusy,
+    kPictureOnlyCity, kPictureUnavailable, kPictureNoMemory, kPictureClosePanel;
 
 // A city with more than the game's save file holds was not saved (only a test run can have one).
-extern const char *const kCityTooLargeToSave;
+extern const core::lang::Str kCityTooLargeToSave;
 // Our save files (core/save/svx): a save that could not be written (the old file stays); a colony's parent city that
 // could not be written while it is the city in memory (two notices, one after the other), or that cannot be read (then
 // saving again does not help, an earlier save has it with it); and why a save was not opened (also the save window's
 // line for such a file): the city needs more than the game's counts and the larger tables are not there in this run, a
 // newer version wrote it, it does not check out, a file the reading needs could not be written, the file could not be
 // opened or read, or our reader is off in this run.
-extern const char *const kGameNotSaved, *const kParentNotSaved, *const kParentStayHere, *const kParentNotRead,
-    *const kSaveNeedsLargerLimits, *const kSaveFromNewerVersion, *const kSaveDamaged, *const kSaveDiskFull,
-    *const kSaveInUse, *const kSaveRestart;
+extern const core::lang::Str kGameNotSaved, kParentNotSaved, kParentStayHere, kParentNotRead,
+    kSaveNeedsLargerLimits, kSaveFromNewerVersion, kSaveDamaged, kSaveDiskFull,
+    kSaveInUse, kSaveRestart;
 
 // What the game layer does on the game thread. Every field is given; there are no defaults.
 struct Game {
@@ -48,10 +52,10 @@ struct Game {
 
     const char *logPrefix; // e.g. "notice" or "zeus: notice"
     Red red;
-    // A new box with this text (at most kTextSize - 1 characters, UTF-8); red: an error or something to do first. No
+    // A new box with this text (in the game's bytes, at most kTextSize - 1); red: an error or something to do first. No
     // box when there is no room or the game shows none now (the text is in the log already).
     void (*newBox)(const char *text, bool red);
-    // The zoom box: made once, then rewritten in place while the zoom changes (kZoomFormat).
+    // The zoom box: made once, then rewritten in place while the zoom changes (ZoomText).
     void (*zoomBox)(int percent);
     // The game keeps its boxes on this frame's screen. Off it (a building's window, a message, a dialog...) the game
     // clears every box on every frame, so our texts wait until it is true again (at most kHoldMs).
@@ -81,10 +85,15 @@ void SetLogPrefix(const char *prefix);
 // Guarded: a fault switches this off (logged) and Post goes back to the caption line.
 void OnFrame();
 
-// Any thread: shows text in a notice box at the next game frame that shows the boxes (at most 4 waiting, longer texts
-// cut to 99 characters). A text that is waiting already is not added again. red: as the game shows errors and what
-// needs attention, where it has such a font.
+// Any thread: shows text (UTF-8) in a notice box at the next game frame that shows the boxes (at most 4 waiting, longer
+// texts cut to 99 of the game's characters). A text that is waiting already is not added again. red: as the game shows
+// errors and what needs attention, where it has such a font. One of our texts: shown in the language now, in English in
+// the log.
 void Post(const char *text, bool red = false);
+void Post(const core::lang::Str &text, bool red = false);
+
+// The zoom box's text in the game's bytes, at most kTextSize - 1.
+std::string ZoomText(int percent);
 
 // Game thread, from the game layer's box: something of the game's faulted where the game layer guarded it (and put
 // back what it had set); our notices are switched off as after a fault in OnFrame (logged with why).

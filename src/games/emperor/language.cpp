@@ -22,7 +22,9 @@ const GameFile kFiles[] = {
     {"EmperorMM.eng", FileKind::Messages},
     {"Model\\EmperorEventmsg.txt", FileKind::Keyed},
 };
-const core::lang::GameFiles kGameFiles{"emperor", kFiles, static_cast<int>(sizeof(kFiles) / sizeof(kFiles[0]))};
+constexpr DWORD kGlyphMap = 0x8549cc; // the letter table (below)
+const core::lang::GameFiles kGameFiles{"emperor", kFiles, static_cast<int>(sizeof(kFiles) / sizeof(kFiles[0])),
+                                       kGlyphMap};
 
 // The accented letters (core/lang/glyphs.h). The four functions, __cdecl, the font being its first image's number
 // (a letter's image = font + table value - 1): text_draw_glyph(font, character - 0x20, x, y) and the rich text's
@@ -36,7 +38,6 @@ const core::lang::glyphs::Sites kGlyphSites{kDrawGlyph, kRichDrawGlyph, kTextWid
 
 // font_char_map as the code reads it: 0x8549cc (character - 0x20). Its letters are right for the fonts' common
 // order; only the fonts' switches.
-constexpr DWORD kGlyphMap = 0x8549cc;
 
 // The fonts: China_Fonts groups 1 .. 0x1d, a font's number being image_get_id(0x1e00 + group) (__thiscall, this =
 // the image manager 0x1c42130, ret 4; the game's own calls for its fonts, e.g. 0x1e1c). Which pairs each has the

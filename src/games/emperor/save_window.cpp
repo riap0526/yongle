@@ -6,6 +6,7 @@
 
 #include "core/diag/guard.h"
 #include "core/display/resolution_switch.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/menu_text.h"
 #include "core/options/save_host.h"
@@ -28,6 +29,7 @@ namespace {
 
 namespace co = core::options;
 namespace sh = core::options::save_host;
+using core::lang::Tr;
 using core::site::At;
 
 // The File menu's Load / Save / Delete game (__cdecl, no arguments): each lists the saves folder, sets game_screen
@@ -315,9 +317,9 @@ void AfterBriefing()
 {
     emperor::save_svx::RefusedSave r;
     if (emperor::save_svx::TakeNoCity(&r)) {
-        g_noCity = {!r.text                                   ? co::menu_text::kMissionMissingCity
-                    : r.text == core::ui::notice::kSaveDamaged ? co::menu_text::kMissionDamagedCity
-                                                               : r.text,
+        g_noCity = {!r.text                                       ? Tr(co::menu_text::kMissionMissingCity)
+                    : r.text == Tr(core::ui::notice::kSaveDamaged) ? Tr(co::menu_text::kMissionDamagedCity)
+                                                                   : r.text,
                     r.text, {}};
         g_noCity.drawn.Start();
         return;
@@ -331,7 +333,7 @@ void AfterBriefing()
     }
     const auto now = std::exchange(g_noCity, {});
     core_log("save window: a mission did not start: %s", tell ? "the reason in the game's box" : "no box");
-    if (tell && Tell(Reason{0, now.text, co::menu_text::kMissionCant})) {
+    if (tell && Tell(Reason{0, now.text, Tr(co::menu_text::kMissionCant)})) {
         return;
     }
     if (tell) {
@@ -380,10 +382,10 @@ void AfterWin()
     if (!g_notKept.drawn.Ready()) {
         return;
     }
-    const char *text = g_notKept.restart ? co::menu_text::kCityNotKeptRestart : co::menu_text::kCityNotKept;
+    const char *text = Tr(g_notKept.restart ? co::menu_text::kCityNotKeptRestart : co::menu_text::kCityNotKept);
     g_notKept = {};
     core_log("save window: the city was not kept for a later mission: the game's box over screen 0x%02x", screen);
-    if (!Tell(Reason{0, text, co::menu_text::kCityNotKeptTitle})) {
+    if (!Tell(Reason{0, text, Tr(co::menu_text::kCityNotKeptTitle)})) {
         *kScreen = screen;
         *kRedraw = 1;
         core_log("save window: the box could not be shown: a notice");

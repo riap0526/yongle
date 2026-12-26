@@ -1,6 +1,7 @@
 #include "core/options/save_host.h"
 
 #include "core/diag/guard.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/menu_text.h"
 #include "core/save/replace.h"
@@ -23,6 +24,7 @@ namespace {
 namespace mt = core::options::menu_text;
 namespace sf = core::options::save_files;
 namespace cs = core::settings;
+using core::lang::Tr;
 
 const SaveGame *g_game = nullptr;
 bool g_attached = false;
@@ -281,10 +283,11 @@ void ClipboardSet(const std::wstring &text)
 std::string Thousands(int v)
 {
     const std::string digits = std::to_string(v < 0 ? -static_cast<long long>(v) : static_cast<long long>(v));
+    const char *const separator = Tr(mt::kThousands);
     std::string out;
     for (size_t i = 0; i < digits.size(); ++i) {
         if (i > 0 && (digits.size() - i) % 3 == 0) {
-            out += mt::kThousands;
+            out += separator;
         }
         out += digits[i];
     }
@@ -314,13 +317,11 @@ void UpdatePreviewNow(void *)
         if (!d->wordsMade) {
             d->wordsMade = true;
             const save_preview::Preview &p = d->preview;
-            std::string campaign = p.campaign;
+            std::string campaign = p.campaign; // the game layer makes UTF-8 of it
             g_preview->words(p, &d->city, &d->date, &campaign);
             d->level = campaign;
             if (p.mission > 0 && !campaign.empty()) {
-                char line[256];
-                std::snprintf(line, sizeof line, mt::kSaveMission, campaign.c_str(), p.mission);
-                d->level = line;
+                d->level = core::lang::Format(mt::kSaveMission, campaign, p.mission);
             }
             d->population = Thousands(p.population);
             d->funds = Thousands(p.funds);
@@ -383,21 +384,21 @@ void OpenNow(void *p)
 {
     const OpenArgs &a = *static_cast<const OpenArgs *>(p);
     SaveTexts t;
-    t.action[0] = mt::kSaveSave;
-    t.action[1] = mt::kSaveLoad;
-    t.action[2] = mt::kSaveDelete;
-    t.cancel = mt::kSaveCancel;
-    t.sortNewest = mt::kSortNewest;
-    t.sortName = mt::kSortName;
-    t.filter = mt::kSaveFilter;
-    t.newFile = mt::kSaveNewFile;
-    t.saved = mt::kSaved;
-    t.notOpenable = mt::kSaveNotOpenable;
-    t.reading = mt::kSaveReading;
-    t.noPreview = mt::kSaveNoPreview;
-    t.population = mt::kSavePopulation;
-    t.funds = mt::kSaveFunds;
-    t.exportAction = mt::kSaveExport;
+    t.action[0] = Tr(mt::kSaveSave);
+    t.action[1] = Tr(mt::kSaveLoad);
+    t.action[2] = Tr(mt::kSaveDelete);
+    t.cancel = Tr(mt::kSaveCancel);
+    t.sortNewest = Tr(mt::kSortNewest);
+    t.sortName = Tr(mt::kSortName);
+    t.filter = Tr(mt::kSaveFilter);
+    t.newFile = Tr(mt::kSaveNewFile);
+    t.saved = Tr(mt::kSaved);
+    t.notOpenable = Tr(mt::kSaveNotOpenable);
+    t.reading = Tr(mt::kSaveReading);
+    t.noPreview = Tr(mt::kSaveNoPreview);
+    t.population = Tr(mt::kSavePopulation);
+    t.funds = Tr(mt::kSaveFunds);
+    t.exportAction = Tr(mt::kSaveExport);
     g_game->texts(&t);
     g_window.SetTexts(t);
     g_window.SetClipboard(Clipboard{&ClipboardGet, &ClipboardSet});
@@ -486,7 +487,7 @@ void Delete(const std::string &file)
     }
     core_log("save window: %s not deleted (%s)", path.c_str(),
              r == sf::Removed::NoRecycleBin ? "the drive has no Recycle Bin" : "the delete failed");
-    g_window.ShowMessage(r == sf::Removed::NoRecycleBin ? mt::kSaveNoRecycleBin : mt::kSaveNotDeleted);
+    g_window.ShowMessage(Tr(r == sf::Removed::NoRecycleBin ? mt::kSaveNoRecycleBin : mt::kSaveNotDeleted));
     g_window.SetFiles(Files());
 }
 
@@ -500,11 +501,11 @@ const char *ExportNote(Exportable r)
 {
     switch (r) {
     case Exportable::Yes: return "";
-    case Exportable::WentPast: return mt::kExportWentPast;
-    case Exportable::HomeWentPast: return mt::kExportHomeWentPast;
-    case Exportable::HomeTooLarge: return mt::kExportHomeTooLarge;
-    case Exportable::HomeMissing: return mt::kExportHomeMissing;
-    default: return mt::kExportDamaged;
+    case Exportable::WentPast: return Tr(mt::kExportWentPast);
+    case Exportable::HomeWentPast: return Tr(mt::kExportHomeWentPast);
+    case Exportable::HomeTooLarge: return Tr(mt::kExportHomeTooLarge);
+    case Exportable::HomeMissing: return Tr(mt::kExportHomeMissing);
+    default: return Tr(mt::kExportDamaged);
     }
 }
 
@@ -673,18 +674,18 @@ void RunExport(const Pending &p)
         core_log("save window: %s not exported (%s)", p.file.c_str(),
                  r.why.empty() ? "the player declined to replace the .sav" : r.why.c_str());
         o.exportFailed = !r.why.empty();
-        o.exported = o.exportFailed ? mt::kExportFailed : "";
+        o.exported = o.exportFailed ? Tr(mt::kExportFailed) : "";
     }
     else {
         ExportArgs a;
         a.path = Folder() + p.file;
         a.target = Folder() + p.name + ".sav";
         if (ExportFileGuarded(&a)) {
-            o.exported = a.recycled ? mt::kExportedRecycled : mt::kExported;
+            o.exported = Tr(a.recycled ? mt::kExportedRecycled : mt::kExported);
         }
         else {
             core_log("save window: %s NOT exported: %s", a.path.c_str(), a.why.c_str());
-            o.exported = a.notRecycled ? mt::kExportNotRecycled : mt::kExportFailed;
+            o.exported = Tr(a.notRecycled ? mt::kExportNotRecycled : mt::kExportFailed);
             o.exportFailed = true;
         }
     }
@@ -867,14 +868,8 @@ std::wstring GameFolder()
 
 std::string DateText(const std::string &month, int year, const std::string &before, const std::string &after)
 {
-    char line[256];
-    if (year < 0) {
-        std::snprintf(line, sizeof line, mt::kSaveDateBefore, month.c_str(), -year, before.c_str());
-    }
-    else {
-        std::snprintf(line, sizeof line, mt::kSaveDateAfter, month.c_str(), after.c_str(), year);
-    }
-    return line;
+    return year < 0 ? core::lang::Format(mt::kSaveDateBefore, month, -year, before)
+                    : core::lang::Format(mt::kSaveDateAfter, month, after, year);
 }
 
 void AttachPreview(const PreviewGame &game)

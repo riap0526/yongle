@@ -4,11 +4,14 @@
 
 #include "core/diag/guard.h"
 #include "core/display/virtual_display.h"
+#include "core/lang/convert.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/ui/hotkey.h"
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace core::input::keys {
 
@@ -37,9 +40,9 @@ namespace {
 constexpr int kMaxActions = 96;
 
 // The pause banner with the player's keys (the game's own words: "Game paused ('P' key continues)").
-const char *const kPausedOneKey = "Game paused ('%s' key continues)";
-const char *const kPausedTwoKeys = "Game paused ('%s' or '%s' key continues)";
-const char *const kPausedNoKey = "Game paused";
+const core::lang::Str kPausedOneKey{"banner.paused_one_key", "Game paused ('{0}' key continues)"};
+const core::lang::Str kPausedTwoKeys{"banner.paused_two_keys", "Game paused ('{0}' or '{1}' key continues)"};
+const core::lang::Str kPausedNoKey{"banner.paused_no_key", "Game paused"};
 
 unsigned RealHeldMods()
 {
@@ -299,15 +302,10 @@ const char *PauseText()
         char k1[40] = "", k2[40] = "";
         if (g_keys[a][0].vk != 0) core::ui::FormatHotkeyShown(g_keys[a][0], k1, sizeof(k1));
         if (g_keys[a][1].vk != 0) core::ui::FormatHotkeyShown(g_keys[a][1], k2, sizeof(k2));
-        if (!k1[0] && !k2[0]) {
-            return kPausedNoKey;
-        }
-        if (k1[0] && k2[0]) {
-            std::snprintf(text, sizeof(text), kPausedTwoKeys, k1, k2);
-        }
-        else {
-            std::snprintf(text, sizeof(text), kPausedOneKey, k1[0] ? k1 : k2);
-        }
+        const std::string shown = !k1[0] && !k2[0] ? core::lang::Tr(kPausedNoKey)
+                                  : k1[0] && k2[0] ? core::lang::Format(kPausedTwoKeys, k1, k2)
+                                                   : core::lang::Format(kPausedOneKey, k1[0] ? k1 : k2);
+        std::snprintf(text, sizeof(text), "%s", core::lang::ForGame(shown.c_str()).Get());
         return text;
     }
     return nullptr;

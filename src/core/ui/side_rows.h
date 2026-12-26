@@ -84,7 +84,4 @@ bool Unemployed(int unemployed, int percent, int needed, Row *out);
 // months: until the nearest army the game has told of (0: none); attackers: the enemy's soldiers in the city.
 bool Army(int attackers, int months, Row *out);
 
-// printf format with one number, as a string.
-std::string Number(const char *format, int n);
-
 } // namespace core::ui::side_rows

@@ -155,6 +155,12 @@ void LastSaveResult(char *out, size_t size);
 // players that both games share (core/options/option_text, core/options/menu_text).
 std::string GameNames(const char *text);
 
+// A setting's name, help text and unit in the language now, for the windows drawn with the game's fonts (their keys:
+// setting.<section>.<key>.name, .help, .unit); "" when it has none. The debug panel shows the English (Get).
+std::string Label(int index);
+std::string Help(int index);
+std::string Unit(int index);
+
 // One line for the log: "display.backend=emulated display.scaling=sharp_bilinear ..."
 void Describe(char *out, size_t size);
 

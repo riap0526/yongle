@@ -50,6 +50,10 @@ void Post(const char *text, bool)
     g_notice = text;
     SaveSvxNotice(text);
 }
+void Post(const core::lang::Str &text, bool red)
+{
+    Post(core::lang::Tr(text), red);
+}
 } // namespace core::ui::notice
 
 extern "C" { // games/emperor/larger_tables: the detour at 0x4e1f61 and where it goes on
@@ -791,7 +795,7 @@ void SavingAndLoading()
     Check(!g_seen.real && g_seen.length == 2000, "saving: the figure list written as a copy of 2,000 slots");
     Building(4000) = 1;
     lt::BuildingSerializeForTest(buildings, nullptr, Archive(true));
-    Check(g_seen.real && g_seen.length == 16000 && g_notice == core::ui::notice::kCityTooLargeToSave,
+    Check(g_seen.real && g_seen.length == 16000 && g_notice == core::ui::notice::kCityTooLargeToSave.english,
           "saving: slot 4,000 in use: written whole (not cut), and the player told");
     Building(4000) = 0;
     Building(3999) = 1;
@@ -915,7 +919,7 @@ void SaveCheck()
         g_saves = 0;
         g_notice = nullptr;
         const int r = lt::SaveGameForTest(&FakeSave, "a.sav");
-        Check(r == 1 && g_saves == 0 && lt::LastSaveRefused() && g_notice == core::ui::notice::kCityTooLargeToSave,
+        Check(r == 1 && g_saves == 0 && lt::LastSaveRefused() && g_notice == core::ui::notice::kCityTooLargeToSave.english,
               c.what);
         c.undo();
     }

@@ -7,6 +7,7 @@
 #include "core/config.h"
 #include "core/diag/guard.h"
 #include "core/game.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/settings/settings.h"
 
@@ -78,6 +79,43 @@ bool FaultOn250(int, const char *v, bool initial)
 bool Refuse(int, const char *, bool initial)
 {
     return initial; // "cannot change while the game runs"
+}
+
+// A setting's texts in a language: asked for by section, key and part, the game's names filled in after the translation
+// was chosen. What was registered keeps its English and its pointers (the panel and other threads hold on to them).
+std::string g_askedKey, g_askedEnglish;
+void Translations()
+{
+    cs::Item it{};
+    it.section = "names";
+    it.key = "test";
+    it.label = "{product}'s size";
+    it.help = "Written to {ini}.";
+    it.unit = "px";
+    it.type = cs::Type::Bool;
+    it.defaultValue = "on";
+    const int i = cs::Register(it);
+    const std::string product = core_game()->product, ini = core_game()->ini_file_utf8;
+    Check(i >= 0 && cs::Label(i) == product + "'s size" && cs::Help(i) == "Written to " + ini + "." && cs::Unit(i) == "px",
+          "texts: no language: the English, the game's names filled in");
+    const char *const label = cs::Get(i).label, *const help = cs::Get(i).help;
+    const std::string english = label;
+    core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+        g_askedKey = s.key;
+        g_askedEnglish = s.english;
+        return std::strcmp(s.key, "setting.names.test.name") == 0 ? "La taille de {product} \xc3\xa9" : s.english;
+    });
+    Check(cs::Label(i) == "La taille de " + product + " \xc3\xa9", "texts: a translation, the game's name in its place");
+    Check(g_askedKey == "setting.names.test.name" && g_askedEnglish == "{product}'s size",
+          "texts: asked for with the English as it was registered");
+    Check(cs::Help(i) == "Written to " + ini + "." && g_askedKey == "setting.names.test.help", "texts: the help's key");
+    cs::Unit(i);
+    Check(g_askedKey == "setting.names.test.unit", "texts: the unit's key");
+    Check(cs::Get(i).label == label && cs::Get(i).help == help && english == label,
+          "texts: the pointers given out before the language stay, with the English");
+    core::lang::g_lookup.store(nullptr);
+    Check(cs::Label(i) == english && cs::Get(i).label == label, "texts: back to English");
+    Check(cs::Label(-1).empty() && cs::Help(100000).empty(), "texts: no such setting: none");
 }
 
 } // namespace
@@ -460,6 +498,7 @@ int main()
         cs::SetTemplate(nullptr);
     }
 
+    Translations();
     std::printf("RESULT: %s (%d failure(s))\n", g_failures ? "FAIL" : "PASS", g_failures);
     return g_failures ? 1 : 0;
 }

@@ -102,12 +102,16 @@ int main()
     core::exe::Sha256File(self, mine, &size);
     g_info.exe_sha256 = mine;
     core_game_set(&g_info);
-    Check(core::exe::Check() && core::exe::Tested() && core::output::g_notice.empty(),
+    const bool tested = core::exe::Check() && core::exe::Tested();
+    core::exe::TellUntested();
+    Check(tested && core::output::g_notice.empty(),
           "the tested exe: true, no notice");
     Check(LogContains("SHA-256 ") && LogContains(mine) && LogContains("this is the English test.exe 1.0"),
           "log: its size, time stamp and SHA-256, and that it is the tested one");
     g_info.exe_sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
     Check(!core::exe::Check() && !core::exe::Tested(), "another SHA-256: false");
+    Check(core::output::g_notice.empty(), "no notice yet: the language is not chosen");
+    core::exe::TellUntested();
     Check(core::output::g_notice == "Untested test_exe_identity.exe: Tester was made for the English test.exe 1.0. "
                                     "With a patched exe, some features may not work." &&
               core::output::g_noticeMs == 20000,

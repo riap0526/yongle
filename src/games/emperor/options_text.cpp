@@ -8,6 +8,8 @@
 #include <windows.h>
 
 namespace emperor::options_text {
+
+using core::lang::Str;
 namespace {
 
 #define CHOICES(name, ...) const ChoiceText name[] = {__VA_ARGS__}
@@ -64,16 +66,20 @@ const Text kTexts[] = {
      nullptr, 0, false, "Auto defend"},
 };
 
+const Str kGameKeyUses{"hotkeys.game_key_uses", "The game also uses this key; it no longer reaches the game."};
+const Str kGameKeyReacts{"hotkeys.game_key_reacts", "The game also reacts to this key itself."};
+
 #undef CHOICES
 #undef N
 
 } // namespace
 
-const char *const kOptionsTitle = "Yongle options";
+const Str kOptionsTitle{"options.title", "Yongle options"};
 
 // The box the main menu's Multiplayer Scenarios opens (games/emperor/mp_entry); the game draws its text on one line.
-const char *const kMainMenuMultiplayerTitle = "Multiplayer";
-const char *const kMainMenuMultiplayerText = "Multiplayer games are currently not supported with Yongle.";
+const Str kMainMenuMultiplayerTitle{"menu.main_menu_multiplayer_title", "Multiplayer"};
+const Str kMainMenuMultiplayerText{"menu.main_menu_multiplayer_text",
+    "Multiplayer games are currently not supported with Yongle."};
 
 void Register()
 {
@@ -86,10 +92,10 @@ const char *GameKeyNote(unsigned vk, unsigned mods)
     using core::ui::kModAlt;
     using core::ui::kModCtrl;
     if (mods == kModAlt && ((vk >= '1' && vk <= '5') || vk == 'T')) {
-        return "The game also uses this key; it no longer reaches the game.";
+        return core::lang::Tr(kGameKeyUses);
     }
     if (mods == (kModCtrl | kModAlt) && vk == 'C') {
-        return "The game also uses this key; it no longer reaches the game.";
+        return core::lang::Tr(kGameKeyUses);
     }
     if ((vk == VK_INSERT || vk == VK_DELETE) && mods == 0) {
         // Only for typing in the game (Insert: insert / overwrite; Delete: deleting, and closing the
@@ -97,14 +103,14 @@ const char *GameKeyNote(unsigned vk, unsigned mods)
         return nullptr;
     }
     if (vk == VK_F2 || vk == VK_F5 || vk == VK_F6 || vk == 'R') {
-        return "The game also reacts to this key itself.";
+        return core::lang::Tr(kGameKeyReacts);
     }
     if ((mods & (kModCtrl | kModAlt)) == 0) {
         const bool used = (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') || (vk >= VK_F1 && vk <= VK_F9) ||
                           vk == VK_SPACE || vk == VK_TAB || vk == VK_HOME || vk == VK_END || vk == VK_PRIOR ||
                           vk == VK_NEXT || vk == VK_NUMPAD2;
         if (used) {
-            return "The game also uses this key; it no longer reaches the game.";
+            return core::lang::Tr(kGameKeyUses);
         }
     }
     return nullptr;

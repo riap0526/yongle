@@ -2,6 +2,7 @@
 
 #include "core/diag/guard.h"
 #include "core/display/tile_layout.h"
+#include "core/lang/convert.h"
 #include "core/log.h"
 #include "core/options/game_options.h"
 #include "core/options/save_minimap.h"
@@ -33,6 +34,7 @@ namespace {
 namespace co = core::options;
 namespace pm = core::options::pause_menu;
 namespace sr = core::options::setting_rows;
+using core::lang::Str;
 namespace oh = core::options::options_host;
 namespace ot = emperor::options_text;
 namespace oo = emperor::options_original;
@@ -40,6 +42,8 @@ namespace go = core::options::game_options;
 namespace tl = core::display::tiles;
 using sr::Add;
 using sr::Header;
+using sr::NewCategory;
+using sr::NewPage;
 using sr::Resolve;
 using sr::ShownIf;
 using sr::Toggle;
@@ -172,10 +176,16 @@ public:
     // screenshots: every font, every row 3 pixels above the mockup).
     void Text(const char *t, int x, int y, co::Font f) override
     {
-        Function<TextDraw_fn>(kTextDraw)(t, ox + x, oy + y + kTextDown, FontId(f), 0, 0);
+        NameText(core::lang::ForGame(t).Get(), x, y, f);
     }
     static constexpr int kTextDown = 3;
-    int TextWidth(const char *t, co::Font f) override { return Function<TextWidth_fn>(kTextWidth)(t, FontId(f)); }
+    int TextWidth(const char *t, co::Font f) override { return NameTextWidth(core::lang::ForGame(t).Get(), f); }
+    // A file's name: its bytes as they are.
+    void NameText(const char *t, int x, int y, co::Font f) override
+    {
+        Function<TextDraw_fn>(kTextDraw)(t, ox + x, oy + y + kTextDown, FontId(f), 0, 0);
+    }
+    int NameTextWidth(const char *t, co::Font f) override { return Function<TextWidth_fn>(kTextWidth)(t, FontId(f)); }
     void TipBox(int x, int y, int w, int h) override // tooltip_draw 0x50f9e9..0x50fa40
     {
         bool rgb565 = *kColourMode == 2;
@@ -209,9 +219,9 @@ public:
 
 std::vector<co::Page> BuildPages()
 {
-    co::Page general{"General", {}};
+    co::Page general = NewPage(Str{"options.page.general", "General"});
     {
-        co::Category c{"General", {}};
+        co::Category c = NewCategory(Str{"options.category.general", "General"});
         Add(c.rows, "ui", "intro_movie");
         Add(c.rows, "ui", "info_window");
         Add(c.rows, "ui", "minimap_picture_scale");
@@ -219,16 +229,16 @@ std::vector<co::Page> BuildPages()
         general.categories.push_back(std::move(c));
     }
     {
-        co::Category c{"Interface", {}};
+        co::Category c = NewCategory(Str{"options.category.interface", "Interface"});
         Add(c.rows, "ui", "side_extras");
         general.categories.push_back(std::move(c));
     }
     {
-        co::Category c{"Speed", {}};
+        co::Category c = NewCategory(Str{"options.category.speed", "Speed"});
         if (!sr::Dry()) go::SpeedRows(c.rows);
         Add(c.rows, "gameplay", "keep_speed");
         Add(c.rows, "gameplay", "full_speed");
-        Header(c.rows, "Scrolling");
+        Header(c.rows, Str{"options.header.scrolling", "Scrolling"});
         Add(c.rows, "gameplay", "simulate_while_scrolling");
         Add(c.rows, "gameplay", "smooth_scroll");
         Add(c.rows, "gameplay", "drag_scroll");
@@ -239,14 +249,14 @@ std::vector<co::Page> BuildPages()
         // Only while a city is played by one player (games/emperor/options_original's InCity, SinglePlayer): in the
         // menus the next mission's choice overrides it, the briefing would reset the starting money, and a
         // multiplayer game keeps both over the network.
-        co::Category c{ot::kCategoryDifficulty, {}};
+        co::Category c = NewCategory(ot::kCategoryDifficulty);
         if (!sr::Dry()) go::DifficultyRows(c.rows);
         if (!c.rows.empty()) {
             general.categories.push_back(std::move(c));
         }
     }
     {
-        co::Category c{"Autosave", {}};
+        co::Category c = NewCategory(Str{"options.category.autosave", "Autosave"});
         if (!sr::Dry()) go::AutosaveRows(c.rows);
         Add(c.rows, "gameplay", "autosave_interval");
         Add(c.rows, "gameplay", "autosave_count");
@@ -256,16 +266,16 @@ std::vector<co::Page> BuildPages()
     }
     {
         // Ours first (the whole list), then the game's own kinds of messages when the window shows them.
-        co::Category c{ot::kCategoryMessages, {}};
+        co::Category c = NewCategory(ot::kCategoryMessages);
         Add(c.rows, "gameplay", "message_list_full");
         if (!sr::Dry()) go::MessageRows(c.rows);
         if (!c.rows.empty()) {
             general.categories.push_back(std::move(c));
         }
     }
-    co::Page display{"Video", {}};
+    co::Page display = NewPage(Str{"options.page.video", "Video"});
     {
-        co::Category c{"Display", {}}; // once "Screen" (Display, as modern games call it)
+        co::Category c = NewCategory(Str{"options.category.display", "Display"}); // once "Screen" (Display, as modern games call it)
         Add(c.rows, "video", "window");
         Add(c.rows, "video", "resolution");
         Add(c.rows, "video", "scale");
@@ -277,34 +287,35 @@ std::vector<co::Page> BuildPages()
         display.categories.push_back(std::move(c));
     }
     {
-        co::Category c{"City", {}};
+        co::Category c = NewCategory(Str{"options.category.city", "City"});
         Add(c.rows, "video", "city_zoom");
         Add(c.rows, "video", "city_zoom_shrink");
         Add(c.rows, "video", "colorblind_mode");
         display.categories.push_back(std::move(c));
     }
     {
-        co::Category c{"Menus and loading", {}};
+        co::Category c = NewCategory(Str{"options.category.menus_and_loading", "Menus and loading"});
         Add(c.rows, "video", "loading_screen");
         Add(c.rows, "video", "menu_screens");
-        Header(c.rows, "City background");
+        Header(c.rows, Str{"options.header.city_background", "City background"});
         Add(c.rows, "video", "background_blur");
         Add(c.rows, "video", "background_brightness");
         display.categories.push_back(std::move(c));
     }
     {
-        co::Category c{"Empire map", {}};
+        co::Category c = NewCategory(Str{"options.category.empire_map", "Empire map"});
         Add(c.rows, "video", "empire_map");
         Add(c.rows, "video", "empire_map_scale");
         Add(c.rows, "video", "empire_map_background");
         display.categories.push_back(std::move(c));
     }
-    co::Page sound{"Audio", {{"", {}}}};
+    co::Page sound = NewPage(Str{"options.page.audio", "Audio"});
+    sound.categories.emplace_back();
     Add(sound.categories[0].rows, "audio", "master_volume"); // ours, over the game's four
     Toggle(sound.categories[0].rows, "audio", "master_sound");
     if (!sr::Dry()) go::SoundRows(sound.categories[0].rows);
     if (!sound.categories[0].rows.empty()) {
-        Header(sound.categories[0].rows, "More");
+        Header(sound.categories[0].rows, Str{"options.header.more", "More"});
     }
     Add(sound.categories[0].rows, "audio", "ambient_sounds");
     Add(sound.categories[0].rows, "audio", "nature_sounds");
@@ -438,9 +449,9 @@ bool Open(int page, int category)
     return oh::Open(page, category);
 }
 
-bool OpenCategory(int page, const char *name)
+bool OpenCategory(int page, const core::lang::Str &category)
 {
-    return oh::OpenCategory(page, name);
+    return oh::OpenCategory(page, category);
 }
 
 bool OpenHotkeys()
@@ -458,8 +469,9 @@ bool OpenPause()
     if (oh::IsOpen()) {
         return true;
     }
-    return pm::Open(ot::kPauseTitle, {ot::kPauseContinue, ot::kMenuReplayMap, Lang(1, 3), Lang(1, 4), Lang(1, 5),
-                                      ot::kPauseOptions, ot::kMenuExitToMainMenu, Lang(1, 6)});
+    using core::lang::Tr;
+    return pm::Open(Tr(ot::kPauseTitle), {Tr(ot::kPauseContinue), Tr(ot::kMenuReplayMap), Lang(1, 3), Lang(1, 4),
+                                          Lang(1, 5), Tr(ot::kPauseOptions), Tr(ot::kMenuExitToMainMenu), Lang(1, 6)});
 }
 
 bool IsOpen()
@@ -493,6 +505,11 @@ bool Frame(oh::GameFrame *out)
 void OnPresent(unsigned long caller)
 {
     oh::OnPresent(caller);
+}
+
+std::vector<co::Page> PagesForTest()
+{
+    return BuildPages();
 }
 
 std::vector<co::Page> KeyPagesForTest()

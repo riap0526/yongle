@@ -3,6 +3,7 @@
 
 #include "core/diag/guard.h"
 #include "core/hook/limit_table.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/zlib_inflate.h"
 #include "core/save/autosave.h"
@@ -32,6 +33,7 @@ namespace svx = core::save::svx;
 namespace rp = core::save::replace;
 namespace files = core::save::svx_files;
 namespace notice = core::ui::notice;
+using core::lang::Tr;
 namespace sh = core::options::save_host;
 namespace lt = emperor::larger_tables;
 using core::site::At;
@@ -517,7 +519,7 @@ bool Multiplayer()
 }
 
 // The game's own save: never of a city past the game's counts (the player is told refused).
-int GameWay(const char *path, SaveGame_fn game, const char *why, const char *refused)
+int GameWay(const char *path, SaveGame_fn game, const char *why, const core::lang::Str *refused)
 {
     core_log("larger saves: \"%s\" left to the game's own save: %s", path ? path : "", why);
     const int r = g_larger ? lt::SaveAsTheGame(game, path, refused) : game(path);
@@ -700,12 +702,12 @@ enum class Refusal { None, LimitsOff, Newer, Damaged, DiskFull, InUse, Restart }
 const char *RefusalText(Refusal r)
 {
     switch (r) {
-    case Refusal::LimitsOff: return notice::kSaveNeedsLargerLimits;
-    case Refusal::Newer: return notice::kSaveFromNewerVersion;
-    case Refusal::DiskFull: return notice::kSaveDiskFull;
-    case Refusal::InUse: return notice::kSaveInUse;
-    case Refusal::Restart: return notice::kSaveRestart;
-    default: return notice::kSaveDamaged;
+    case Refusal::LimitsOff: return Tr(notice::kSaveNeedsLargerLimits);
+    case Refusal::Newer: return Tr(notice::kSaveFromNewerVersion);
+    case Refusal::DiskFull: return Tr(notice::kSaveDiskFull);
+    case Refusal::InUse: return Tr(notice::kSaveInUse);
+    case Refusal::Restart: return Tr(notice::kSaveRestart);
+    default: return Tr(notice::kSaveDamaged);
     }
 }
 
@@ -927,7 +929,7 @@ void Finish(const char *what)
     else {
         core_log("larger saves: \"%s\": the game did not read it (%s)", g_pending.path.c_str(), what);
         if (!g_pending.linked) {
-            TellRefusal(g_pending.path, notice::kSaveDamaged); // the game has emptied the city already
+            TellRefusal(g_pending.path, Tr(notice::kSaveDamaged)); // the game has emptied the city already
         }
     }
     g_pending = Pending{};
@@ -996,7 +998,7 @@ int __fastcall OpenLinked(void *file, void *, const char *path, DWORD mode, void
         }
         r = given ? open(file, nullptr, use.c_str(), mode, exception) : 0;
         if (given && r == 0 && rp::Exists(use)) {
-            g_noCity.refused = RefusedSave{use, notice::kSaveInUse};
+            g_noCity.refused = RefusedSave{use, Tr(notice::kSaveInUse)};
         }
     }
     g_noCity.now = r == 0;
@@ -1174,7 +1176,7 @@ bool SavedByTheGame(const std::string &path, std::vector<unsigned char> *bytes, 
     core::diag::Restore undo;
     undo.Set(kWarnings.ptr(), 0);
     const int r = GameWay(path.c_str(), Original(g_o.saveGame, kSaveGame), "the export's check",
-                          notice::kCityTooLargeToSave);
+                          &notice::kCityTooLargeToSave);
     undo.Undo();
     if (r != 0) {
         *why = "the game did not write " + path;
@@ -1320,13 +1322,13 @@ int Save(const char *path, DWORD caller, SaveGame_fn game)
         }
     }
     else if (!path || Multiplayer()) {
-        r = GameWay(path, game, "a multiplayer game", notice::kCityTooLargeToSave);
+        r = GameWay(path, game, "a multiplayer game", &notice::kCityTooLargeToSave);
     }
     else if (!core::diag::Enabled(g_feature)) {
         // The reason to tell is the fault, not the city's size: started again, the game saves this city.
         r = linked ? GameLinked(path, game)
                    : GameWay(path, game, "our writer is off after a fault; a file of ours of that name stays",
-                             notice::kGameNotSaved);
+                             &notice::kGameNotSaved);
     }
     else {
         r = Write(path, caller, game);

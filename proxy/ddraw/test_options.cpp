@@ -5,6 +5,7 @@
 #include "core/options/menu.h"
 #include "core/options/window.h"
 #include "core/ui/hotkey.h"
+#include "draw_record.h"
 
 #include <cstdio>
 #include <cstring>
@@ -50,8 +51,16 @@ public:
     void Knob(int x, int y) override { Add("knob", x, y, co::kKnobSize, co::kKnobSize); }
     void Thumb(int x, int y) override { Add("thumb", x, y, 26, 26); }
     void Line(int x, int y, int w) override { Add("line", x, y, w, 3); }
-    void Text(const char *t, int x, int y, co::Font f) override { Add("text", x, y, TextWidth(t, f), 14, 0, t, f); }
-    int TextWidth(const char *t, co::Font) override { return 7 * static_cast<int>(std::strlen(t)); }
+    void Text(const char *t, int x, int y, co::Font f) override
+    {
+        RecordDraw("text", t, x, y, 0, static_cast<int>(f));
+        Add("text", x, y, TextWidth(t, f), 14, 0, t, f);
+    }
+    int TextWidth(const char *t, co::Font f) override
+    {
+        RecordDraw("width", t, 0, 0, 0, static_cast<int>(f));
+        return 7 * static_cast<int>(std::strlen(t));
+    }
     void TipBox(int x, int y, int w, int h) override { Add("tip", x, y, w, h); }
 
     const Op *FindText(const char *t) const

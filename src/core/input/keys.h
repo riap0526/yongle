@@ -95,7 +95,8 @@ bool Held(unsigned vk);
 // The key (with its modifiers) opens the options window (it closes it again too).
 bool IsOptionsKey(unsigned vk, unsigned mods);
 // The game's pause banner ("Game paused ('P' key continues)", the same words in both games) with the player's pause
-// keys (one, two, or none); nullptr before the settings are registered or without a "pause" action.
+// keys (one, two, or none), in the game's bytes; nullptr before the settings are registered or without a "pause"
+// action.
 const char *PauseText();
 
 int ActionCount();

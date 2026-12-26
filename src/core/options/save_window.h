@@ -32,7 +32,7 @@ struct SaveTexts {
     std::string sortName;    // ... while sorted by name
     std::string filter;      // the empty filter box's hint
     std::string newFile;     // Save: the name in the box is not a file yet
-    std::string saved;       // "Saved %s" (%s: the date and time)
+    std::string saved;       // "Saved {0}" ({0}: the date and time)
     std::string notOpenable; // a listed file the game cannot be given (a '.' in the name, too long)
     std::string reading;     // the preview of the selected file is taking long
     std::string noPreview;   // the selected file has no preview

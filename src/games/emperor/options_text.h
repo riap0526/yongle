@@ -16,9 +16,9 @@ using core::options::option_text::Text;
 // Gives the core Yongle's own table (before the options window is built).
 void Register();
 
-extern const char *const kOptionsTitle;
-extern const char *const kMainMenuMultiplayerTitle; // the main menu's Multiplayer Scenarios: its box
-extern const char *const kMainMenuMultiplayerText;
+extern const core::lang::Str kOptionsTitle;
+extern const core::lang::Str kMainMenuMultiplayerTitle; // the main menu's Multiplayer Scenarios: its box
+extern const core::lang::Str kMainMenuMultiplayerText;
 
 // The debug panel's note for a key the game itself uses, chosen for one of our key settings (core::ui::SetGameKeyNote;
 // registered by games/emperor/keys); nullptr when the game does not use it.
