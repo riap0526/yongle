@@ -12,6 +12,7 @@
 #include "core/options/save_host.h"
 #include "core/save/svx_files.h"
 #include "core/ui/notice.h"
+#include "games/emperor/before_read.h"
 #include "games/emperor/game_load.h"
 #include "games/emperor/game_menu.h"
 #include "games/emperor/notice.h"
@@ -91,32 +92,13 @@ const unsigned char kLetters[] = {0x8c, 0x9c, 0xa1, 0xbf, 0xc0, 0xc1, 0xc2, 0xc3
                                   0xea, 0xeb, 0xec, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf9,
                                   0xfa, 0xfb, 0xfc, 0};
 
-// What the game's code sets after a read without looking at whether it read anything (0x401aa8..0x401bfc,
-// 0x51686c..0x5168c1): the screen, the sidebar's open dialog, the map editor's mode, the tutorial's number and group
-// (0x408de0 sets both to -1: DWORDs at 0x875aa4 and 0x1e511b8 + 0x1060).
 const Var<unsigned char> kScreen{0x10de045};
-const Var<char> kSidebarDialog{0x115f5a0};
 const Var<char> kRedraw{0x10de036};
-const Var<int> kEditor{0x88ec38}, kTutorialNumber{0x875aa4}, kTutorialGroup{0x1e52218};
 constexpr unsigned char kMainMenu = 0x00, kCampaignMenu = 0x30, kBriefing = 0x35;
 const Var<int> kFrames{0x10de418}; // frame_counter: one more at every game_frame
 
 // The game before a read, put back when our reader refused the file: the game goes on to the city as if it had read it.
-struct Before {
-    unsigned char screen = *kScreen;
-    char sidebarDialog = *kSidebarDialog;
-    int editor = *kEditor, number = *kTutorialNumber, group = *kTutorialGroup;
-
-    void PutBack() const
-    {
-        *kScreen = screen;
-        *kSidebarDialog = sidebarDialog;
-        *kEditor = editor;
-        *kTutorialNumber = number;
-        *kTutorialGroup = group;
-        *kRedraw = 1;
-    }
-};
+using Before = emperor::BeforeRead;
 
 std::string g_why; // the reason of a load refused at a menu, for the window opened again ("": none)
 bool g_box = false;               // the game's box with OK is the known one (its bytes, checked by Attach)

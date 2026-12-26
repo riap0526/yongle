@@ -3093,7 +3093,22 @@ void OurBoxes()
     emperor::game_menu::MenuMainMenu();
     emperor::game_menu::MenuReplay();
     Check(g_modal.calls == 3 && g_modal.buttons == 4, "to the main menu, replay: asked");
-    Check(!emperor::game_menu::AskSaveOver() && g_modal.calls == 4, "a save written over: asked");
+    // A mission that cannot be replayed: said in place of the question.
+    using core::options::replay::Answer;
+    At<int>(0x10de01c) = 1920;
+    emperor::game_menu::SetReplayCheck([] { return Answer::MissingCity(); });
+    emperor::game_menu::MenuReplay();
+    Check(g_modal.calls == 4 && g_modal.buttons == 0, "replay, the city it starts with is missing: said, not asked");
+    accents::See("the box", g_modal.text.c_str());
+    emperor::game_menu::SetReplayCheck([] { return Answer::MissingFile("Xia.pak", "Campaigns"); });
+    emperor::game_menu::MenuReplay();
+    Check(g_modal.calls == 5 && g_modal.buttons == 0 && g_modal.text.find("Xia.pak") != std::string::npos,
+          "... a file is missing: its name said");
+    emperor::game_menu::SetReplayCheck([] { return Answer::Yes(); });
+    emperor::game_menu::MenuReplay();
+    Check(g_modal.calls == 6 && g_modal.buttons == 4, "... nothing missing: asked");
+    emperor::game_menu::SetReplayCheck(nullptr);
+    Check(!emperor::game_menu::AskSaveOver() && g_modal.calls == 7, "a save written over: asked");
 
     Thunk(0x547d30, reinterpret_cast<const void *>(&FakeShowText));
     Thunk(0x527b70, reinterpret_cast<const void *>(&FakeTextLines));
@@ -3946,6 +3961,14 @@ void PlayerCityKept()
     SaveWithCity(1, 0);
     Load(kSgReturn, kRebuildReturn);
     Check(Marked() == 1 && PlayerIndex() == 1 && CityByte(0, 6) == 2, "command line /sg=: the save's own city 1 kept");
+    // Replay map reads the save of a mission's start itself.
+    SaveWithCity(1, 0);
+    emperor::player_city::OurLoad(true);
+    Load(0x51687b, kRebuildReturn);
+    Check(Marked() == 1 && PlayerIndex() == 1, "a load of our own: the save's own city 1 kept");
+    SaveWithCity(0, 10);
+    Load(0x51687b, kRebuildReturn);
+    Check(Marked() == 10, "... only that one: the next is the game's");
     SaveWithCity(9, 9);
     Load(kDialogReturn, kRebuildReturn);
     Check(Marked() == 9 && PlayerIndex() == 9 && g_record[0x7dbf6] == 9, "the game marked the save's own city: unchanged");

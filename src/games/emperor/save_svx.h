@@ -100,6 +100,7 @@ void EndLoad(int r);
 struct RefusedSave {
     std::string path; // the folder and the file that was to be read (its own extension)
     const char *text = nullptr; // core/ui/notice_text
+    bool emptied = false; // the game had begun: the city that was open is gone
 };
 void HoldRefusal();
 bool TakeRefusal(RefusedSave *out);
@@ -109,6 +110,21 @@ bool TakeNoCity(RefusedSave *out);
 // The city of the mission just won could not be kept, and a later mission goes on with it: true once. *restart: won
 // again before the game is started again, it would not be kept either.
 bool TakeCityNotKept(bool *restart = nullptr);
+
+// A save read from the file alone, checked to its end as a load would check it (nothing of the game's is touched, no
+// file written).
+struct Blocks {
+    std::vector<unsigned char> bytes;   // the whole file
+    std::vector<unsigned char> mission; // the mission's record in it (0xc5cee4, 0x164 bytes); empty: not readable that far
+    bool ours = false;                  // our format
+    bool otherVersion = false;          // of another version of the game, laid out otherwise: the mission is not looked for
+    const char *refusal = nullptr;      // why a load would not take it (core/ui/notice_text); nullptr: it would
+};
+// False: there is no such file.
+bool ReadSave(const std::string &path, Blocks *out);
+// The city kept for a later mission, by the game's name for it ("<name>cNN.dat"): the file the start of that mission
+// would open. False: it would find none (also when only one of an earlier time is there).
+bool ReadKeptCity(const std::string &path, Blocks *out);
 
 // ---- The save window ----
 

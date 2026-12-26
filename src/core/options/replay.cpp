@@ -22,6 +22,19 @@ Answer Answer::MissingCity()
     return Answer(Kind::MissingCity, core::lang::Tr(menu_text::kReplayMissingCity));
 }
 
+std::string FolderName(std::string path)
+{
+    while (!path.empty() && path.back() == '\\') {
+        path.pop_back();
+    }
+    const std::size_t cut = path.rfind('\\');
+    path = cut == std::string::npos ? path : path.substr(cut + 1);
+    if (!path.empty() && path[0] >= 'a' && path[0] <= 'z') {
+        path[0] = static_cast<char>(path[0] - 0x20);
+    }
+    return path;
+}
+
 void Ask(const ReplayGame &game, bool fromPause)
 {
     const Answer answer = game.check ? game.check() : Answer::Yes();

@@ -12,18 +12,19 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - **The load and save window shows the selected game's map, date, population and funds.** The map is drawn as the side panel's small map draws it, next to the city's name and the campaign. The file is read in the background, and this doesn't change it.
 - **Copy and paste text in the load and save window's name and filter boxes.** Ctrl+A selects everything; Ctrl+C, Ctrl+X and Ctrl+V (or Ctrl+Insert, Shift+Delete and Shift+Insert) use the Windows clipboard.
 - **Autosave settings: how often and how many.** Options > General has two new autosave settings: save the city every 1, 2, 3, 6 or 12 months, and keep 2 to 10 autosaves. They are numbered, and _1 is always the newest. The save at the start of a mission keeps older copies too, as -old1 and -old2.
-
+- **Replay map tells you when a mission can't be replayed.** Saved games from other players often need a campaign or city map you don't have. The game now says what is missing and leaves your city open, instead of starting an empty city.
 - **A language folder for the game's own texts.** Put the game's text files for another language in `languages\<code>\` next to the game, with a small `pack.ini`, and the game shows them instead of the English ones. A file that doesn't match your game's English file stays English.
 
 ### Changed
 
 - **The original game can't open saves made with this version unless you export them.** Every save is now in Yongle's own format (`.svx`). Your original saves still open in Yongle.
 - **Multiplayer is currently not supported.** Multiplayer Scenarios on the main menu is red and only says so. To play multiplayer, remove `ddraw.dll`.
+- **Replay map in Open Play restarts your city with the settings you first chose.** It no longer opens the options window.
 
 ### Fixed
 
 - A bug in the original game: loading a saved game could make the empire map, goals, trade and Replay map use another city as yours. Now your city stays yours.
-
+- A bug in the original game: replaying a mission set in an earlier mission's city could bring back the city from the end of the mission, not the start.
 - A bug in the original game: when your city for a later mission was missing or couldn't be saved, no message appeared. A message now explains what to do.
 - A bug in the original game: accented letters such as à, ä, è and ê showed as other letters. Fonts without a capital È or Ò show É or Ó.
 - A bug in the original game: accented letters and signs such as ß stood higher or lower than the letters around them. They now line up.

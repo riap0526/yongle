@@ -77,6 +77,7 @@
 #include "games/emperor/options_original.h"
 #include "games/emperor/options_window.h"
 #include "games/emperor/preview_colors.h"
+#include "games/emperor/replay.h"
 #include "games/emperor/resolution.h"
 #include "games/emperor/scroll.h"
 #include "games/emperor/sound.h"
@@ -661,6 +662,7 @@ extern "C" void emperor_attach(void)
     emperor::save_window::Attach();      // our Load / Save / Delete window (after the options window: its painter)
     emperor::save_preview_host::Attach(); // its preview of the selected save
     emperor::game_menu::Attach();        // Esc and the pause menu (after the window; before the File menu)
+    emperor::replay::Attach();           // Replay map: checked first; Open Play too (after the game menu: its box)
     emperor::mp_entry::Attach();         // the main menu's Multiplayer: red, a notice box (game_menu's box)
     emperor::box_close::Attach();        // the window closed while a message box is open (after mp_entry)
     emperor::options_entry::Attach();    // after the window and options_original: the menus open the window

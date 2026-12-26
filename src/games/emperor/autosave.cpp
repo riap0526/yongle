@@ -67,10 +67,24 @@ const as::Layout kLayout{"emperor",
 void(__cdecl *o_AfterTick)() = nullptr;
 as::TextSelectOriginal o_TextSelect = nullptr;
 
+bool g_attached = false, g_held = false;
+MissionSaved_fn g_missionSaved = nullptr;
+
 void __cdecl AfterTick_detour()
 {
+    if (g_held) {
+        g_held = false;
+        return;
+    }
+    // The start of a campaign's mission: the game writes autosave_replay and sets the request from 0 to 1.
+    const Var<int> request{kLayout.request};
+    const Var<unsigned char> kind{kLayout.kind};
+    const bool start = *request == 0 && *kind == kLayout.mainKind;
     emperor::save_at::BeforeTick(); // an automatic run's save at a day (only when one asked for it)
     as::AfterTick(kLayout, Original(o_AfterTick, kAfterTick));
+    if (start && *request == 1 && g_missionSaved) {
+        g_missionSaved();
+    }
     emperor::save_at::AfterTick();
     emperor::larger_tables::TickCheck(); // with the larger tables only: the slots past the game's counts
     emperor::deterministic::TickLeave(); // after everything of the tick (the save at a day included)
@@ -87,6 +101,22 @@ const char *__cdecl TextSelect_detour(int group, int index)
 void RegisterSettings()
 {
     as::RegisterSettings();
+}
+
+bool Hold(bool on)
+{
+    g_held = on && g_attached;
+    return g_attached;
+}
+
+void OnMissionSaved(MissionSaved_fn fn)
+{
+    g_missionSaved = fn;
+}
+
+void SetAttachedForTest(bool attached)
+{
+    g_attached = attached;
 }
 
 void Attach()
@@ -108,6 +138,7 @@ void Attach()
         as::Attach(kLayout, false, "the hooks could not be installed");
         return;
     }
+    g_attached = true;
     as::Attach(kLayout, true, nullptr);
     emperor::save_at::Attach();
 }

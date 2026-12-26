@@ -158,6 +158,7 @@ set(CORE_SOURCES
     src/core/save/svx.cpp
     src/core/save/svx_files.cpp
     src/core/save/replace.cpp
+    src/core/save/mission_start.cpp
     src/core/ui/scroll_repeat.cpp
     src/core/ui/dropdown_hit.cpp
     src/core/ui/message_rows.cpp

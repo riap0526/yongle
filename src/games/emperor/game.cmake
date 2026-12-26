@@ -62,6 +62,10 @@ set(GAME_SOURCES
     src/games/emperor/relocation.cpp
     src/games/emperor/larger_tables.cpp
     src/games/emperor/save_svx.cpp
+    src/games/emperor/campaign_file.cpp
+    src/games/emperor/open_play.cpp
+    src/games/emperor/replay.cpp
+    src/games/emperor/before_read.cpp
 )
 
 # The offline tests of this game layer (run by src/games/emperor/tests.ps1 through proxy/ddraw/run_tests.ps1).
@@ -87,7 +91,7 @@ macro(game_add_tests)
     # saving and loading and the game's own file functions.
     add_executable(test_relocation src/games/emperor/test_relocation.cpp src/games/emperor/test_save_svx.cpp
         src/games/emperor/relocation.cpp src/games/emperor/larger_tables.cpp src/core/ui/notice_text.cpp
-        src/games/emperor/save_svx.cpp src/games/emperor/game_load.cpp
+        src/games/emperor/save_svx.cpp src/games/emperor/campaign_file.cpp src/games/emperor/game_load.cpp
         src/games/emperor/save_preview.cpp src/games/emperor/save_walk.cpp
         src/core/options/save_minimap.cpp src/core/options/save_minimap_sg3.cpp src/core/assets/sg3.cpp
         src/core/save/svx.cpp src/core/save/svx_files.cpp src/core/save/replace.cpp src/core/save/autosave.cpp
@@ -101,6 +105,22 @@ macro(game_add_tests)
     target_compile_definitions(test_relocation PRIVATE LARGER_TABLES_TEST_ENTRIES)
     target_link_options(test_relocation PRIVATE -static)
     target_link_libraries(test_relocation PRIVATE minhook julius_zip zlib_inflate)
+    # games/emperor/replay, open_play and campaign_file: every kind of game, the start looked for in both save formats, the
+    # city kept for a later mission, Open Play started again, what is missing said, faults (no game, no DLL).
+    add_executable(test_replay src/games/emperor/test_replay.cpp
+        src/games/emperor/replay.cpp src/games/emperor/open_play.cpp src/games/emperor/campaign_file.cpp
+        src/games/emperor/before_read.cpp src/games/emperor/autosave.cpp
+        src/games/emperor/save_svx.cpp src/games/emperor/game_load.cpp src/games/emperor/save_preview.cpp
+        src/core/options/save_minimap.cpp src/core/options/save_minimap_sg3.cpp src/core/assets/sg3.cpp
+        src/core/options/replay.cpp src/core/options/menu_text.cpp src/core/options/save_files.cpp src/core/ui/notice_text.cpp
+        src/core/save/mission_start.cpp src/core/save/svx.cpp src/core/save/svx_files.cpp src/core/save/replace.cpp
+        src/core/save/autosave.cpp src/core/settings/settings.cpp src/core/settings/ini_text.cpp src/core/config.cpp
+        src/core/ui/hotkey.cpp src/core/platform/files.cpp src/core/hook/hook.cpp src/core/diag/guard.cpp src/core/log.cpp
+        src/core/game.cpp)
+    target_include_directories(test_replay PRIVATE src)
+    target_compile_options(test_replay PRIVATE -fno-exceptions)
+    target_link_options(test_replay PRIVATE -static)
+    target_link_libraries(test_replay PRIVATE minhook julius_zip zlib_inflate)
     # The failure fallbacks of scrolling, resolution and panel pause: the real detours of games/emperor on a copy of the game's address
     # range with fake game functions. The parts of the DLL they call that are not under test (output, panel,
     # virtual display) are stubbed in the test.
@@ -119,7 +139,9 @@ macro(game_add_tests)
         src/core/options/setting_rows.cpp src/core/options/hotkeys_page.cpp src/core/options/options_host.cpp
         ${SAVE_HOST_SOURCES}
         src/games/emperor/game_menu.cpp src/games/emperor/mp_entry.cpp src/games/emperor/save_window.cpp
-        src/games/emperor/save_preview_host.cpp
+        src/games/emperor/save_preview_host.cpp src/games/emperor/campaign_file.cpp src/games/emperor/before_read.cpp
+        src/games/emperor/replay.cpp src/games/emperor/open_play.cpp src/core/save/mission_start.cpp
+        src/core/options/replay.cpp
         src/games/emperor/save_preview.cpp src/games/emperor/save_walk.cpp
         src/core/display/common_sizes.cpp src/core/display/framing.cpp
         src/games/emperor/sound.cpp src/core/sound/sound.cpp src/core/sound/master_volume.cpp src/core/diag/background.cpp

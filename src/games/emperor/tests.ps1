@@ -6,12 +6,20 @@
 #               nothing written)
 #   test_save_preview games/emperor/save_preview: a save's preview read from the file alone (a save made in the game's
 #               container read back; cut short, wrong headers, versions and sizes refused) (no DLL)
+#   test_replay games/emperor/replay, open_play and campaign_file: Replay map in every kind of game, the start found in
+#               both save formats, Open Play started again, what is missing said, faults (no DLL)
 #   test_loading_status games/emperor/fullscreen: when the loading screens' status line is cleared (a start straight into
 #               a city, through the main menu, while loading), with a fake framing (no DLL)
 #   test_relocation games/emperor/relocation and larger_tables: the larger tables' list and hooks on a copy of the
 #               player's own Emperor.exe's image (no DLL; the exe is only read); the saves in our own format
 #               (save_svx): written, read, refused, every failure (no DLL)
 Run 'test_save_preview' 'emulated' @()
+# With the player's own campaigns and city maps when -GamePath has them (read only).
+if ($GamePath -and (Test-Path (Join-Path $GamePath 'Campaigns'))) { Run 'test_replay' 'emulated' @((Resolve-Path $GamePath).Path) }
+else {
+    Run 'test_replay' 'emulated' @()
+    $script:notRun += "test_replay's look at the game's campaigns and city maps: no Campaigns folder"
+}
 Run 'test_loading_status' 'emulated' @()
 # The larger tables: the switch always; the list and the hooks on the player's own Emperor.exe 1.0.1.0 when -GamePath
 # has it (read only; a copy of its image in the test's memory).

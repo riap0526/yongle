@@ -74,6 +74,10 @@ struct ReplayGame {
     Void_fn run;        // the replay itself
 };
 
+// The last folder of a path, as Windows shows it, for the message about a missing file (the games' own names of their
+// folders can be in lower case).
+std::string FolderName(std::string path);
+
 // Replay map, chosen in the File menu or in the pause menu (fromPause: it comes back after OK or No).
 void Ask(const ReplayGame &game, bool fromPause);
 

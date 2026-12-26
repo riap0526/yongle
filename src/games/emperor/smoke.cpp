@@ -136,7 +136,7 @@ bool Preview(const char *name)
 const char kActions[] =
     "win lose side_pause message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
     "colorblind_on colorblind_off save_load save_save save_delete save_export_check save_export_check_once "
-    "leave_city box_ok box_yes_no";
+    "leave_city box_ok box_yes_no replay replay_menu";
 
 bool Action(const char *name, char *why, int size)
 {
@@ -170,6 +170,16 @@ bool Action(const char *name, char *why, int size)
     }
     if (std::strcmp(name, "save_delete") == 0) {
         emperor::save_window::MenuDelete();
+        return true;
+    }
+    // Replay map as the game's own code calls it (0x42f500: no arguments, ret), without a question; replay_menu: the
+    // pause menu's item, which looks first, then says what is missing or asks.
+    if (std::strcmp(name, "replay") == 0) {
+        reinterpret_cast<void(__cdecl *)()>(0x42f500 + g_imageShift)();
+        return true;
+    }
+    if (std::strcmp(name, "replay_menu") == 0) {
+        emperor::game_menu::Request(emperor::game_menu::Item::Replay);
         return true;
     }
     // The city saved now by the game's own writer, as .svx and exported, and by the game's own writer again: the last

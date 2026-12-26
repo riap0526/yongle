@@ -9,7 +9,9 @@
 #include "core/lang/convert.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
+#include "core/options/named_text.h"
 #include "core/options/pause_menu.h"
+#include "core/options/replay.h"
 #include "core/options/save_host.h"
 #include "games/emperor/options_text.h"
 #include "games/emperor/options_window.h"
@@ -118,6 +120,7 @@ const Var<int> kModalButtons{0x13f8098};    // modal_dialog_buttons
 const Var<int> kBuildType{0x88ebdc};        // the building tool (0: none)
 const Var<int> kBuilding{0x88ebd8};         // a building being placed
 const Var<int> kEditor{0x88ec38};           // 1: the map editor
+const Var<int> kScreenWidth{0x10de01c};
 
 core::diag::Feature g_feature{"Esc and the pause menu (games/emperor/game_menu)"};
 bool g_attached = false;
@@ -231,11 +234,25 @@ void LeaveNow()
     Function<Void_fn>(kLeaveToMenu)();
 }
 
+core::options::replay::ReplayGame::Check_fn g_replayCheck = nullptr;
+
+// One OK button; a file's name in the text is cut when the screen is too narrow for it.
+void NamedBox(const char *title0, const core::options::NamedText &named)
+{
+    std::string title = title0, text;
+    pm::FitText(Box(), &title, named, *kScreenWidth, &text);
+    Function<ModalDialog_fn>(kModalDialog)(ForGame(title.c_str()).Get(), ForGame(text.c_str()).Get(), kOkOnly);
+    *kModalSeen = 0; // the mouse buttons' state, cleared as the game's own callers do after a box
+}
+
 // Answered No from the pause menu: the pause menu again (core/options/pause_menu).
 void Replay(bool fromPause)
 {
     // "Do you wish to leave the current game?"
-    pm::AfterConfirm(Confirm(Tr(ot::kMenuReplayMap), Words(5, 129)), fromPause, &ReplayNow, "game menu", "replay");
+    core::options::replay::Ask(
+        core::options::replay::ReplayGame("game menu", g_replayCheck, &NamedBox,
+                                          [] { return Confirm(Tr(ot::kMenuReplayMap), Words(5, 129)); }, &ReplayNow),
+        fromPause);
 }
 
 void MainMenu(bool fromPause)
@@ -544,6 +561,20 @@ void OkBox(const char *title0, const char *text0)
     Function<ModalDialog_fn>(kModalDialog)(ForGame(title.c_str()).Get(), g_sized.c_str(), kOkOnly);
     g_lines.clear();
     *kModalSeen = 0; // the mouse buttons' state, cleared as the game's own callers do after a box
+}
+
+bool ShowMessage(const char *title, const core::options::NamedText &text)
+{
+    if (!Available()) {
+        return false;
+    }
+    NamedBox(title, text);
+    return true;
+}
+
+void SetReplayCheck(core::options::replay::ReplayGame::Check_fn check)
+{
+    g_replayCheck = check;
 }
 
 bool AskSaveOverMatches()

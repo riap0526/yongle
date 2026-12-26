@@ -18,6 +18,8 @@ extern const core::lang::Str kLeaveGame;
 // Replay map when the mission cannot be started again (core/options/replay): the box's title and its one line
 // (kReplayMissingFile: {0} the file, {1} its folder).
 extern const core::lang::Str kReplayCant, kReplayMissingFile, kReplayMissingCity;
+// An adventure's or a campaign's file is there and cannot be read ({0}: its name without ".pak").
+extern const core::lang::Str kCampaignDamaged;
 
 // The red first line of the tooltips of a setting marked "*".
 extern const core::lang::Str kRestartTip;

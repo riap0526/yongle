@@ -7,6 +7,7 @@
 #include "games/emperor/site.h"
 
 #include <cstdio>
+#include <utility>
 
 namespace emperor::player_city {
 namespace {
@@ -37,6 +38,7 @@ constexpr int kSlotCount = 10;
 
 core::diag::Feature g_feature{"the player's city kept after a load (games/emperor/player_city)"};
 bool g_playerLoad = false; // a load of a player's save is going on
+bool g_ourLoad = false;    // OurLoad
 
 volatile unsigned char *Kind(int city)
 {
@@ -183,9 +185,15 @@ void __fastcall Mark_detour(void *record, void *, int campaign)
 
 } // namespace
 
+void OurLoad(bool on)
+{
+    g_ourLoad = on;
+}
+
 void BeforeLoad(DWORD caller)
 {
-    g_playerLoad = (caller == kDialogLoadReturn || caller == kCommandLineLoadReturn) && *kMultiplayer == 0;
+    const bool ours = std::exchange(g_ourLoad, false);
+    g_playerLoad = (caller == kDialogLoadReturn || caller == kCommandLineLoadReturn || ours) && *kMultiplayer == 0;
 }
 
 void AfterLoad()

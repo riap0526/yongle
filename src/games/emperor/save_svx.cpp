@@ -11,6 +11,7 @@
 #include "core/save/svx.h"
 #include "core/save/svx_files.h"
 #include "core/ui/notice.h"
+#include "games/emperor/campaign_file.h"
 #include "games/emperor/game_load.h"
 #include "games/emperor/larger_tables.h"
 #include "games/emperor/save_preview.h"
@@ -574,13 +575,8 @@ bool WrittenAfter(const std::string &file, const std::string &other)
 bool LaterMissionUses()
 {
     auto of = [](int k) { // the mission with the map k is played on; -1: none
-        for (int i = 0; i < 20 && k < kMissions; ++i) {
-            if (kMissionOwnMap.ptr()[k] && kMissionMaps.ptr()[k][0]) {
-                return k;
-            }
-            k = kMissionFrom.ptr()[k];
-        }
-        return -1;
+        return campaign_file::CityOf(At<unsigned char>(kMissionOwnMap.address), At<const char[260]>(kMissionMaps.address),
+                                     At<unsigned char>(kMissionFrom.address), k);
     };
     int last = -1;
     for (int k = 0; k < kMissions; ++k) {
@@ -737,6 +733,9 @@ struct LoadArgs {
     Refusal refusal = Refusal::None;
     std::string why;
     Pending pending;
+    std::vector<unsigned char> data, stream; // the file, and the game's save in it unpacked
+    svx::File file;                          // its parts, in data
+    const svx::SectionView *game = nullptr;
 };
 
 Refusal Refuse(LoadArgs *a, Refusal r, const std::string &why)
@@ -746,13 +745,12 @@ Refusal Refuse(LoadArgs *a, Refusal r, const std::string &why)
     return r;
 }
 
-// Everything checked and unpacked, the game's save as a file for the game; nothing of the game touched.
-Refusal Prepare(LoadArgs *a)
+// Everything checked and unpacked; nothing of the game touched, nothing written.
+Refusal CheckOurs(LoadArgs *a)
 {
-    const double start = rp::Now();
     std::string why;
-    std::vector<unsigned char> data;
-    svx::File f;
+    std::vector<unsigned char> &data = a->data, &stream = a->stream;
+    svx::File &f = a->file;
     if (!rp::ReadAll(a->path, kMostFile, &data, &why)) {
         return Refuse(a, Refusal::InUse, why);
     }
@@ -776,7 +774,7 @@ Refusal Prepare(LoadArgs *a)
                                            std::to_string(i) + ", there is room for " + std::to_string(counts[i]));
         }
     }
-    const svx::SectionView *game = nullptr;
+    const svx::SectionView *&game = a->game;
     int saves = 0;
     for (const svx::SectionView &s : f.sections) {
         if (s.kind == svx::Kind::Blocks) {
@@ -809,7 +807,6 @@ Refusal Prepare(LoadArgs *a)
     // Every block unpacked: the game does not look at its unpacker's answer, and it ends when the data does not make
     // sense to it, after it has cleared the city.
     size_t end = 0;
-    std::vector<unsigned char> stream;
     if (!ContainerEnd(game->data, game->size, &end, &why) ||
         !save_preview::Unpack(game->data, game->size, &stream, &why)) {
         return Refuse(a, Refusal::Damaged, "the game's save in it: " + why);
@@ -822,6 +819,18 @@ Refusal Prepare(LoadArgs *a)
         return Refuse(a, tooLarge, "lists of " + std::to_string(walked.buildingCount) + " buildings and " +
                                        std::to_string(walked.figureCount) + " figures");
     }
+    return Refusal::None;
+}
+
+// The same, and the game's save as a file for the game.
+Refusal Prepare(LoadArgs *a)
+{
+    const double start = rp::Now();
+    if (CheckOurs(a) != Refusal::None) {
+        return a->refusal;
+    }
+    std::string why;
+    const svx::SectionView *game = a->game;
     a->pending.part = a->path + ".part";
     if (!rp::Write(a->pending.part, std::vector<unsigned char>(game->data, game->data + game->size), false, &why)) {
         return Refuse(a, Refusal::DiskFull, "cannot write " + a->pending.part + ": " + why);
@@ -841,6 +850,24 @@ bool MayBeOurs(const std::string &path)
             !rp::ReadStart(path, 1, &start));
 }
 
+// The mission's record in a save: item 17 of the stream (0xc5cae0) has it 9 bytes earlier than the memory, and stands at
+// a fixed distance from the stream's end (items 17 to 20 and those from 21 on have fixed lengths).
+constexpr size_t kFromItem17 = 40942 + 2383192, kRecordInItem = 0xc5cee4 - 0xc5cae0 - 9;
+
+constexpr int kVersion = 0x13; // the first word of a save of this version of the game; it still reads older ones
+
+void TakeMission(const std::vector<unsigned char> &stream, Blocks *out)
+{
+    if (stream.size() < kFromItem17) {
+        return;
+    }
+    const unsigned char *record = stream.data() + stream.size() - kFromItem17 + kRecordInItem;
+    const campaign_file::Mission m = campaign_file::ReadMission(record);
+    if (m.number >= 1 && m.number <= campaign_file::kMissions && !m.title.empty()) {
+        out->mission.assign(record, record + campaign_file::kMissionSize);
+    }
+}
+
 void PrepareBody(void *p)
 {
     LoadArgs *a = static_cast<LoadArgs *>(p);
@@ -856,12 +883,13 @@ bool g_holdNext = false, g_holding = false, g_refused = false;
 RefusedSave g_refusal;
 
 // Why a save was not read: kept for who asked for the read, else a notice.
-void TellRefusal(const std::string &path, const char *text)
+void TellRefusal(const std::string &path, const char *text, bool emptied)
 {
     if (g_holding) {
         g_refused = true;
         g_refusal.path = path;
         g_refusal.text = text;
+        g_refusal.emptied = emptied;
         return;
     }
     notice::Post(text, true);
@@ -870,7 +898,7 @@ void TellRefusal(const std::string &path, const char *text)
 void Refused(const LoadArgs &a, const char *follows)
 {
     core_log("larger saves: \"%s\" not read: %s; %s", a.path.c_str(), a.why.c_str(), follows);
-    TellRefusal(a.path, RefusalText(a.refusal));
+    TellRefusal(a.path, RefusalText(a.refusal), false);
 }
 
 // The file for the game when it asks for path (chosen: the player's choice, or ""): false when it is refused (told
@@ -929,7 +957,7 @@ void Finish(const char *what)
     else {
         core_log("larger saves: \"%s\": the game did not read it (%s)", g_pending.path.c_str(), what);
         if (!g_pending.linked) {
-            TellRefusal(g_pending.path, Tr(notice::kSaveDamaged)); // the game has emptied the city already
+            TellRefusal(g_pending.path, Tr(notice::kSaveDamaged), true); // the game has emptied the city already
         }
     }
     g_pending = Pending{};
@@ -1381,6 +1409,65 @@ void EndLoad(int r)
 {
     Finish(r != 0 ? "it could not open its save" : "it returned without reading the city");
     g_holding = false;
+}
+
+bool ReadSave(const std::string &path, Blocks *out)
+{
+    if (!rp::Exists(path)) {
+        return false;
+    }
+    LoadArgs a;
+    a.path = path;
+    size_t end = 0;
+    if (MayBeOurs(path)) {
+        out->ours = true;
+        if (CheckOurs(&a) == Refusal::None && !Reading()) {
+            Refuse(&a, Refusal::Restart, "reading our files is off in this run");
+        }
+        // Refused before that (the larger limits are off): whose it is, all the same.
+        std::string why;
+        for (const svx::SectionView &s : a.file.sections) {
+            if (a.stream.empty() && s.kind == svx::Kind::Blocks && s.packing == svx::Packing::Raw &&
+                !save_preview::Unpack(s.data, s.size, &a.stream, &why)) {
+                a.stream.clear();
+            }
+        }
+    }
+    else if (!rp::ReadAll(path, kMostFile, &a.data, &a.why)) {
+        a.refusal = Refusal::InUse;
+    }
+    else if (!ContainerEnd(a.data.data(), a.data.size(), &end, &a.why) ||
+             !save_preview::Unpack(a.data.data(), a.data.size(), &a.stream, &a.why)) {
+        a.refusal = Refusal::Damaged;
+        a.stream.clear();
+    }
+    out->otherVersion = a.refusal == Refusal::None && a.stream.size() >= 2 && (a.stream[0] | a.stream[1] << 8) != kVersion;
+    if (!out->otherVersion) {
+        TakeMission(a.stream, out);
+    }
+    if (a.refusal == Refusal::None && out->mission.empty() && !out->otherVersion) {
+        Refuse(&a, Refusal::Damaged, "no mission's record in it");
+    }
+    if (a.refusal != Refusal::None) {
+        out->refusal = RefusalText(a.refusal);
+        core_log("larger saves: \"%s\" is not readable (only looked at): %s", path.c_str(), a.why.c_str());
+    }
+    out->bytes = std::move(a.data);
+    return true;
+}
+
+bool ReadKeptCity(const std::string &path, Blocks *out)
+{
+    std::string use = files::Pick(path, "", kLinkedNames);
+    if (IsOldCity(path)) { // only one written after that city could not be kept counts (KeepFromOldCity)
+        const std::string mark = OldMark(path), ours = files::OursName(path, kLinkedNames);
+        const bool game = WrittenAfter(path, mark), our = WrittenAfter(ours, mark);
+        if (!game && !our) {
+            return false;
+        }
+        use = game && our ? use : our ? ours : path;
+    }
+    return ReadSave(use, out);
 }
 
 void HoldRefusal()

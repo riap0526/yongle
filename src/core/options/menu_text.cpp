@@ -16,6 +16,7 @@ const Str kReplayCant{"menu.replay_cant", "Can't replay this mission"};
 const Str kReplayMissingFile{"menu.replay_missing_file", "The file \"{0}\" is missing from the {1} folder."};
 const Str kReplayMissingCity{"menu.replay_missing_city",
     "This mission starts with your city from an earlier mission, but its save is missing."};
+const Str kCampaignDamaged{"menu.adventure_damaged", "The game can't read the file \"{0}.pak\". It may be damaged."};
 
 const Str kRestartTip{"options.restart_tip", "Takes effect after the game is restarted."};
 const Str kMissionCant{"menu.mission_cant", "Can't start this mission"};

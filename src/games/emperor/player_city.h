@@ -20,6 +20,9 @@ bool Attach();
 // address as the game's own address) and after the load.
 void BeforeLoad(DWORD caller);
 void AfterLoad();
+// The next load is a player's save although our own code asks for it (Replay map: the save of a mission's start). false:
+// after it, for one that was refused before it began.
+void OurLoad(bool on);
 
 // Offline test: the marking hook's work with the given original, as when save_load_rebuild calls it (caller: the
 // return address as the game's own address).

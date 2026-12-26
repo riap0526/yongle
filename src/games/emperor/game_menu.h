@@ -8,6 +8,8 @@
 
 #include <windows.h>
 
+#include "core/options/replay.h"
+
 namespace emperor::game_menu {
 
 bool Attach();    // after options_window, before options_entry (its File menu asks Available)
@@ -20,6 +22,10 @@ bool Available(); // the confirmations and the game's functions are there (bytes
 bool OkBoxMatches();
 bool AttachLines();
 void OkBox(const char *title, const char *text);
+// The same for a sentence with a file's name in it, cut when the screen is too narrow for it. False: not available.
+bool ShowMessage(const char *title, const core::options::NamedText &text);
+// What Replay map asks before its question (games/emperor/replay); nullptr: nothing, the game's own way.
+void SetReplayCheck(core::options::replay::ReplayGame::Check_fn check);
 void SetLinesForTest(bool on);
 // What the box's calls run: to draw it (0x5bfe2d), in that its panel (0x5bfac4) and its text (0x5bfc4f).
 int __cdecl BoxDraw(const char *title, const char *text, int buttons);
