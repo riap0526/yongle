@@ -18,7 +18,7 @@ const Site kSaveGameLoad{"save_game_load", 0x534a30, {0x64, 0xa1, 0x00, 0x00, 0x
 LoadGame_fn o_SaveGameLoad;
 bool g_hooked = false, g_told = false;
 constexpr DWORD kStartRead = 0x536d3c; // where game_frame's read of the command line's save returns
-const char *g_startRefused = nullptr;
+const core::lang::Str *g_startRefused = nullptr;
 
 int Read(const char *path, int flag, LoadGame_fn game, DWORD caller)
 {
@@ -48,7 +48,7 @@ int Load(const char *path, int flag, LoadGame_fn game, DWORD caller)
     const int r = Read(path, flag, game, caller);
     emperor::save_svx::RefusedSave refused;
     if (emperor::save_svx::TakeRefusal(&refused)) {
-        g_startRefused = refused.text;
+        g_startRefused = refused.why;
     }
     return r;
 }
@@ -67,7 +67,7 @@ bool HookLoading()
     return g_hooked;
 }
 
-bool StartRefused(const char **why)
+bool StartRefused(const core::lang::Str **why)
 {
     *why = g_startRefused;
     g_startRefused = nullptr;

@@ -3135,9 +3135,40 @@ void OurBoxes()
     Check(emperor::display_options::DrawForTest(), "the Display options dialog drawn");
 }
 
+// The pause banner measured in a language: text_get_width __cdecl (text, font), the font's id = its group.
+int g_bannerFont = 0, g_bannerLetter = 7;
+int __cdecl FakeBannerWidth(const char *text, int font)
+{
+    g_bannerFont = font;
+    return static_cast<int>(std::strlen(text)) * g_bannerLetter;
+}
+
+int __cdecl FaultyBannerWidth(const char *, int)
+{
+    return *static_cast<volatile int *>(nullptr);
+}
+
+// An error while the banner is measured: the game's own text from then on.
+void BannerFault()
+{
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeImageGetId));
+    Thunk(0x527a80, reinterpret_cast<void *>(&FaultyBannerWidth));
+    core_config_load(nullptr);
+    emperor::keys::RegisterSettings();
+    Check(std::strstr(emperor::options_entry::BannerForTest(&FakeLangE), "Game paused ('") != nullptr, "the banner: our text");
+    core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * { return s.english; });
+    const std::string first = emperor::options_entry::BannerForTest(&FakeLangE);
+    Thunk(0x527a80, reinterpret_cast<void *>(&FakeBannerWidth));
+    const std::string second = emperor::options_entry::BannerForTest(&FakeLangE);
+    core::lang::g_lookup.store(nullptr);
+    Check(first == "13,2" && second == "13,2", "... an error while it is measured: the game's own text, also after it");
+}
+
 // The settings' texts (the core's settings, the keys and the game layer's own table).
 void SettingTexts()
 {
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeImageGetId));
+    Thunk(0x527a80, reinterpret_cast<void *>(&FakeBannerWidth));
     core_config_load(nullptr);
     emperor::keys::RegisterSettings();
     emperor::options_text::Register();
@@ -3149,11 +3180,17 @@ void SettingTexts()
     for (const char *keys : {"P", "Space, P", "none"}) {
         cs::Request(pause, keys, false);
         cs::RunPending();
-        const char *const text = emperor::keys::PauseText();
+        const char *const text = emperor::options_entry::BannerForTest(&FakeLangE);
         banners = banners && text && std::strstr(text, "ame paused");
         accents::See("banner", text);
     }
     Check(banners, "the pause banner's three texts");
+    cs::Request(pause, "Space, P", false);
+    cs::RunPending();
+    g_bannerLetter = 12;
+    const char *const wide = emperor::options_entry::BannerForTest(&FakeLangE);
+    accents::Must(g_bannerFont == 0x1e14 && std::strstr(wide, "'Space' key"), "the pause banner wider than its panel: one key");
+    Check(g_bannerFont == 0 && std::strstr(wide, "'Space' or 'P' key"), "the pause banner: the English is not measured");
 }
 
 void OptionsPages()
@@ -5076,6 +5113,19 @@ void MissionNoCity()
     Check(g_boxesR == 1 && SaysR(g_modal.title, text::kMissionCant.english) &&
               SaysR(g_modal.text, text::kMissionDamagedCity.english) && notices == 0,
           "a mission whose city is damaged: the reason in the box, no notice");
+    // The language changed after the file was refused: which sentence it is does not depend on it.
+    if (!accents::On()) {
+        BriefingR(kDat);
+        core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+            return std::strcmp(s.key, text::kMissionDamagedCity.key) == 0 ? "Beschadigd."
+                   : std::strcmp(s.key, core::ui::notice::kSaveDamaged.key) == 0 ? "Het bestand is beschadigd."
+                                                                          : s.english;
+        });
+        PassesR(4);
+        core::lang::g_lookup.store(nullptr);
+        Check(g_boxesR == 1 && SaysR(g_modal.text, "Beschadigd."),
+              "... the language changed meanwhile: the same sentence, in the new one");
+    }
     BriefingR(kDat);
     PassesR(1);
     At<unsigned char>(aScreenR) = 0x01;
@@ -5509,6 +5559,7 @@ const Scenario kScenarios[] = {
     {"key_page", &KeyPage},
     {"options_pages", &OptionsPages}, {"our_boxes", &OurBoxes},
     {"setting_texts", &SettingTexts},
+    {"banner_fault", &BannerFault},
     {"side_panel_messages", &SidePanelMessages},
     {"side_info", &SideInfo},
     {"side_extras", &SideExtras}, {"side_panel_frame", &SidePanelFrame},
@@ -5529,7 +5580,7 @@ int main(int argc, char **argv)
                 core_log_open(GetModuleHandleW(nullptr), "test_restore.log");
                 core::diag::InstallExceptionLog();
                 Setup();
-                accents::Begin();
+                accents::Begin("test_restore.log");
                 s.run();
                 if (accents::On()) { // what the scenario checks is English: only the conversions count
                     return accents::Result();

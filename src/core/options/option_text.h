@@ -14,7 +14,7 @@ namespace core::options::option_text {
 struct ChoiceText {
     const char *spell; // the ini spelling; "*": any other value (e.g. a resolution's sizes)
     const char *help;  // '\n' starts a new line
-    const char *shown = nullptr; // the value's name in the window (nullptr: made from the spelling, "Sharp bilinear")
+    const char *shown = nullptr; // the value's name in the window (nullptr: only numbers, shown as spelled)
     bool restart = false;        // this value takes effect after a restart (red first line in its tooltip)
 };
 

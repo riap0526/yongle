@@ -18,5 +18,6 @@ bool Attach();
 // (returns their count), and an Options menu text as the game is given it (original: the game's lang_get_string).
 int SingleItemsForTest(const core::ui::game_menu_layout::MenuItem **items);
 const char *MenuTextForTest(int index, const char *(__cdecl *original)(int group, int index));
+const char *BannerForTest(const char *(__cdecl *original)(int group, int index)); // the pause banner's text as the game gets it
 
 } // namespace emperor::options_entry

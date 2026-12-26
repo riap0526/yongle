@@ -25,7 +25,7 @@ public:
 
     static Answer Yes()
     {
-        return Answer(Kind::Yes, "");
+        return Answer(Kind::Yes, NamedText());
     }
     // file: with its extension, as the player sees it in the folder (folder: its name alone); both in the game's bytes.
     static Answer MissingFile(std::string file, std::string folder);

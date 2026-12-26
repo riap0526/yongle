@@ -4,6 +4,8 @@
 // and when two are the same is the game layer's; nothing here knows a game address. The paths are the game's (ANSI).
 #pragma once
 
+#include "core/lang/strings.h"
+
 #include <functional>
 #include <string>
 #include <utility>
@@ -16,7 +18,7 @@ struct File {
     std::vector<unsigned char> bytes;
     std::vector<unsigned char> mission; // what says whose it is; empty: it could not be read that far
     bool ours = false;                  // our format, not the game's own
-    const char *refusal = nullptr;      // why it cannot be read now, a sentence for the player; nullptr: it can
+    const core::lang::Str *refusal = nullptr; // why it cannot be read now, a sentence for the player; nullptr: it can
 };
 // False: no such file.
 using Read_fn = bool (*)(const std::string &path, File *out);
@@ -27,7 +29,7 @@ struct Found {
     File file;
     bool current = false;          // the very file the game's own replay reads
     bool kept = false;             // the copy we keep of this mission's start
-    const char *refusal = nullptr; // not found, but there is a file of it that cannot be read: why
+    const core::lang::Str *refusal = nullptr; // not found, but there is a file of it that cannot be read: why
 };
 
 struct Wanted {

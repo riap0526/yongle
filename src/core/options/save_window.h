@@ -84,6 +84,7 @@ public:
 
     using TimeText = std::string (*)(uint64_t written); // the date and time shown for a file
 
+    SaveWindow();
     void SetTexts(SaveTexts t) { texts_ = std::move(t); }
     void SetTimeText(TimeText f) { timeText_ = f; }
     // Typable characters and the longest name (core/options/save_files).
@@ -182,6 +183,10 @@ private:
     int ThumbY() const;
     bool ActionEnabled() const;
     bool ExportShown() const;
+    void MeasureButtons(Painter &p);
+    int ExportX() const;
+    int ActionX() const;
+    int CancelX() const;
     void DoAction();
     void DoExport();
     void ToggleSort();
@@ -212,7 +217,8 @@ private:
     PixelsRef populationIcon_, fundsIcon_;
     SavePreview preview_;
     SaveExport export_;
-    int exportW_ = 240; // the export button's width, from its text at the last Draw
+    // The bottom buttons' widths, from their texts at the last Draw.
+    int exportW_ = 240, sortW_, actionW_, cancelW_;
     int selected_ = -1, first_ = 0;
     std::string message_, exportMessage_;
     bool exportFailed_ = false;

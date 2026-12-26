@@ -1,7 +1,10 @@
 // The rows of information below the side panel's speed and pause (side_rows.h).
 #include "core/ui/side_rows.h"
 
+#include "core/options/fit.h"
 #include "core/options/menu_text.h"
+
+#include <utility>
 
 namespace core::ui::side_rows {
 namespace {
@@ -58,15 +61,26 @@ Items Build(const Data &d, const std::vector<Part> &parts, bool titles, bool lin
     return out;
 }
 
+// In a language in use a text without the room is cut with "..."; the English always has it, else its step does not fit.
+void CutTo(std::string *text, int width, Letters l, const Measure &measure)
+{
+    if (core::options::fit::On()) {
+        *text = core::options::fit::Cut(*text, width, [&](const std::string &s) { return measure(s, l); });
+    }
+}
+
 bool Fits(Items *items, const Look &look, int pitch, int width, int room, const Measure &measure, int *height)
 {
     *height = 0;
     for (Item &i : *items) {
         switch (i.kind) {
         case Kind::Row: {
-            const int name = measure(i.row.name, i.row.warnName ? Letters::Warning : Letters::Name);
-            const int value =
-                i.row.value.empty() ? 0 : measure(i.row.value, i.row.warnValue ? Letters::Warning : Letters::Value);
+            const Letters names = i.row.warnName ? Letters::Warning : Letters::Name;
+            const Letters values = i.row.warnValue ? Letters::Warning : Letters::Value;
+            CutTo(&i.row.name, width, names, measure);
+            CutTo(&i.row.value, width, values, measure);
+            const int name = measure(i.row.name, names);
+            const int value = i.row.value.empty() ? 0 : measure(i.row.value, values);
             if (name > width || value > width) {
                 return false;
             }
@@ -75,6 +89,7 @@ bool Fits(Items *items, const Look &look, int pitch, int width, int room, const 
             break;
         }
         case Kind::Title:
+            CutTo(&i.row.name, width, Letters::Title, measure);
             if (measure(i.row.name, Letters::Title) > width) {
                 return false;
             }
@@ -146,6 +161,23 @@ Layout Choose(const Data &data, const Look &look, int width, int room, const Mea
     return Layout{};
 }
 
+Row Named(std::string name, const core::lang::Str &word)
+{
+    std::string english = name + "=" + word.english;
+    return Row{std::move(name), Tr(word), false, false, std::move(english)};
+}
+
+namespace {
+
+// Name and value both ours; pattern: the value's, with its numbers.
+template <typename... Values> Row Ours(const core::lang::Str &name, const core::lang::Str &pattern, const Values &...values)
+{
+    return Row{Tr(name), core::lang::Format(pattern, values...), false, false,
+               std::string(name.english) + "=" + core::lang::FormatPattern(pattern.english, values...)};
+}
+
+} // namespace
+
 bool Unemployed(int unemployed, int percent, int needed, Row *out)
 {
     *out = Row{};
@@ -153,10 +185,11 @@ bool Unemployed(int unemployed, int percent, int needed, Row *out)
         return false;
     }
     if (needed > 0) { // the games never have both
-        *out = Row{Tr(mt::kSideWorkersNeeded), std::to_string(needed)};
+        *out = Row{Tr(mt::kSideWorkersNeeded), std::to_string(needed), false, false,
+                   std::string(mt::kSideWorkersNeeded.english) + "=" + std::to_string(needed)};
         return true;
     }
-    *out = Row{Tr(mt::kSideUnemployed), core::lang::Format(mt::kSideUnemployedValue, unemployed, percent)};
+    *out = Ours(mt::kSideUnemployed, mt::kSideUnemployedValue, unemployed, percent);
     return true;
 }
 
@@ -167,14 +200,13 @@ bool Army(int attackers, int months, Row *out)
         return false;
     }
     if (attackers > 0) {
-        *out = Row{Tr(mt::kSideEnemiesAttacking), {}, true, false};
+        *out = Row{Tr(mt::kSideEnemiesAttacking), {}, true, false, mt::kSideEnemiesAttacking.english};
     }
     else if (months > 0) {
-        *out = Row{Tr(mt::kSideEnemyArmy),
-                   months == 1 ? std::string(Tr(mt::kSideOneMonth)) : core::lang::Format(mt::kSideMonths, months)};
+        *out = months == 1 ? Ours(mt::kSideEnemyArmy, mt::kSideOneMonth) : Ours(mt::kSideEnemyArmy, mt::kSideMonths, months);
     }
     else {
-        *out = Row{Tr(mt::kSideNoThreats), {}};
+        *out = Row{Tr(mt::kSideNoThreats), {}, false, false, mt::kSideNoThreats.english};
     }
     return true;
 }

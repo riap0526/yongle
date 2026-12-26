@@ -555,7 +555,10 @@ extern "C" void emperor_register_settings(void)
     core::sound::RegisterSettings(); // [audio] background_sound, ambient_sounds; [debug] sound_probe
     // [audio] nature_sounds, nature_sounds_gap (0.2.0; the player is the core's, shared with Zeus);
     // [debug] nature_sounds_only.
-    core::sound::layer1::RegisterSettings("The original game comes with these recordings but never played them.");
+    core::sound::layer1::RegisterSettings(
+        "The original game comes with these recordings but never played them. Played the way the game designed them as "
+        "3D sounds, recreated in stereo: now and then in the city, one comes down from above, moves around you for a "
+        "while and rises away again. Uses the ambient sounds volume.");
     emperor::intro::RegisterSettings();
     emperor::zoom::RegisterSettings();
     emperor::preview_colors::RegisterSettings(); // [video] colorblind_mode

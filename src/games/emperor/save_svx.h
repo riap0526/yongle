@@ -99,13 +99,13 @@ void EndLoad(int r);
 // read only (a read that never came leaves nothing behind once TakeRefusal is called).
 struct RefusedSave {
     std::string path; // the folder and the file that was to be read (its own extension)
-    const char *text = nullptr; // core/ui/notice_text
+    const core::lang::Str *why = nullptr; // core/ui/notice_text
     bool emptied = false; // the game had begun: the city that was open is gone
 };
 void HoldRefusal();
 bool TakeRefusal(RefusedSave *out);
 // A mission left at its briefing did not start, because the city it starts with, of an earlier mission, could not be
-// read: true once, with the file and the reason; text nullptr: there is no such file. The game goes to the campaign menu.
+// read: true once, with the file and the reason; why nullptr: there is no such file. The game goes to the campaign menu.
 bool TakeNoCity(RefusedSave *out);
 // The city of the mission just won could not be kept, and a later mission goes on with it: true once. *restart: won
 // again before the game is started again, it would not be kept either.
@@ -118,7 +118,7 @@ struct Blocks {
     std::vector<unsigned char> mission; // the mission's record in it (0xc5cee4, 0x164 bytes); empty: not readable that far
     bool ours = false;                  // our format
     bool otherVersion = false;          // of another version of the game, laid out otherwise: the mission is not looked for
-    const char *refusal = nullptr;      // why a load would not take it (core/ui/notice_text); nullptr: it would
+    const core::lang::Str *refusal = nullptr; // why a load would not take it (core/ui/notice_text); nullptr: it would
 };
 // False: there is no such file.
 bool ReadSave(const std::string &path, Blocks *out);

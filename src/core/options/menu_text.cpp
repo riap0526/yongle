@@ -97,6 +97,12 @@ const Str kKeepTitle{"dialog.keep_title", "Keep this setting?"};
 const Str kKeepCountdown{"dialog.keep_countdown", "The previous setting comes back in {0} s."};
 const Str kKeep{"dialog.keep", "Keep"};
 const Str kRevert{"dialog.revert", "Revert"};
+const Str kButtonDefaults{"options.button.restore_defaults", "Restore defaults"};
+const Str kButtonCancel{"options.button.cancel", "Cancel"};
+const Str kButtonOk{"options.button.ok", "OK"};
+const Str kButtonApply{"options.button.apply", "Apply"};
+const Str kButtonHotkeys{"options.button.hotkeys", "Hotkeys"};
+const Str kAuto{"options.auto", "Auto"};
 const Str kOverlayName{"hotkeys.overlay_name", "{0} overlay"};
 const Str kOverlaySee{"hotkeys.overlay_see", "See "};
 

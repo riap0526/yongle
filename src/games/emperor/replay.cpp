@@ -260,7 +260,7 @@ void KeptCity(Plan *p, int k)
         return;
     }
     if (b.mission.empty()) {
-        Cannot(p, Answer::Other(b.refusal));
+        Cannot(p, Answer::Other(*b.refusal));
         return;
     }
     const auto cityOf = [](int n) {
@@ -278,7 +278,7 @@ void KeptCity(Plan *p, int k)
         return;
     }
     if (b.refusal) {
-        Cannot(p, Answer::Other(b.refusal));
+        Cannot(p, Answer::Other(*b.refusal));
     }
 }
 
@@ -350,7 +350,7 @@ void Decide(Plan *p)
 void StartFirst(Plan *p)
 {
     if (p->way == Way::None && p->start.refusal) {
-        Cannot(p, Answer::Other(p->start.refusal));
+        Cannot(p, Answer::Other(*p->start.refusal));
     }
 }
 
@@ -491,13 +491,13 @@ void FromStart(const Plan &p)
         *kScreen = 0x30; // the campaign menu
         *kRedraw = 1;
         core_log("replay: the game did not read \"%s\": the campaign menu", p.start.path.c_str());
-        Tell(core::lang::Tr(core::ui::notice::kSaveInUse));
+        Tell(core::ui::notice::kSaveInUse);
         return;
     }
     if (wasRefused) {
         before.PutBack();
         core_log("replay: \"%s\" not read; still at screen 0x%02x", refused.path.c_str(), before.screen);
-        Tell(refused.text);
+        Tell(*refused.why);
         return;
     }
     Function<Method_fn>(kTutorialClear)(At<void>(kTutorial));
@@ -590,7 +590,7 @@ void KeepBody(void *)
     bool ok = ReadSave(path, &file);
     if (ok && (file.refusal || file.mission.empty() || !Same(m, ReadMission(file.mission.data())))) {
         ok = false;
-        why = file.refusal ? file.refusal : "it is another mission's (it was not written now)";
+        why = file.refusal ? file.refusal->english : "it is another mission's (it was not written now)";
     }
     ok = ok && ms::Keep(folder, KeptName(m), file, &why);
     core_log("replay: the start of \"%s\", mission %d %s%s", m.campaign.c_str(), m.number, ok ? "kept as " : "NOT kept: ",

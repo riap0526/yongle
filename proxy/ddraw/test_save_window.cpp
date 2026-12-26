@@ -2,6 +2,7 @@
 // made-up files: what is selected at the start, the filter, the name box's rules, clicks, the double click, keys, the
 // sort button, what is drawn (the file's time, a file the game cannot open, a message in place of the title).
 #include "core/options/save_window.h"
+#include "draw_longer.h"
 #include "draw_record.h"
 
 #include <cstdio>
@@ -34,7 +35,8 @@ public:
     int strips = 0, carets = 0;
     void Panel(int, int, int, int) override {}
     void Inset(int, int, int, int) override {}
-    void ButtonBar(int, int, int, int) override {}
+    std::vector<longer::Bar> bars;
+    void ButtonBar(int x, int y, int w, int) override { bars.push_back({x, y, w, 25}); }
     void Frame(int, int, int, int) override {}
     void Strip(int, int, int) override { ++strips; }
     void Check(int, int, bool) override {}
@@ -591,9 +593,87 @@ void Preview()
 
 } // namespace
 
+// Our texts longer than the English: all in their places, and the wider buttons are where they are drawn.
+void LongerTexts()
+{
+    const longer::Language language;
+    for (const int more : {0, 30, 100, 300}) {
+        const auto L = [more](const char *t) { return longer::Longer(t, more); };
+        for (const co::SaveMode mode : {co::SaveMode::Save, co::SaveMode::Load, co::SaveMode::Delete}) {
+            const std::string name = "longer by " + std::to_string(more) + "%, mode " + std::to_string(static_cast<int>(mode));
+            co::SaveWindow w = Make(mode, "A new one");
+            co::SaveTexts t;
+            for (int k = 0; k < 3; ++k) {
+                t.title[k] = L("Loading an adventure");
+            }
+            t.action[0] = L("Save");
+            t.action[1] = L("Load");
+            t.action[2] = L("Delete");
+            t.cancel = L("Cancel");
+            t.sortNewest = L("Sort: newest first");
+            t.sortName = L("Sort: by name");
+            t.exportAction = L("Export for the original game");
+            t.filter = L("Type to filter the files by their names");
+            t.newFile = L("A new file, which is not in the list yet");
+            t.saved = L("Saved: {0}");
+            t.notOpenable = L("This save cannot be opened by the game");
+            t.reading = L("Reading the preview of this save");
+            t.noPreview = L("There is no preview of this save here");
+            t.population = L("Population of the city");
+            t.funds = L("Funds");
+            w.SetTexts(t);
+            w.SetExport(co::SaveExport{true, true, ""});
+            bool inPlace = true;
+            const auto look = [&](co::SavePreview::State state) {
+                co::SavePreview v;
+                v.state = state;
+                v.city = "Athens";
+                v.population = "12,345";
+                v.funds = "1,234,567";
+                w.SetPreview(v);
+                FakePainter p;
+                w.Draw(p, 0);
+                w.DrawPreview(p);
+                std::vector<longer::Drawn> texts;
+                for (const auto &o : p.texts) {
+                    texts.push_back({o.text, o.x, o.y, 7 * static_cast<int>(o.text.size())});
+                }
+                inPlace = longer::InPlace(texts, p.bars, co::SaveWindow::kX, co::SaveWindow::kX + co::SaveWindow::kW,
+                                          name.c_str()) && inPlace;
+                return p;
+            };
+            look(co::SavePreview::State::None);
+            if (mode != co::SaveMode::Save) {
+                w.MouseDown(RowX(), RowY(1), 1000);
+                w.MouseUp(RowX(), RowY(1));
+                w.Take();
+            }
+            look(co::SavePreview::State::Reading);
+            look(co::SavePreview::State::NoPreview);
+            const FakePainter p = look(co::SavePreview::State::Ready);
+            Check(inPlace, (name + ": every text of the save window in its place").c_str());
+            std::vector<longer::Bar> bottom;
+            for (const auto &b : p.bars) {
+                if (b.y > kButtonsY - 20) bottom.push_back(b);
+            }
+            const longer::Bar cancel = bottom.back(), sort = bottom.front();
+            Check(bottom.size() == (mode == co::SaveMode::Load ? 4u : 3u) && (more != 0 || (cancel.w == 96 && sort.w == 176)) &&
+                      (more == 0 || sort.w > 176 || mode == co::SaveMode::Load),
+                  (name + ": the buttons, as wide as their texts need").c_str());
+            w.MouseDown(sort.x + sort.w - 2, kButtonsY, 5000);
+            w.MouseUp(sort.x + sort.w - 2, kButtonsY);
+            const bool sorted = w.Take().kind == co::SaveRequest::SortChanged;
+            w.MouseDown(cancel.x + 2, kButtonsY, 9000);
+            w.MouseUp(cancel.x + 2, kButtonsY);
+            Check(sorted && w.Take().kind == co::SaveRequest::Close, (name + ": a click at a button's edge as drawn").c_str());
+        }
+    }
+}
+
 int main()
 {
     CutTexts();
+    LongerTexts();
     Load();
     Save();
     Delete();

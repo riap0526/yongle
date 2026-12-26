@@ -144,4 +144,9 @@ struct StringFile {
 void UseStrings(const std::vector<StringFile> &files, const unsigned char *letters);
 void UseEnglish();
 
+// For looking at the windows without a translation (kPretendVariable, core/lang/pack.h): every text of ours as "\u00bf",
+// the English, letters that make each of its lines `longer` percent longer, "\u00a1". A text on the screen without the two
+// marks was never given to Tr; one without the second was cut. A text without a letter of its own ("{0}%") stays.
+void UsePretended(int longer);
+
 } // namespace core::lang

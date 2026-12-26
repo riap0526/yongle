@@ -7,6 +7,7 @@
 #include "core/diag/autorun.h"
 #include "core/diag/perf.h"
 #include "core/log.h"
+#include "core/options/fit.h"
 #include "core/options/menu_text.h"
 #include "core/settings/settings.h"
 
@@ -162,9 +163,10 @@ void DrawBlock(co::Painter &p, const Shown &s)
     std::snprintf(value, sizeof(value), "%d%%", s.speed);
     p.Text(value, l.valueX + (l.valueW - p.TextWidth(value, co::Font::SideValue)) / 2, l.valueY, co::Font::SideValue);
     p.ButtonBar(l.pause.x, l.pause.y, l.pause.w, s.hover == Part::Pause ? 1 : 0);
-    const char *word = PauseWord(s.paused);
-    p.Text(word, l.pause.x + (l.pause.w - p.TextWidth(word, co::Font::SideButton)) / 2, l.pause.y + look.buttonTextDown,
-           co::Font::SideButton);
+    const std::string word =
+        co::fit::Text(p, PauseWord(s.paused), l.pause.w - co::fit::kButtonPad, co::Font::SideButton);
+    p.Text(word.c_str(), l.pause.x + (l.pause.w - p.TextWidth(word.c_str(), co::Font::SideButton)) / 2,
+           l.pause.y + look.buttonTextDown, co::Font::SideButton);
 }
 
 // ---- the rows under the block ----
@@ -190,13 +192,14 @@ void LogRows(bool onlyUnemployed)
     std::string line;
     const auto add = [&line](const side_rows::Row &r) {
         if (!r.name.empty()) {
-            line += (line.empty() ? "" : "; ") + r.name + (r.value.empty() ? "" : "=" + r.value);
+            line += (line.empty() ? "" : "; ") +
+                    (!r.english.empty() ? r.english : r.name + (r.value.empty() ? "" : "=" + r.value));
         }
     };
     add(g_rows.data.unemployed);
     add(g_rows.data.army);
     for (const side_rows::Block &b : g_rows.data.blocks) {
-        line += "; [" + b.title + "]";
+        line += "; [" + (b.englishTitle.empty() ? b.title : b.englishTitle) + "]";
         for (const side_rows::Row &r : b.rows) {
             add(r);
         }
@@ -377,9 +380,13 @@ void DrawnNow(void *arg)
         g.frame(panel);
     }
     if (call.controls) {
-        g_space.label = g.speedLabel();
-        const int wordW = std::max(p.TextWidth(PauseWord(0), co::Font::SideButton),
-                                   p.TextWidth(PauseWord(1), co::Font::SideButton));
+        const int room = panel.w - g.look.pads.left - g.look.pads.right;
+        g_space.label = co::fit::Text(p, g.speedLabel(), room, co::Font::SideLabel);
+        int wordW = std::max(p.TextWidth(PauseWord(0), co::Font::SideButton),
+                             p.TextWidth(PauseWord(1), co::Font::SideButton));
+        if (co::fit::On()) { // a button as wide as the panel lets it, not none (the word is cut then)
+            wordW = std::min(wordW, room / kTile * kTile - kWordMargin);
+        }
         g_space.layout = LayOut(panel, g.look, p.TextWidth(g_space.label.c_str(), co::Font::SideLabel),
                                 p.TextWidth("100%", co::Font::SideValue), wordW);
         g_space.layout.shown = g_space.layout.shown && Inside(g_space.layout.area, c);

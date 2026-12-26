@@ -66,9 +66,11 @@ struct Game {
          bool (*drawBehind)(), void (*panel)(int x, int y, int cols, int rows),
          void (*button)(const Item &item, bool hovered), void (*arrow)(const Item &item, bool pressed),
          void (*gameText)(GameText t, int x, int y, int width, TextLook look),
-         void (*text)(const char *text, int x, int y, int width, TextLook look), void (*endDraw)())
+         void (*text)(const char *text, int x, int y, int width, TextLook look),
+         int (*textWidth)(const char *text), void (*endDraw)())
         : close(close), dialogShown(dialogShown), screenSize(screenSize), hover(hover), drawBehind(drawBehind),
-          panel(panel), button(button), arrow(arrow), gameText(gameText), text(text), endDraw(endDraw)
+          panel(panel), button(button), arrow(arrow), gameText(gameText), text(text),
+          textWidth(textWidth), endDraw(endDraw)
     {
     }
 
@@ -85,6 +87,7 @@ struct Game {
     // Text centred in width; y as the game's dialog passes it (the button's top + kTextDown).
     void (*gameText)(GameText t, int x, int y, int width, TextLook look);
     void (*text)(const char *text, int x, int y, int width, TextLook look); // UTF-8
+    int (*textWidth)(const char *text); // ... as wide as text draws it, in every look
     void (*endDraw)(); // after the dialog: as the game's own drawing ends (the clip back to the screen, ...)
 };
 

@@ -5,6 +5,8 @@
 // told and the game's function is not called.
 #pragma once
 
+#include "core/lang/strings.h"
+
 namespace emperor::game_load {
 
 // After the modules that use it attached. False (logged) when the site does not match.
@@ -16,7 +18,7 @@ bool HookLoading();
 
 // The save given on the command line (/sg=, read by game_frame at 0x536d37) was refused: true once, with the reason
 // for the player. The game goes on to the city with none read; the caller brings the main menu.
-bool StartRefused(const char **why);
+bool StartRefused(const core::lang::Str **why);
 
 // ---- The offline test ----
 using LoadGame_fn = int(__cdecl *)(const char *, int);

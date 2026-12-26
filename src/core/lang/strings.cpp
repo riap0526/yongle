@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 
 namespace core::lang {
 namespace {
@@ -93,6 +94,67 @@ const char *Translation(const Str &s)
         }
     }
     return verdict > 0 ? e.text.c_str() : s.english;
+}
+
+std::atomic<int> g_longer{0};
+
+bool AsciiLetter(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+// english with every line longer (UsePretended); "" when it has no letter outside its {values}.
+std::string Pretended(std::string_view english, int longer)
+{
+    std::string out = "\xc2\xbf";
+    int characters = 0;
+    bool letters = false;
+    const auto lengthen = [&] {
+        const int more = (characters * longer + 99) / 100;
+        for (int i = 0; i < more; ++i) {
+            out += i % 8 == 0 ? ' ' : i % 2 == 0 ? 'n' : 'e'; // short words: they can go on another line
+        }
+        characters = 0;
+    };
+    for (size_t at = 0; at < english.size();) {
+        if (const size_t value = ValueAt(english, at)) {
+            out.append(english, at, value);
+            at += value;
+            characters += 3; // about a number's
+            continue;
+        }
+        const char c = english[at++];
+        if (c == '\n') {
+            lengthen();
+        }
+        else if ((static_cast<unsigned char>(c) & 0xc0) != 0x80) {
+            ++characters;
+        }
+        letters = letters || AsciiLetter(c);
+        out += c;
+    }
+    lengthen();
+    return letters ? out + "\xc2\xa1" : std::string();
+}
+
+// The same text the same pointer, as a translation's; kept until the program ends.
+const char *Pretend(const Str &s)
+{
+    static std::mutex lock;
+    static std::map<std::string, std::string> &made = *new std::map<std::string, std::string>;
+    if (!s.english) {
+        return s.english;
+    }
+    const int longer = g_longer.load();
+    const std::lock_guard<std::mutex> hold(lock);
+    std::string &text = made[std::to_string(longer) + " " + s.english];
+    if (text.empty()) {
+        text = Pretended(s.english, longer);
+        if (text.empty()) {
+            text = s.english;
+        }
+    }
+    return text.c_str();
 }
 
 bool Space(char c)
@@ -285,6 +347,12 @@ void UseStrings(const std::vector<StringFile> &files, const unsigned char *lette
 void UseEnglish()
 {
     g_lookup.store(nullptr, std::memory_order_release);
+}
+
+void UsePretended(int longer)
+{
+    g_longer.store(std::clamp(longer, 0, 200));
+    g_lookup.store(&Pretend, std::memory_order_release);
 }
 
 } // namespace core::lang

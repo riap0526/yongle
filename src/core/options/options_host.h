@@ -75,6 +75,11 @@ bool OpenHotkeys();
 bool IsOpen();       // the window, the pause menu or the save window: the game is paused and draws frames only
 bool WindowOpen();   // the window (or the Hotkeys window) itself
 
+// For an automatic run that looks at the windows, in screen_present: each call shows the next part, every category of the
+// options window (scrolled through), "keep this setting?", the Hotkeys window (scrolled through), and then closes it; the
+// log says what is shown. False: not available.
+bool NextForRun();
+
 // For the pause menu (PauseGame::optionsKey): the options key opens the window over the menu (General).
 bool PauseOptionsKey(unsigned vk, unsigned mods);
 

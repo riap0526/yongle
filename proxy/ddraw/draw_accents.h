@@ -4,12 +4,14 @@
 //
 // Ours is given as UTF-8 "\xc3\xa9o" + the English: the game must get "\xe9o". The game's own is "\xc3\xa9g" + the text
 // (two letters in its character set, but valid UTF-8, so that a text taken for UTF-8 changes): it must come back as it
-// was. Any other byte past 0x7f is a conversion left out or made twice.
+// was. Any other byte past 0x7f is a conversion left out or made twice. The log is in English: none of ours in it.
 #pragma once
 
 #include "core/lang/convert.h"
 #include "core/lang/strings.h"
+#include "core/log.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -75,10 +77,43 @@ inline bool Is(const std::string &shown, const char *english)
     return shown == english || (On() && shown == std::string("\xc3\xa9o") + english);
 }
 
-inline void Begin()
+inline std::string g_log;  // the log's file and what was in it before this run
+inline long g_logBefore = 0;
+
+inline std::string LogFrom(long from)
+{
+    std::string text;
+    if (std::FILE *f = std::fopen(g_log.c_str(), "rb")) {
+        std::fseek(f, from, SEEK_SET);
+        char part[4096];
+        while (const size_t n = std::fread(part, 1, sizeof(part), f)) {
+            text.append(part, n);
+        }
+        std::fclose(f);
+    }
+    return text;
+}
+
+// log: the name of the file core_log writes to, beside the program.
+inline void Begin(const char *log)
 {
     if (On()) {
+        char *program = nullptr;
+        _get_pgmptr(&program);
+        const std::string path = program ? program : "";
+        g_log = path.substr(0, path.find_last_of("\\/") + 1) + log;
+        g_logBefore = static_cast<long>(LogFrom(0).size());
+        core_log("accents: this scenario's log"); // some log nothing: Result still knows that it reads the right file
         core::lang::g_lookup.store(&Translation);
+    }
+}
+
+// Something that must hold in this run (the scenarios' own checks are for the English and do not count here).
+inline void Must(bool ok, const char *what)
+{
+    if (On() && !ok) {
+        ++g_wrong;
+        std::printf("  ACCENTS: %s: FAILED\n", what);
     }
 }
 
@@ -182,6 +217,19 @@ template <class Run> int RunAgain(std::initializer_list<const char *> scenarios,
 // The exit code of such a run: 0 when nothing was wrong and a text was seen at all.
 inline int Result()
 {
+    const std::string log = LogFrom(g_logBefore);
+    if (log.empty()) {
+        ++g_wrong;
+        std::printf("  ACCENTS: no log in %s\n", g_log.c_str());
+    }
+    for (const char *ours : {"\xc3\xa9o", "\xe9o"}) {
+        for (size_t at = log.find(ours); at != std::string::npos; at = log.find(ours, at)) {
+            const size_t start = log.rfind('\n', at) + 1, end = std::min(log.find('\n', at), log.size());
+            ++g_wrong;
+            std::printf("  ACCENTS: a translated text in the log: %s\n", log.substr(start, end - start).c_str());
+            at = end;
+        }
+    }
     const int seenOurs = static_cast<int>(g_ours.size()), seenGames = static_cast<int>(g_games.size());
     const bool ok = g_wrong == 0 && seenOurs + seenGames > 0;
     std::printf("  accents: %d of ours and %d of the game's seen, %d wrong%s\n", seenOurs, seenGames, g_wrong,

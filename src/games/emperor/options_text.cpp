@@ -16,29 +16,32 @@ namespace {
 #define N(a) static_cast<int>(sizeof(a) / sizeof((a)[0]))
 
 CHOICES(kIntro,
-        {"play", "The game's intro movie plays when the game starts."},
-        {"skip", "The game starts at the main menu."});
+        {"play", "The game's intro movie plays when the game starts.", "Play"},
+        {"skip", "The game starts at the main menu.", "Skip"});
 
 CHOICES(kMenus,
         {"city", "In a fret border, with your city blurred around it. A picture of your own named "
-                 "menu_background.png or .bmp in Yongle's folder or the game folder is used instead of the city."},
-        {"panel", "In a fret border on the game's own panel pattern."},
-        {"framed", "In a fret border, black around it."},
-        {"original", "The game's own picture, black around it, as the game shows it on a wide screen."});
+                 "menu_background.png or .bmp in Yongle's folder or the game folder is used instead of the city.",
+         "City"},
+        {"panel", "In a fret border on the game's own panel pattern.", "Panel"},
+        {"framed", "In a fret border, black around it.", "Framed"},
+        {"original", "The game's own picture, black around it, as the game shows it on a wide screen.", "Original"});
 
 CHOICES(kEmpireMap,
-        {"scaled", "Larger than its own size (see the scale below), in a fret border, over the background below."},
-        {"native", "At its own size, centered, over the background below."});
+        {"scaled", "Larger than its own size (see the scale below), in a fret border, over the background below.",
+         "Scaled"},
+        {"native", "At its own size, centered, over the background below.", "Native"});
 
 CHOICES(kEmpireMapBackground,
         {"map", "The same map, blurred and darkened.", "Blurred map"},
-        {"city", "Your city as it was when you opened the map, standing still, as if the map were a window over it."});
+        {"city", "Your city as it was when you opened the map, standing still, as if the map were a window over it.",
+         "City"});
 
 CHOICES(kColorblind,
         {"off", "Green: you can build here. Yellow: you can build here, but the feng shui is poor. Red: you can't build "
-                "here."},
+                "here.", "Off"},
         {"on", "Blue: you can build here. Orange with stripes: you can build here, but the feng shui is poor. Dark gray: "
-               "you can't build here."});
+               "you can't build here.", "On"});
 
 // Yongle's own: its game's files and folders, the empire map, auto defend.
 const Text kTexts[] = {

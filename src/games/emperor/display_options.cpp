@@ -21,6 +21,7 @@ const Site kPanelDraw{"panel_draw", 0x5363f0, {0x51, 0xa1, 0x1c, 0xf5, 0x15, 0x0
 const Site kButtonFrame{"menu_button_frame_draw", 0x536180, {0xa1, 0x1c, 0xf5, 0x15, 0x01, 0x85, 0xc0, 0x75}};
 const Site kLangTextBox{"lang_text_draw_in_box", 0x535f50, {0xa1, 0x1c, 0xf5, 0x15, 0x01, 0x85, 0xc0, 0x75}};
 const Site kTextCentered{"text_draw_centered", 0x5282a0, {0x8a, 0x44, 0x24, 0x1c, 0x84, 0xc0, 0x74, 0x12}};
+const Site kTextWidth{"text_get_width", 0x527a80, {0x51, 0x53, 0x55, 0x56, 0x57, 0x68, 0x1c, 0x1e}};
 const Site kImageGetId{"image_get_id", 0x408170, {0x56, 0x57, 0x8b, 0x7c, 0x24, 0x0c, 0x8b, 0xc7}};
 // Hooked by games/emperor/resolution (which checked these bytes before hooking; we are only attached after it), so
 // its first bytes are a jump by now and are not checked here; calls go through that detour, as the game's own do.
@@ -28,6 +29,8 @@ const Site kImageDraw{"image_draw", 0x413960, {0x8b, 0x44, 0x24, 0x18, 0x8b, 0x4
 const Site kClipReset{"screen_clip_reset", 0x5bf860, {0x8b, 0x0d, 0x1c, 0xe0, 0x0d, 0x01, 0x8b, 0x15}};
 const Site kScreenDraw{"screen_draw", 0x537690, {0x33, 0xc0, 0x53, 0xa0, 0x45, 0xe0, 0x0d, 0x01}};
 const Site kScreenBackground{"screen_draw_background", 0x5371f0, {0x8b, 0x44, 0x24, 0x04, 0xb1, 0x01, 0x85, 0xc0}};
+// No arguments, plain ret: the screen to go back to = screen_beneath, game_screen = 0x0a, screen_redraw = 1.
+const Site kOpen{"display_options_open", 0x401ea0, {0xa1, 0x4c, 0x9a, 0xa5, 0x00, 0xc6, 0x05, 0x45}};
 const Site kCancel{"display_options_cancel", 0x402010, {0xa0, 0x54, 0xf5, 0x15, 0x01, 0xc6, 0x05, 0x36}};
 
 using Void_fn = void(__cdecl *)();
@@ -36,6 +39,7 @@ using ButtonFrame_fn = void(__cdecl *)(int kind, int x, int y, int units, int he
 using LangTextBox_fn = void(__cdecl *)(int group, int index, int x, int y, int width, int font, int color, int ox,
                                        int oy);
 using TextCentered_fn = void(__cdecl *)(const char *text, int x, int y, int width, int font, int color, int flag);
+using TextWidth_fn = int(__cdecl *)(const char *text, int font);
 using ImageGetId_fn = int(__thiscall *)(void *, int);
 using ImageDraw_fn = void(__cdecl *)(int id, int x, int y, int, int, int);
 using ScreenBackground_fn = void(__cdecl *)(int force);
@@ -50,6 +54,7 @@ const Var<int> kDialogY{0x10de010};
 const Var<int> kHover{0xa599fc};    // the dialog's button under the mouse (1-based, 0 none)
 const Var<int> kHover2{0xa599f8};   // screen_draw keeps both around its drawing
 const Var<char> kGameScreen{0x10de045};
+const Var<int> kBeneath{0xa59a4c};       // screen_beneath: the open function's return screen
 const Var<int> kReturnScreen{0x115f554}; // the screen the dialog goes back to (display_options_cancel)
 const Var<int> kScreenWidth{0x10de01c};
 const Var<int> kScreenHeight{0x10de018};
@@ -200,6 +205,11 @@ void Text(const char *s, int x, int y, int width, dd::TextLook look)
                                              ImageId(kFontButton), Color(look), 0);
 }
 
+int TextWidth(const char *s)
+{
+    return Function<TextWidth_fn>(kTextWidth)(core::lang::ForGame(s).Get(), ImageId(kFontButton));
+}
+
 void EndDraw()
 {
     Function<Void_fn>(kClipReset)();
@@ -207,7 +217,7 @@ void EndDraw()
 }
 
 const dd::Game kGame(&Close, &DialogShown, &ScreenSize, &Hover, &DrawBehind, &Panel, &Button, &ArrowImage,
-                     &GameTextBox, &Text, &EndDraw);
+                     &GameTextBox, &Text, &TextWidth, &EndDraw);
 
 using Draw_fn = void(__cdecl *)();
 Draw_fn o_Draw;
@@ -242,6 +252,16 @@ void OnLoop()
     dd::OnLoop();
 }
 
+bool OpenForTest()
+{
+    if (!g_installed || !Matches(kOpen)) {
+        return false;
+    }
+    *kBeneath = *kGameScreen;
+    Function<void(__cdecl *)()>(kOpen)();
+    return true;
+}
+
 bool DrawForTest()
 {
     dd::Attach(kGame);
@@ -251,7 +271,7 @@ bool DrawForTest()
 bool Attach()
 {
     const Site *sites[] = {&kDraw, &kPanelDraw, &kButtonFrame, &kLangTextBox, &kTextCentered,
-                           &kImageGetId, &kClipReset, &kScreenDraw, &kScreenBackground, &kCancel};
+                           &kTextWidth, &kImageGetId, &kClipReset, &kScreenDraw, &kScreenBackground, &kCancel};
     for (const Site *s : sites) {
         if (!Matches(*s)) {
             core_log("display options: %s at 0x%lx does not match; the game's own dialog stays", s->name, s->address);

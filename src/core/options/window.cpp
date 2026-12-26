@@ -1,6 +1,7 @@
 #include "core/options/window.h"
 
 #include "core/lang/strings.h"
+#include "core/options/fit.h"
 #include "core/ui/hotkey.h"
 
 #include <algorithm>
@@ -11,8 +12,9 @@ namespace {
 
 constexpr int kTile = 16;
 constexpr int kVkEscape = 0x1b, kVkReturn = 0x0d, kVkBackspace = 0x08;
-constexpr int kBottomW[] = {160, 96, 80, 96}; // Restore defaults, Cancel, OK, Apply
-constexpr int kBottomGap = 8, kHotkeysW = 112;
+constexpr int kBottomW[] = {160, 96, 80, 96, 112}; // Restore defaults, Cancel, OK, Apply, Hotkeys; or wider (MeasureBottom)
+constexpr int kBottomGap = 8;
+constexpr int kStarW = 12; // the red "*" after a name
 constexpr int kChoiceW = 196, kArrow = 24; // the value's strip (9 tiles) 2 px from each arrow, as a slider's track
 constexpr int kTipW = 230, kTipLine = 14;
 // The tooltip beside the cursor, where Emperor places the game's own tooltips (its tooltip_draw): 20 to the right
@@ -35,14 +37,34 @@ bool In(int x, int y, int rx, int ry, int rw, int rh)
 
 } // namespace
 
+Window::Window()
+{
+    std::copy(std::begin(kBottomW), std::end(kBottomW), bottomW_);
+}
+
+// The bottom buttons as wide as their labels need, together no wider than the window.
+void Window::MeasureBottom(Painter &p)
+{
+    const std::string *const labels[] = {&texts_.defaults, &texts_.cancel, &texts_.ok, &texts_.apply, &texts_.hotkeys};
+    const bool shown[] = {true, true, true, look_.applyButton, look_.hotkeysButton};
+    std::vector<int> widths;
+    int room = kWidth - 32 + kBottomGap;
+    for (int k = 0; k < 5; ++k) {
+        widths.push_back(shown[k] ? fit::Button(p, *labels[k], kBottomW[k], Font::Normal) : 0);
+        room -= shown[k] ? kBottomGap : 0;
+    }
+    fit::Row(widths, room);
+    std::copy(widths.begin(), widths.end(), bottomW_);
+}
+
 std::vector<Window::Button> Window::BottomButtons() const
 {
     // Right-aligned: Restore defaults, Cancel, OK (and Apply); the Hotkeys button on the left.
-    std::vector<Button> b = {{Hit::Defaults, "Restore defaults", 0, kBottomW[0]},
-                             {Hit::CancelButton, "Cancel", 0, kBottomW[1]},
-                             {Hit::Ok, "OK", 0, kBottomW[2]}};
+    std::vector<Button> b = {{Hit::Defaults, texts_.defaults.c_str(), 0, bottomW_[0]},
+                             {Hit::CancelButton, texts_.cancel.c_str(), 0, bottomW_[1]},
+                             {Hit::Ok, texts_.ok.c_str(), 0, bottomW_[2]}};
     if (look_.applyButton) {
-        b.push_back({Hit::ApplyButton, "Apply", 0, kBottomW[3]});
+        b.push_back({Hit::ApplyButton, texts_.apply.c_str(), 0, bottomW_[3]});
     }
     int total = -kBottomGap;
     for (const Button &x : b) {
@@ -54,7 +76,7 @@ std::vector<Window::Button> Window::BottomButtons() const
         x += e.w + kBottomGap;
     }
     if (look_.hotkeysButton) {
-        b.push_back({Hit::Hotkeys, "Hotkeys", 16, kHotkeysW});
+        b.push_back({Hit::Hotkeys, texts_.hotkeys.c_str(), 16, bottomW_[4]});
     }
     return b;
 }
@@ -199,6 +221,15 @@ void Window::Apply()
         confirm_ = c;
         tipShown_ = false;
     }
+}
+
+void Window::AskForRun(unsigned nowMs)
+{
+    now_ = nowMs;
+    confirm_ = Confirm{};
+    confirm_.pending = true;
+    confirm_.until = now_ + kConfirmMs;
+    tipShown_ = false;
 }
 
 void Window::RestoreDefaults()
@@ -425,7 +456,7 @@ void Window::Step(int row, int dir)
 std::string Window::ValueText(const Row &r, int v) const
 {
     if (r.hasAuto && v < r.min) {
-        return r.autoLabel;
+        return texts_.automatic;
     }
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%d", v);
@@ -863,16 +894,22 @@ void Window::TextButton(Painter &p, const char *label, int x, int y, int w, int 
 {
     int bw = std::max(2, w / kTile) * kTile;
     p.ButtonBar(x, y, bw, hover ? 1 : style); // under the mouse: the game's darker bar (as the pause menu)
-    p.Text(label, x + (bw - p.TextWidth(label, f)) / 2, y + 5, f);
+    const std::string t = fit::Text(p, label, bw - fit::kButtonPad, f);
+    p.Text(t.c_str(), x + (bw - p.TextWidth(t.c_str(), f)) / 2, y + 5, f);
 }
 
 void Window::Tabs(Painter &p)
 {
     tabs_.clear();
     int x = 24;
+    std::vector<int> widths;
+    for (const Page &page : pages_) {
+        widths.push_back((p.TextWidth(page.name.c_str(), Font::Normal) + 40) / kTile * kTile + kTile);
+    }
+    fit::Row(widths, kWidth - 2 * x - 6 * (static_cast<int>(widths.size()) - 1));
     for (size_t k = 0; k < pages_.size(); ++k) {
         const char *name = pages_[k].name.c_str();
-        int bw = (p.TextWidth(name, Font::Normal) + 40) / kTile * kTile + kTile;
+        const int bw = widths[k];
         bool sel = static_cast<int>(k) == page_;
         TextButton(p, name, x, kTabY, bw, 0, sel ? Font::Gold : Font::Normal,
                    hover_ == Target{Hit::Tab, static_cast<int>(k)} && !sel);
@@ -884,6 +921,7 @@ void Window::Tabs(Painter &p)
 void Window::Bottom(Painter &p)
 {
     const bool dirty = Dirty();
+    MeasureBottom(p);
     for (const Button &b : BottomButtons()) {
         const bool disabled = b.hit == Hit::ApplyButton && !dirty;
         TextButton(p, b.label, b.x, kButtonY, b.w, 0, disabled ? Font::Disabled : Font::Normal,
@@ -897,16 +935,44 @@ void Window::ConfirmBox(Painter &p)
         return;
     }
     p.Panel(kConfirmX, kConfirmY, kConfirmW, kConfirmH);
-    const char *title = texts_.keepTitle.c_str();
-    p.Text(title, kConfirmX + (kConfirmW - p.TextWidth(title, Font::Gold)) / 2, kConfirmY + 24, Font::Gold);
+    const int room = kConfirmW - 32;
+    const std::string title = fit::Text(p, texts_.keepTitle, room, Font::Gold);
+    p.Text(title.c_str(), kConfirmX + (kConfirmW - p.TextWidth(title.c_str(), Font::Gold)) / 2, kConfirmY + 24, Font::Gold);
     const int left = std::max(0, static_cast<int>(confirm_.until - now_) + 999) / 1000;
-    const std::string line = core::lang::FormatPattern(texts_.keepCountdown, left);
+    const std::string line = fit::Text(p, core::lang::FormatPattern(texts_.keepCountdown, left), room, Font::Normal);
     p.Text(line.c_str(), kConfirmX + (kConfirmW - p.TextWidth(line.c_str(), Font::Normal)) / 2, kConfirmY + 56,
            Font::Normal);
     const int by = kConfirmY + kConfirmH - 44, mid = kConfirmX + kConfirmW / 2;
     TextButton(p, texts_.keep.c_str(), mid - 8 - kConfirmButtonW, by, kConfirmButtonW, 0, Font::Normal,
                hover_.hit == Hit::Keep);
     TextButton(p, texts_.revert.c_str(), mid + 8, by, kConfirmButtonW, 0, Font::Normal, hover_.hit == Hit::Revert);
+}
+
+// How wide a row's name may be: up to what stands at its right, and its "*".
+int Window::LabelRoom(const Row &r, int left, int right) const
+{
+    const int star = r.restart ? kStarW : 0;
+    switch (r.kind) {
+    case Kind::Header: return right - left - (look_.plainHeaders ? 0 : 40); // the lines on both sides
+    case Kind::Columns:
+    case Kind::Key: return right - left - 2 * kKeyW - kKeyGap - fit::kLabelGap - star;
+    case Kind::Choice: return right - left - kChoiceW - fit::kLabelGap - star;
+    case Kind::Button: return right - left - kRowButtonW - fit::kLabelGap - star;
+    case Kind::Check:
+    case Kind::CheckSlider: return right - left - 24 - star;
+    default: return right - left - star;
+    }
+}
+
+// The titles over the two boxes of the Key rows.
+void Window::ColumnTitles(Painter &p, const Row &r, int right, int y, Font f)
+{
+    const std::string *const titles[2] = {&r.rightLabel, &r.rightLabel2};
+    for (int col = 0; col < 2; ++col) {
+        const int sx = right - (2 - col) * kKeyW - (col == 0 ? kKeyGap : 0);
+        const std::string t = fit::Text(p, *titles[col], kKeyW, f);
+        p.Text(t.c_str(), sx + (kKeyW - p.TextWidth(t.c_str(), f)) / 2, y, f);
+    }
 }
 
 void Window::Rows(Painter &p)
@@ -916,8 +982,10 @@ void Window::Rows(Painter &p)
     for (const Placed &pl : Layout()) {
         const Row &r = Current().rows[pl.row];
         const DraftValue &d = DraftOf(pl.row);
-        const char *label = r.label.c_str();
-        int tw = p.TextWidth(label, r.kind == Kind::Header ? Font::Accent : Font::Label);
+        const Font labelFont = r.kind == Kind::Header ? Font::Accent : Font::Label;
+        const std::string name = fit::Text(p, r.label, LabelRoom(r, left, right), labelFont);
+        const char *label = name.c_str();
+        int tw = p.TextWidth(label, labelFont);
         labelWidths_[pl.row] = tw;
         int y = pl.y;
         if (r.restart) { // the red "*" after the label (where each kind draws its label)
@@ -928,11 +996,7 @@ void Window::Rows(Painter &p)
         switch (r.kind) {
         case Kind::Columns: {
             p.Text(label, left, y, Font::Accent);
-            const char *titles[2] = {r.rightLabel.c_str(), r.rightLabel2.c_str()};
-            for (int col = 0; col < 2; ++col) {
-                const int sx = right - (2 - col) * kKeyW - (col == 0 ? kKeyGap : 0);
-                p.Text(titles[col], sx + (kKeyW - p.TextWidth(titles[col], Font::Accent)) / 2, y, Font::Accent);
-            }
+            ColumnTitles(p, r, right, y, Font::Accent);
             p.Line(left, y + 18, right - left);
             break;
         }
@@ -943,8 +1007,9 @@ void Window::Rows(Painter &p)
                 const int sx = right - (2 - col) * kKeyW - (col == 0 ? kKeyGap : 0);
                 p.Strip(sx, y, sw);
                 const bool waiting = capture_ == pl.row && captureCol_ == col;
-                const std::string v = waiting ? texts_.pressKey : KeyText(col == 0 ? d.value : d.toggle);
                 const Font f = waiting ? Font::Normal : Font::Value;
+                const std::string v =
+                    fit::Text(p, waiting ? texts_.pressKey : KeyText(col == 0 ? d.value : d.toggle), sw, f);
                 p.Text(v.c_str(), sx + (sw - p.TextWidth(v.c_str(), f)) / 2, y + 3, f);
                 if (waiting || hover_ == Target{col == 0 ? Hit::KeyStrip : Hit::KeyStrip2, pl.row}) {
                     p.Frame(sx, y - 2, sw, 24);
@@ -975,7 +1040,8 @@ void Window::Rows(Painter &p)
             size_t from = 0;
             for (int k = 0; k < kNoteLines && from < note.size(); ++k) {
                 const size_t end = std::min(note.find('\n', from), note.size());
-                p.Text(note.substr(from, end - from).c_str(), left, y + 32 + k * kNoteLine, Font::Disabled);
+                p.Text(fit::Text(p, note.substr(from, end - from), right - left, Font::Disabled).c_str(), left,
+                       y + 32 + k * kNoteLine, Font::Disabled);
                 from = end + 1;
             }
             break;
@@ -991,6 +1057,7 @@ void Window::Rows(Painter &p)
             p.ArrowButton(x, y - 2, Arrow::Left, state(Hit::ArrowLess));
             p.Strip(x + kArrow + 2, y, sw);
             std::string v = d.value >= 0 && d.value < static_cast<int>(r.choices.size()) ? r.choices[d.value] : "?";
+            v = fit::Text(p, v, sw, Font::Value);
             p.Text(v.c_str(), x + kArrow + 2 + (sw - p.TextWidth(v.c_str(), Font::Value)) / 2, y + 3, Font::Value);
             p.ArrowButton(right - kArrow, y - 2, Arrow::Right, state(Hit::ArrowMore));
             break;
@@ -1003,10 +1070,10 @@ void Window::Rows(Painter &p)
             } else {
                 p.Text(label, left, y, Font::Label);
             }
-            std::string v = ValueText(r, d.value);
-            p.Text(v.c_str(), left, y + 25, Font::Accent);
             int al, tx, tw2, ar, sy;
             SliderGeometry(y, al, tx, tw2, ar, sy);
+            const std::string v = fit::Text(p, ValueText(r, d.value), al - left, Font::Accent);
+            p.Text(v.c_str(), left, y + 25, Font::Accent);
             auto state = [&](Hit h) {
                 return pressed_ == Target{h, pl.row}  ? ArrowState::Pressed
                        : hover_ == Target{h, pl.row} ? ArrowState::Hover
@@ -1135,8 +1202,8 @@ void Window::Draw(Painter &p)
         return;
     }
     p.Panel(0, 0, kWidth, kHeight);
-    const char *title = look_.title.c_str();
-    p.Text(title, (kWidth - p.TextWidth(title, Font::Title)) / 2, 12, Font::Title);
+    const std::string title = fit::Text(p, look_.title, kWidth - 40, Font::Title);
+    p.Text(title.c_str(), (kWidth - p.TextWidth(title.c_str(), Font::Title)) / 2, 12, Font::Title);
     if (pages_.size() > 1) {
         Tabs(p);
     }
@@ -1160,17 +1227,13 @@ void Window::Draw(Painter &p)
             if (r.kind != Kind::Columns) {
                 continue;
             }
-            const int right = Right();
-            const char *titles[2] = {r.rightLabel.c_str(), r.rightLabel2.c_str()};
-            for (int col = 0; col < 2; ++col) {
-                const int sx = right - (2 - col) * kKeyW - (col == 0 ? kKeyGap : 0);
-                p.Text(titles[col], sx + (kKeyW - p.TextWidth(titles[col], Font::Gold)) / 2, kContentY - 20, Font::Gold);
-            }
+            ColumnTitles(p, r, Right(), kContentY - 20, Font::Gold);
             break;
         }
     }
     if (!note_.empty() && HasKeyRows()) { // the last wait for a key: under the rows
-        p.Text(note_.c_str(), Left(), kContentY + kContentH - 16 - kNoteH + 4, noteError_ ? Font::Disabled : Font::Accent);
+        const Font f = noteError_ ? Font::Disabled : Font::Accent;
+        p.Text(fit::Text(p, note_, Right() - Left(), f).c_str(), Left(), kContentY + kContentH - 16 - kNoteH + 4, f);
     }
     Scrollbar(p);
     Bottom(p);

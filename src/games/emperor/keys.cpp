@@ -216,9 +216,9 @@ void RegisterSettings()
     core::input::keys::RegisterSettings(&Game());
 }
 
-const char *PauseText()
+const char *PauseText(int (*width)(const char *text))
 {
-    return core::input::keys::PauseText();
+    return core::input::keys::PauseText(width);
 }
 
 bool IsOptionsKey(unsigned vk, unsigned mods)

@@ -59,6 +59,8 @@ extern const core::lang::Str kSideNotReady, kSideCanCome, kSideTraveling, kSideO
 extern const core::lang::Str kHotkeysTitle, kColumnAction, kColumnKey, kColumnAlternative,
     kPressKey, kKeyNotChanged, kKeyNotUsable, kKeyInUse, kKeyReserved,
     kKeyClearHint, kKeyTip, kKeepTitle, kKeepCountdown, kKeep, kRevert;
+// The options windows' buttons, and a slider's value one step below its smallest (core/options Window::Texts too).
+extern const core::lang::Str kButtonDefaults, kButtonCancel, kButtonOk, kButtonApply, kButtonHotkeys, kAuto;
 extern const core::lang::Str kOverlayName; // {0}: an overlay's name in the Hotkeys window
 extern const core::lang::Str kOverlaySee;  // what the game's texts for its overlays start with, left out of the name
 // The Hotkeys window's section titles, as they are shown (core::input::keys::Section; "" for another number).

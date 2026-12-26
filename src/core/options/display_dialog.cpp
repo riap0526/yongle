@@ -6,6 +6,7 @@
 #include "core/game.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
+#include "core/options/fit.h"
 #include "core/settings/settings.h"
 
 #include <cstdio>
@@ -248,12 +249,20 @@ void DrawDialog()
     auto gameText = [&](GameText t, const Item &it) { g.gameText(t, it.x, it.y + kTextDown, it.w, look(it.id)); };
     gameText(core::display::Windowed() ? GameText::FullScreen : GameText::Windowed, ItemOf(kWindowButton));
     gameText(GameText::NativeSize, ItemOf(kNativeButton));
+    // One of our texts in its width less pad.
+    auto text = [&g](const std::string &s, int x, int y, int width, int pad, TextLook l) {
+        const std::string t =
+            fit::On() ? fit::Cut(s, width - pad, [&g](const std::string &part) { return g.textWidth(part.c_str()); }) : s;
+        g.text(t.c_str(), x, y, width, l);
+    };
     char scaling[core::settings::kValueSize];
     Value("scaling", scaling);
     const std::string scalingText =
         Format(Str{"dialog.display.scaling", "Scaling: {0}"},
-               std::strcmp(scaling, "sharp_bilinear") == 0
-                   ? Tr(Str{"dialog.display.sharp_bilinear", "sharp bilinear"}) : scaling);
+               std::strcmp(scaling, "sharp_bilinear") == 0 ? Tr(Str{"dialog.display.sharp_bilinear", "sharp bilinear"})
+               : std::strcmp(scaling, "linear") == 0       ? Tr(Str{"dialog.display.linear", "linear"})
+               : std::strcmp(scaling, "nearest") == 0      ? Tr(Str{"dialog.display.nearest", "nearest"})
+                                                           : scaling);
     const struct {
         Id id;
         const char *s;
@@ -261,14 +270,14 @@ void DrawDialog()
                     {kScalingButton, scalingText.c_str()}, {kOk, Tr(Str{"dialog.ok", "OK"})}};
     for (const auto &o : kOwnText) {
         const Item &it = ItemOf(o.id);
-        g.text(o.s, it.x, it.y + kTextDown, it.w, look(it.id));
+        text(o.s, it.x, it.y + kTextDown, it.w, fit::kButtonPad, look(it.id));
     }
     gameText(GameText::Cancel, ItemOf(kCancelButton));
     std::string line1, line2;
     const int scale = ScaleSetting();
     StatusLines(w, h, Scaled(), scale, EffectiveScale(scale), &line1, &line2);
-    g.text(line1.c_str(), kLeft, kStatusY, kWidth, TextLook::Status);
-    g.text(line2.c_str(), kLeft, kRowScale + kArrowTextDown, kScaleTextWidth, TextLook::Status);
+    text(line1, kLeft, kStatusY, kWidth, 0, TextLook::Status);
+    text(line2, kLeft, kRowScale + kArrowTextDown, kScaleTextWidth, 0, TextLook::Status);
     g.endDraw();
 }
 

@@ -125,8 +125,7 @@ struct Row {
     int defaultValue = 0, defaultToggle = 0;
     int min = 0, max = 100, step = 1;      // Slider
     int (*maxNow)() = nullptr;             // Slider: the largest value that has an effect now (nullptr: max)
-    bool hasAuto = false;                  // Slider: one step below min means automatic, shown as autoLabel
-    std::string autoLabel = "Auto";
+    bool hasAuto = false;                  // Slider: one step below min means automatic, shown as Texts::automatic
     std::string unit;                      // Slider: after the number ("%")
     std::vector<std::string> choices;      // Choice: shown values
     std::vector<std::string> choiceHelp;   // Choice: the tooltip of each value ("" or missing: none; '\n' breaks)
@@ -168,7 +167,7 @@ struct Look {
     bool columnsAbove = false; // the Columns row's key titles above the list, always in sight (Augustus's); no label
 };
 
-// The texts of a wait for a key and of "keep this setting?" (the game layer gives them, so they sit with its other
+// The texts of the buttons, of a wait for a key and of "keep this setting?" (the game layer gives them, so they sit with its other
 // texts for players).
 struct Texts {
     std::string pressKey = "Press a key";
@@ -181,10 +180,13 @@ struct Texts {
     std::string keepTitle = "Keep this setting?";
     std::string keepCountdown = "The previous setting comes back in {0} s."; // seconds left
     std::string keep = "Keep", revert = "Revert";
+    std::string defaults = "Restore defaults", cancel = "Cancel", ok = "OK", apply = "Apply", hotkeys = "Hotkeys";
+    std::string automatic = "Auto"; // a slider's value below its smallest (Row::hasAuto)
 };
 
 class Window {
 public:
+    Window();
     void SetLook(Look look) { look_ = std::move(look); }
     void SetTexts(Texts texts) { texts_ = std::move(texts); }
     // A key the game itself uses: a sentence shown (not an error) when it is chosen; nullptr when none.
@@ -226,6 +228,9 @@ public:
     void Cancel();        // drafts back to the values in effect
     void RestoreDefaults(); // drafts of the current category to the defaults (Apply / OK still needed)
 
+    // For an automatic run that looks at the windows: "keep this setting?" asked with nothing to put back.
+    void AskForRun(unsigned nowMs);
+
     // For tests and the game layer.
     size_t PageCount() const { return pages_.size(); }
     const std::vector<Category> &Categories(int page) const { return pages_[page].categories; }
@@ -256,7 +261,7 @@ private:
     };
     struct Button {
         Hit hit;
-        const char *label;
+        const char *label; // in texts_
         int x, w;
     };
     struct Confirm {
@@ -301,7 +306,10 @@ private:
     Action Activate(const Target &t, int x);
     void ScrollTo(int first);
     void Tabs(Painter &p);
+    void MeasureBottom(Painter &p);
     void Bottom(Painter &p);
+    int LabelRoom(const Row &r, int left, int right) const;
+    void ColumnTitles(Painter &p, const Row &r, int right, int y, Font f);
     void Rows(Painter &p);
     void Scrollbar(Painter &p);
     void Tooltip(Painter &p);
@@ -320,6 +328,7 @@ private:
     };
     std::vector<TabPos> tabs_;          // measured when drawn
     std::map<int, int> labelWidths_;    // row -> label width, measured when drawn
+    int bottomW_[5];                    // the bottom buttons' widths, made for their labels when drawn
     int page_ = 0, category_ = 0, first_ = 0;
     int mouseX_ = -1, mouseY_ = -1;
     Target hover_, pressed_;

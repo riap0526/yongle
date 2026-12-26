@@ -6,6 +6,7 @@
 #include "core/diag/guard.h"
 #include "core/display/virtual_display.h"
 #include "core/input/keys.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/settings/settings.h"
 #include "core/ui/hotkey.h"
@@ -235,6 +236,41 @@ void Run(bool passPosted)
 
 } // namespace
 
+// The pause banner: the English as it always was, whatever its width; a language's text that is wider than the banner
+// with one key only, or cut.
+void Banner()
+{
+    static const char *s_one, *s_two;
+    const auto wide = [](const char *t) { return 7 * static_cast<int>(std::strlen(t)); };
+    Bind("pause", "Ctrl+Shift+PageDown, Ctrl+Shift+PageUp");
+    const std::string english = core::input::keys::PauseText();
+    Check(english.size() * 7 > static_cast<size_t>(core::input::keys::kBannerRoom) && english == core::input::keys::PauseText(wide),
+          "banner: the English is not measured");
+    core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+        return std::strcmp(s.key, "banner.paused_two_keys") == 0   ? s_two
+               : std::strcmp(s.key, "banner.paused_one_key") == 0 ? s_one
+                                                                 : s.english;
+    });
+    s_two = "Pauze ({0}, {1})";
+    s_one = "Pauze: {0}";
+    const std::string both = core::input::keys::PauseText(wide);
+    s_two = "Het spel is gepauzeerd ({0}, {1})";
+    const std::string one = core::input::keys::PauseText(wide);
+    s_one = "Het spel is gepauzeerd en gaat verder wanneer u op {0} drukt";
+    const std::string cut = core::input::keys::PauseText(wide);
+    static const std::string narrow(300, 'i');
+    s_two = s_one = narrow.c_str();
+    const size_t most = std::strlen(core::input::keys::PauseText([](const char *) { return 1; }));
+    core::lang::g_lookup.store(nullptr);
+    std::printf("  %s\n  %s\n  %s\n", both.c_str(), one.c_str(), cut.c_str());
+    Check(most == core::input::keys::kBannerBytes, "banner: never more letters than the game was given before");
+    Check(both.find("Down") != std::string::npos && both.find("Up)") != std::string::npos, "banner: both keys where they fit");
+    Check(one.compare(0, 7, "Pauze: ") == 0 && one.find("Down") != std::string::npos, "banner: too wide: one key only");
+    Check(cut.compare(0, 8, "Het spel") == 0 && cut.compare(cut.size() - 3, 3, "...") == 0 &&
+              cut.size() * 7 <= static_cast<size_t>(core::input::keys::kBannerRoom),
+          "banner: still too wide: cut");
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2) {
@@ -242,6 +278,7 @@ int main(int argc, char **argv)
         core_log_open(GetModuleHandleW(nullptr), "test_keys.log");
         core::diag::InstallExceptionLog();
         Run(std::strcmp(argv[1], "pass") == 0);
+        Banner();
         return g_failures ? 1 : 0;
     }
     char self[MAX_PATH];

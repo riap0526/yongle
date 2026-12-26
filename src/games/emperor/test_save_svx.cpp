@@ -712,7 +712,7 @@ void Refusals()
         save_svx::RefusedSave refused;
         const bool taken = save_svx::TakeRefusal(&refused);
         g_check(r == 1 && taken == held && (g_posted == nullptr) == held && NoLeftovers(kStem) &&
-                    (!held || (refused.path == kSvx && refused.text == notice::kSaveDamaged.english)),
+                    (!held || (refused.path == kSvx && refused.why == &notice::kSaveDamaged)),
                 held ? "svx: the game does not open its save: ... kept for who asked for the read"
                      : "svx: the game does not open its save: the player told");
     }
@@ -1006,7 +1006,7 @@ Begun Begin(const std::string &dat, DWORD caller = 0x42f2fc)
     b.started = (save_svx::MissionBeginForTest(caller) & 0xff) != 0;
     save_svx::RefusedSave r;
     b.told = save_svx::TakeNoCity(&r);
-    b.text = r.text;
+    b.text = r.why ? r.why->english : nullptr;
     save_svx::RefusedSave again;
     g_check(!save_svx::TakeNoCity(&again), "svc:   ... told once at most");
     return b;

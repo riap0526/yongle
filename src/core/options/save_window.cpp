@@ -1,7 +1,7 @@
 #include "core/options/save_window.h"
 
-#include "core/lang/cjk/utf8.h"
 #include "core/lang/strings.h"
+#include "core/options/fit.h"
 
 #include <algorithm>
 #include <cstring>
@@ -21,8 +21,8 @@ constexpr int kScrollX = kListX + kListW + 8, kScrollW = 32;
 constexpr int kClearX = kScrollX, kClearW = 32;
 constexpr int kRightX = kScrollX + kScrollW + 8, kRightW = W::kX + W::kW - kMargin - kRightX;
 constexpr int kBottomY = W::kY + W::kH - 41, kButtonH = 25;
-constexpr int kSortX = W::kX + kMargin, kSortW = 176, kButtonW = 96, kButtonGap = 8;
-constexpr int kCancelX = W::kX + W::kW - kMargin - kButtonW, kActionX = kCancelX - kButtonW - kButtonGap;
+constexpr int kSortX = W::kX + kMargin, kSortW = 176, kButtonW = 96, kButtonGap = 8; // (wider: MeasureButtons)
+constexpr int kButtonsRight = W::kX + W::kW - kMargin;
 constexpr int kArrow = 24, kThumb = 26;
 constexpr unsigned kDoubleClickMs = 500;
 constexpr unsigned kBlinkMs = 530; // the text cursor's half period (Windows' default)
@@ -37,13 +37,8 @@ constexpr int kNameTimeLoad = 70, kNameTimeSave = 60;
 
 // The export button (Load): right-aligned before the action button, at most as wide as the room after the sort
 // button.
-constexpr int kExportMostW = kActionX - kButtonGap - (kSortX + kSortW + kButtonGap);
+constexpr int kExportMostW = kButtonsRight - 2 * (kButtonW + kButtonGap) - (kSortX + kSortW + kButtonGap);
 constexpr int kExportLines = 2; // what an export did, below the preview, in at most this many lines
-
-int ExportX(int width)
-{
-    return kActionX - kButtonGap - width;
-}
 
 bool In(int x, int y, int rx, int ry, int rw, int rh)
 {
@@ -108,26 +103,54 @@ std::vector<std::string> Wrap(Painter &p, const std::string &text, int width, Fo
     return lines;
 }
 
-// The text cut to a width with "...", measured as it is drawn: a file's name (one byte a letter) or a text (UTF-8).
+// The text cut to a width in every language, measured as it is drawn: a file's name (one byte a letter) or a text (UTF-8).
 std::string Fit(Painter &p, const std::string &text, int width, Font f, bool name)
 {
     const auto wide = [&](const std::string &s) {
         return name ? p.NameTextWidth(s.c_str(), f) : p.TextWidth(s.c_str(), f);
     };
-    if (wide(text) <= width) {
-        return text;
-    }
-    std::string s = text;
-    while (!s.empty() && wide(s + "...") > width) {
-        s.resize(name ? s.size() - 1 : core::lang::cjk::CutAt(s, s.size() - 1));
-    }
-    while (!s.empty() && s.back() == ' ') {
-        s.pop_back();
-    }
-    return s + "...";
+    return fit::Cut(text, width, wide, name);
 }
 
 } // namespace
+
+SaveWindow::SaveWindow() : sortW_(kSortW), actionW_(kButtonW), cancelW_(kButtonW) {}
+
+int SaveWindow::CancelX() const
+{
+    return kButtonsRight - cancelW_;
+}
+
+int SaveWindow::ActionX() const
+{
+    return CancelX() - kButtonGap - actionW_;
+}
+
+int SaveWindow::ExportX() const
+{
+    return ActionX() - kButtonGap - exportW_;
+}
+
+// The buttons as wide as their labels need, together no wider than the window. The sort button has two labels in turn.
+void SaveWindow::MeasureButtons(Painter &p)
+{
+    const std::string &newest = texts_.sortNewest, &name = texts_.sortName;
+    std::vector<int> widths = {fit::Button(p, name, fit::Button(p, newest, kSortW, Font::Normal), Font::Normal),
+                               fit::Button(p, texts_.action[static_cast<int>(mode_)], kButtonW, Font::Normal),
+                               fit::Button(p, texts_.cancel, kButtonW, Font::Normal)};
+    int room = kButtonsRight - kSortX - 2 * kButtonGap;
+    if (ExportShown()) {
+        const Font f = export_.enabled ? Font::Normal : Font::Disabled;
+        const int want = (p.TextWidth(texts_.exportAction.c_str(), f) + 24 + kTile - 1) / kTile * kTile; // whole tiles
+        widths.push_back(std::clamp(want, kButtonW, kExportMostW / kTile * kTile));
+        room -= kButtonGap;
+    }
+    fit::Row(widths, room);
+    sortW_ = widths[0];
+    actionW_ = widths[1];
+    cancelW_ = widths[2];
+    exportW_ = widths.size() > 3 ? widths[3] : exportW_;
+}
 
 int SaveWindow::VisibleRows()
 {
@@ -322,16 +345,16 @@ SaveWindow::HitAt SaveWindow::At(int x, int y) const
         h.hit = Hit::Track;
         h.above = y < ThumbY() ? -1 : 1;
     }
-    else if (In(x, y, kSortX, kBottomY, kSortW, kButtonH)) {
+    else if (In(x, y, kSortX, kBottomY, sortW_, kButtonH)) {
         h.hit = Hit::Sort;
     }
-    else if (ExportShown() && In(x, y, ExportX(exportW_), kBottomY, exportW_, kButtonH)) {
+    else if (ExportShown() && In(x, y, ExportX(), kBottomY, exportW_, kButtonH)) {
         h.hit = Hit::Export;
     }
-    else if (In(x, y, kActionX, kBottomY, kButtonW, kButtonH)) {
+    else if (In(x, y, ActionX(), kBottomY, actionW_, kButtonH)) {
         h.hit = Hit::Action;
     }
-    else if (In(x, y, kCancelX, kBottomY, kButtonW, kButtonH)) {
+    else if (In(x, y, CancelX(), kBottomY, cancelW_, kButtonH)) {
         h.hit = Hit::Cancel;
     }
     return h;
@@ -669,8 +692,8 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     const bool caretOn = ((nowMs - caretMs_) / kBlinkMs) % 2 == 0;
     p.Panel(kX, kY, kW, kH);
     const bool msg = !message_.empty();
-    const std::string &title = msg ? message_ : texts_.title[static_cast<int>(mode_)];
     const Font tf = msg ? messageFont_ : Font::Title;
+    const std::string title = fit::Text(p, msg ? message_ : texts_.title[static_cast<int>(mode_)], kW - 32, tf);
     p.Text(title.c_str(), kX + (kW - p.TextWidth(title.c_str(), tf)) / 2, kY + 12, tf);
 
     // The box: Save's name across the window; Load's and Delete's filter above the list with a clear button.
@@ -678,7 +701,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     p.Inset(bx, kBoxY, bw, kBoxH);
     const int inner = bw - 24;
     if (box_.empty() && mode_ != SaveMode::Save) {
-        p.Text(texts_.filter.c_str(), bx + 12, kBoxY + 10, Font::Label);
+        p.Text(fit::Text(p, texts_.filter, inner, Font::Label).c_str(), bx + 12, kBoxY + 10, Font::Label);
         if (caretOn) {
             p.Caret(bx + 12, kBoxY + 10, Font::Label); // under the hint's first letter
         }
@@ -745,7 +768,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     const int ry = save ? kListY - 6 : kBoxY;
     const sf::Entry *e = SelectedEntry();
     auto centred = [&](const std::string &s, int y, Font f, bool name) {
-        const std::string fit = name ? Fit(p, s, kRightW - 16, f, true) : s;
+        const std::string fit = name ? Fit(p, s, kRightW - 16, f, true) : fit::Text(p, s, kRightW - 16, f);
         const int w = name ? p.NameTextWidth(fit.c_str(), f) : p.TextWidth(fit.c_str(), f);
         if (name) {
             p.NameText(fit.c_str(), kRightX + (kRightW - w) / 2, y, f);
@@ -786,6 +809,9 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
             lines = std::move(narrower);
         }
         if (lines.size() > static_cast<size_t>(kExportLines)) {
+            if (fit::On()) { // the last line goes on, and is cut where it has no more room
+                lines[kExportLines - 1] += " " + lines[kExportLines];
+            }
             lines.resize(kExportLines);
         }
         int y = kBottomY - 26 - (static_cast<int>(lines.size()) - 1) * kLine;
@@ -799,17 +825,16 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     auto button = [&](Hit h, int x, int w, const std::string &label, bool enabled) {
         p.ButtonBar(x, kBottomY, w, (hover_.hit == h || pressed_.hit == h) && enabled ? 1 : 0);
         const Font f = enabled ? Font::Normal : Font::Disabled;
-        p.Text(label.c_str(), x + (w - p.TextWidth(label.c_str(), f)) / 2, kBottomY + 6, f);
+        const std::string t = fit::Text(p, label, w - fit::kButtonPad, f);
+        p.Text(t.c_str(), x + (w - p.TextWidth(t.c_str(), f)) / 2, kBottomY + 6, f);
     };
-    button(Hit::Sort, kSortX, kSortW, order_ == sf::Order::Newest ? texts_.sortNewest : texts_.sortName, true);
+    MeasureButtons(p);
+    button(Hit::Sort, kSortX, sortW_, order_ == sf::Order::Newest ? texts_.sortNewest : texts_.sortName, true);
     if (ExportShown()) {
-        const Font f = export_.enabled ? Font::Normal : Font::Disabled;
-        const int want = (p.TextWidth(texts_.exportAction.c_str(), f) + 24 + kTile - 1) / kTile * kTile; // whole tiles
-        exportW_ = std::clamp(want, kButtonW, kExportMostW / kTile * kTile);
-        button(Hit::Export, ExportX(exportW_), exportW_, texts_.exportAction, export_.enabled);
+        button(Hit::Export, ExportX(), exportW_, texts_.exportAction, export_.enabled);
     }
-    button(Hit::Action, kActionX, kButtonW, texts_.action[static_cast<int>(mode_)], ActionEnabled());
-    button(Hit::Cancel, kCancelX, kButtonW, texts_.cancel, true);
+    button(Hit::Action, ActionX(), actionW_, texts_.action[static_cast<int>(mode_)], ActionEnabled());
+    button(Hit::Cancel, CancelX(), cancelW_, texts_.cancel, true);
 }
 
 void SaveWindow::DrawTooltip(Painter &p, unsigned nowMs)
@@ -870,16 +895,20 @@ void SaveWindow::DrawPreview(Painter &p)
     // The table: the icon, the label and the number, each column flush left, the whole centred.
     struct Row {
         const PixelsRef *icon;
-        const std::string *label, *value;
-    } rows[2] = {{&populationIcon_, &texts_.population, &preview_.population},
-                 {&fundsIcon_, &texts_.funds, &preview_.funds}};
+        const std::string *text, *value;
+        std::string label; // the text in its room
+    } rows[2] = {{&populationIcon_, &texts_.population, &preview_.population, {}},
+                 {&fundsIcon_, &texts_.funds, &preview_.funds, {}}};
     int iconW = 0, labelW = 0, valueW = 0;
     for (const Row &r : rows) {
         iconW = std::max(iconW, r.icon->px ? r.icon->w : 0);
-        labelW = std::max(labelW, p.TextWidth(r.label->c_str(), Font::Normal));
         valueW = std::max(valueW, p.TextWidth(r.value->c_str(), Font::Normal));
     }
     const int lead = iconW > 0 ? iconW + kIconGap : 0;
+    for (Row &r : rows) {
+        r.label = fit::Text(p, *r.text, kRightW - 16 - lead - kValueGap - valueW, Font::Normal);
+        labelW = std::max(labelW, p.TextWidth(r.label.c_str(), Font::Normal));
+    }
     const int left = kRightX + (kRightW - (lead + labelW + kValueGap + valueW)) / 2;
     int y = pl.table;
     for (const Row &r : rows) {
@@ -890,7 +919,7 @@ void SaveWindow::DrawPreview(Painter &p)
             p.Pixels(left + (iconW - r.icon->w) / 2, y + (12 - r.icon->h) / 2, r.icon->w, r.icon->h, r.icon->px,
                      r.icon->w);
         }
-        p.Text(r.label->c_str(), left + lead, y, Font::Normal);
+        p.Text(r.label.c_str(), left + lead, y, Font::Normal);
         p.Text(r.value->c_str(), left + lead + labelW + kValueGap, y, Font::Normal);
         y += kLine;
     }

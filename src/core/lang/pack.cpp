@@ -319,6 +319,20 @@ void SetupForGame(const GameFiles &files)
     Setup(files, "", ui, core::site::At<unsigned char>(files.letters));
 }
 
+void PretendIfAsked()
+{
+    constexpr DWORD kChars = 1024; // a test runner may pad its variables with spaces
+    wchar_t v[kChars];
+    const DWORD n = GetEnvironmentVariableW(kPretendVariable, v, kChars);
+    if (n == 0 || n >= kChars) {
+        return;
+    }
+    const int longer = _wtoi(v);
+    UsePretended(longer);
+    core_log("language: our own texts are shown marked and %d%% longer, to look at the windows (%ls)", longer,
+             kPretendVariable);
+}
+
 const char *Redirect(const char *name)
 {
     if (g_state.current.empty() || !name) {

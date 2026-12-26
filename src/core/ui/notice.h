@@ -85,12 +85,13 @@ void SetLogPrefix(const char *prefix);
 // Guarded: a fault switches this off (logged) and Post goes back to the caption line.
 void OnFrame();
 
-// Any thread: shows text (UTF-8) in a notice box at the next game frame that shows the boxes (at most 4 waiting, longer
-// texts cut to 99 of the game's characters). A text that is waiting already is not added again. red: as the game shows
-// errors and what needs attention, where it has such a font. One of our texts: shown in the language now, in English in
-// the log.
-void Post(const char *text, bool red = false);
+// Any thread: shows one of our texts in a notice box at the next game frame that shows the boxes (at most 4 waiting,
+// longer texts cut to 99 of the game's characters), in the language now; the log has it in English. A text that is waiting
+// already is not added again. red: as the game shows errors and what needs attention, where it has such a font.
 void Post(const core::lang::Str &text, bool red = false);
+// The same for a text (UTF-8) that has no translation: a test run's. It is logged as it is, so never give it what Tr
+// returned.
+void Post(const char *text, bool red = false);
 
 // The zoom box's text in the game's bytes, at most kTextSize - 1.
 std::string ZoomText(int percent);

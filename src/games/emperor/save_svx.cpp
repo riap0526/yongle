@@ -695,15 +695,15 @@ int __cdecl SaveGame_detour(const char *path)
 // written. InUse: the file could not be opened or read. Restart: our reader is off in this run.
 enum class Refusal { None, LimitsOff, Newer, Damaged, DiskFull, InUse, Restart };
 
-const char *RefusalText(Refusal r)
+const core::lang::Str &RefusalText(Refusal r)
 {
     switch (r) {
-    case Refusal::LimitsOff: return Tr(notice::kSaveNeedsLargerLimits);
-    case Refusal::Newer: return Tr(notice::kSaveFromNewerVersion);
-    case Refusal::DiskFull: return Tr(notice::kSaveDiskFull);
-    case Refusal::InUse: return Tr(notice::kSaveInUse);
-    case Refusal::Restart: return Tr(notice::kSaveRestart);
-    default: return Tr(notice::kSaveDamaged);
+    case Refusal::LimitsOff: return notice::kSaveNeedsLargerLimits;
+    case Refusal::Newer: return notice::kSaveFromNewerVersion;
+    case Refusal::DiskFull: return notice::kSaveDiskFull;
+    case Refusal::InUse: return notice::kSaveInUse;
+    case Refusal::Restart: return notice::kSaveRestart;
+    default: return notice::kSaveDamaged;
     }
 }
 
@@ -883,16 +883,16 @@ bool g_holdNext = false, g_holding = false, g_refused = false;
 RefusedSave g_refusal;
 
 // Why a save was not read: kept for who asked for the read, else a notice.
-void TellRefusal(const std::string &path, const char *text, bool emptied)
+void TellRefusal(const std::string &path, const core::lang::Str &why, bool emptied)
 {
     if (g_holding) {
         g_refused = true;
         g_refusal.path = path;
-        g_refusal.text = text;
+        g_refusal.why = &why;
         g_refusal.emptied = emptied;
         return;
     }
-    notice::Post(text, true);
+    notice::Post(why, true);
 }
 
 void Refused(const LoadArgs &a, const char *follows)
@@ -957,7 +957,7 @@ void Finish(const char *what)
     else {
         core_log("larger saves: \"%s\": the game did not read it (%s)", g_pending.path.c_str(), what);
         if (!g_pending.linked) {
-            TellRefusal(g_pending.path, Tr(notice::kSaveDamaged), true); // the game has emptied the city already
+            TellRefusal(g_pending.path, notice::kSaveDamaged, true); // the game has emptied the city already
         }
     }
     g_pending = Pending{};
@@ -999,7 +999,7 @@ int __cdecl Serialize_detour(void *archive, int headOnly)
 struct NoCity {
     bool now = false;      // during this start the game did not get the file
     bool atBriefing = false; // the game goes to the campaign menu after it: for TakeNoCity
-    RefusedSave refused;   // text nullptr: there is no such file
+    RefusedSave refused;   // why nullptr: there is no such file
 };
 NoCity g_noCity;
 
@@ -1026,7 +1026,7 @@ int __fastcall OpenLinked(void *file, void *, const char *path, DWORD mode, void
         }
         r = given ? open(file, nullptr, use.c_str(), mode, exception) : 0;
         if (given && r == 0 && rp::Exists(use)) {
-            g_noCity.refused = RefusedSave{use, Tr(notice::kSaveInUse)};
+            g_noCity.refused = RefusedSave{use, &notice::kSaveInUse};
         }
     }
     g_noCity.now = r == 0;
@@ -1040,12 +1040,12 @@ int MissionBegin(DWORD caller)
     Finish("the start of a mission"); // its file is closed by now
     if (g_noCity.now && (r & 0xff) == 0) {
         core_log("larger saves: the mission does not start: \"%s\": %s", g_noCity.refused.path.c_str(),
-                 g_noCity.refused.text ? g_noCity.refused.text : "there is no such file");
+                 g_noCity.refused.why ? g_noCity.refused.why->english : "there is no such file");
         if (caller == kBriefingBegin) {
             g_noCity.atBriefing = true;
         }
-        else if (g_noCity.refused.text) {
-            notice::Post(g_noCity.refused.text, true);
+        else if (g_noCity.refused.why) {
+            notice::Post(*g_noCity.refused.why, true);
         }
     }
     return r;
@@ -1449,7 +1449,7 @@ bool ReadSave(const std::string &path, Blocks *out)
         Refuse(&a, Refusal::Damaged, "no mission's record in it");
     }
     if (a.refusal != Refusal::None) {
-        out->refusal = RefusalText(a.refusal);
+        out->refusal = &RefusalText(a.refusal);
         core_log("larger saves: \"%s\" is not readable (only looked at): %s", path.c_str(), a.why.c_str());
     }
     out->bytes = std::move(a.data);
@@ -1541,7 +1541,7 @@ void Classify(const std::string &path, core::options::save_files::Entry *e)
              f.header.highest[2] >= lt::kRouteFigures.Count()) {
         r = g_larger ? Refusal::Newer : Refusal::LimitsOff;
     }
-    e->note = r == Refusal::None ? "" : RefusalText(r); // one that can be read needs no line
+    e->note = r == Refusal::None ? "" : Tr(RefusalText(r)); // one that can be read needs no line
     e->openable = e->openable && r == Refusal::None;
 }
 

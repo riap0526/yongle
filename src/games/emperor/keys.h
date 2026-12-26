@@ -34,8 +34,8 @@ bool Held(unsigned vk);
 // The key (with its modifiers) opens the options window (it closes it again too).
 bool IsOptionsKey(unsigned vk, unsigned mods);
 // The game's pause banner ("Game paused ('P' key continues)", EmperorText.eng group 13, string 2) with the player's
-// pause keys (one, two, or none); nullptr before the settings are registered.
-const char *PauseText();
+// pause keys (one, two, or none); nullptr before the settings are registered. width: see core/input/keys.h.
+const char *PauseText(int (*width)(const char *text) = nullptr);
 
 // Offline tests (src/games/emperor/test_restore.cpp): the translator and the key-state filter as installed.
 bool TranslateForTest(UINT message, WPARAM wparam, LPARAM lparam);

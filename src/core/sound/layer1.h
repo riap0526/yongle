@@ -144,9 +144,9 @@ struct Layer1Game {
 void Attach(const Layer1Game &g);
 
 // From the game layer's settings registration: [audio] nature_sounds, nature_sounds_gap; [debug] nature_sounds_only
-// (every other sound silent, a log line every 0.5 s while one plays). original: the description's first sentence,
-// what the game itself did with these recordings (the rest of the text is the same in both games).
-void RegisterSettings(const char *original);
+// (every other sound silent, a log line every 0.5 s while one plays). help: the first one's description, a literal: it
+// starts with what the game itself did with these recordings; the rest is the same in both games.
+void RegisterSettings(const char *help);
 
 // What the settings set (also for the offline test). The gap: seconds, the average between the end of one and the
 // start of the next.

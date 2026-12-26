@@ -1,5 +1,7 @@
 #include "core/options/menu.h"
 
+#include "core/options/fit.h"
+
 #include <windows.h>
 
 namespace core::options {
@@ -66,14 +68,15 @@ void Menu::Draw(Painter &p)
     const MenuLook &l = look_;
     const int px = PanelX(), py = PanelY();
     p.Panel(px, py, l.panelW, PanelH());
-    p.Text(title_.c_str(), px + (l.panelW - p.TextWidth(title_.c_str(), Font::Title)) / 2, py + l.titleY, Font::Title);
+    const std::string title = fit::Text(p, title_, l.panelW - 32, Font::Title);
+    p.Text(title.c_str(), px + (l.panelW - p.TextWidth(title.c_str(), Font::Title)) / 2, py + l.titleY, Font::Title);
     for (int i = 0; i < static_cast<int>(items_.size()); ++i) {
         const int x = ButtonX(), y = ButtonY(i);
         const bool hover = i == hover_;
         p.ButtonBar(x, y, l.buttonW, hover ? l.hoverBarStyle : l.barStyle);
-        const char *label = items_[i].c_str();
         const Font f = hover ? l.hoverLabel : l.label;
-        p.Text(label, x + (l.buttonW - p.TextWidth(label, f)) / 2, y + l.labelDown, f);
+        const std::string label = fit::Text(p, items_[i], l.buttonW - fit::kButtonPad, f);
+        p.Text(label.c_str(), x + (l.buttonW - p.TextWidth(label.c_str(), f)) / 2, y + l.labelDown, f);
         if (hover && l.hoverFrame) {
             p.Frame(x, y, l.buttonW, l.buttonH);
         }

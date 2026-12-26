@@ -19,7 +19,7 @@ Answer Answer::MissingFile(std::string file, std::string folder)
 
 Answer Answer::MissingCity()
 {
-    return Answer(Kind::MissingCity, core::lang::Tr(menu_text::kReplayMissingCity));
+    return Answer(Kind::MissingCity, menu_text::kReplayMissingCity);
 }
 
 std::string FolderName(std::string path)

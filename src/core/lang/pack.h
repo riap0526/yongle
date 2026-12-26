@@ -73,6 +73,11 @@ void Setup(const GameFiles &files, const std::string &base, const std::string &u
 // language.
 void SetupForGame(const GameFiles &files);
 
+// Set to a number: our own texts are shown marked and that many percent longer (core/lang/strings.h UsePretended),
+// whatever language is in use. The game's files stay as they are.
+constexpr const wchar_t *kPretendVariable = L"IMPRESSIONS_PRETEND_LANGUAGE";
+void PretendIfAsked();
+
 // The language's file to open instead of name (one of the game's files), or nullptr: open name itself. Each file is
 // checked against the English one the first time it is asked for, and the verdict kept (logged once). The returned
 // text stays valid until the next Setup.

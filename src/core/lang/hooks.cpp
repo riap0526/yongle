@@ -65,6 +65,7 @@ void *__fastcall KeyedLoad_detour(void *self, void *, const char *file, const vo
 void SetupNow(void *p)
 {
     SetupForGame(*static_cast<const GameFiles *>(p));
+    PretendIfAsked();
 }
 
 } // namespace

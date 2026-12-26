@@ -17,6 +17,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -144,8 +145,26 @@ co::Row CheckRow(const char *label, int slot)
     return r;
 }
 bool g_sameNames = false; // a language in which two categories have one name
+bool g_auto = false;      // a slider at its automatic value
+bool g_long = false;      // a first page with a category too long for the window, and a second page
 std::vector<co::Page> Pages()
 {
+    if (g_long) {
+        std::vector<co::Row> many;
+        for (int i = 0; i < 30; ++i) {
+            many.push_back(CheckRow(("Row " + std::to_string(i)).c_str(), 0));
+        }
+        return {{"General", {{"First", {CheckRow("Smooth scrolling", 0)}, "c.one"}, {"Long", many, "c.two"}}},
+                {"Video", {{"", {CheckRow("Third", 0)}}}}};
+    }
+    if (g_auto) {
+        co::Row r = CheckRow("Scale", 2);
+        r.kind = co::Kind::Slider;
+        r.min = 50;
+        r.step = 1;
+        r.hasAuto = true;
+        return {{"General", {{"", {r}}}}};
+    }
     if (g_sameNames) {
         return {{"General", {{"Same", {CheckRow("Smooth scrolling", 0)}, "c.one"}, {"Same", {CheckRow("Second", 0)}, "c.two"}}}};
     }
@@ -239,6 +258,31 @@ int main()
     Send(WM_RBUTTONUP, 0, 100, 100);
     Check(!oh::IsOpen(), "a right click closes the window");
 
+    // The buttons and a slider's automatic value: each its own text, in the language when the window opens.
+    g_auto = true;
+    core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+        static const char *const kWords[][2] = {
+            {"options.button.restore_defaults", "Standaard"}, {"options.button.cancel", "Annuleren"},
+            {"options.button.ok", "Goed"}, {"options.button.apply", "Toepassen"}, {"options.button.hotkeys", "Sneltoetsen"},
+            {"options.auto", "Vanzelf"}};
+        for (const auto &w : kWords) {
+            if (std::strcmp(s.key, w[0]) == 0) return w[1];
+        }
+        return s.english;
+    });
+    oh::Open(0, 0);
+    core::lang::g_lookup.store(nullptr);
+    Present();
+    const char *const inOrder[] = {"Sneltoetsen", "Standaard", "Annuleren", "Goed", "Toepassen"};
+    bool ordered = g_painter.Find("Vanzelf") && !g_painter.Find("Auto") && !g_painter.Find("OK");
+    for (int k = 0; k < 5; ++k) {
+        const Op *a = g_painter.Find(inOrder[k]), *b = k ? g_painter.Find(inOrder[k - 1]) : nullptr;
+        ordered = ordered && a && (k == 0 || (b && b->x < a->x));
+    }
+    Check(ordered, "another language: the five buttons in their places and the automatic value");
+    Send(WM_RBUTTONUP, 0, 100, 100);
+    g_auto = false;
+
     // A category opened by its name's key: another one may be shown with the same name in some language.
     g_sameNames = true;
     oh::OpenCategory(0, core::lang::Str{"c.one", "One"});
@@ -296,6 +340,28 @@ int main()
     Send(WM_RBUTTONUP, 0, 100, 100);
     Check(!oh::IsOpen() && Filled(0x77),
           "no picture at the first drawing: nothing kept, nothing put back");
+
+    // For an automatic run: every category, scrolled to its end, "keep this setting?", the Hotkeys, closed.
+    {
+        g_long = true;
+        std::string seen;
+        int steps = 0;
+        bool rows[30] = {};
+        do {
+            Check(oh::NextForRun(), "an automatic run: the next part");
+            Present();
+            seen += g_painter.Find("Smooth scrolling") ? "1" : g_painter.Find("Third") ? "3" : "";
+            seen += g_painter.Find("Keep this setting?") ? "K" : "";
+            seen += g_painter.Find("A key row's stand-in") ? "H" : "";
+            for (int i = 0; i < 30; ++i) {
+                rows[i] = rows[i] || g_painter.Find(("Row " + std::to_string(i)).c_str());
+            }
+        } while (oh::IsOpen() && ++steps < 40);
+        g_long = false;
+        Check(seen == "133KH" && !oh::IsOpen(), "an automatic run: every part once, in order, then closed");
+        Check(std::all_of(rows, rows + 30, [](bool b) { return b; }), "an automatic run: every row of a long category");
+        Check(g_values[0] == 1, "an automatic run: no setting changed");
+    }
 
     // An error while drawing: the window and the pause menu close, the window stays unavailable.
     oh::Open(0, 0);

@@ -7,6 +7,7 @@
 #include "core/lang/convert.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
+#include "core/options/fit.h"
 #include "core/ui/hotkey.h"
 
 #include <cstdio>
@@ -292,9 +293,9 @@ SHORT KeyState(int vk, SHORT real)
     return pressed ? static_cast<SHORT>(0x8001) : 0; // the game rotates on "pressed since the last poll" (0x8001)
 }
 
-const char *PauseText()
+const char *PauseText(int (*width)(const char *text))
 {
-    static char text[128];
+    static char text[kBannerBytes + 1]; // the game keeps the pointer
     for (int a = 0; a < g_count; ++a) {
         if (std::strcmp(D(a).info.key, "pause") != 0) {
             continue;
@@ -302,9 +303,16 @@ const char *PauseText()
         char k1[40] = "", k2[40] = "";
         if (g_keys[a][0].vk != 0) core::ui::FormatHotkeyShown(g_keys[a][0], k1, sizeof(k1));
         if (g_keys[a][1].vk != 0) core::ui::FormatHotkeyShown(g_keys[a][1], k2, sizeof(k2));
-        const std::string shown = !k1[0] && !k2[0] ? core::lang::Tr(kPausedNoKey)
+        std::string shown = !k1[0] && !k2[0] ? core::lang::Tr(kPausedNoKey)
                                   : k1[0] && k2[0] ? core::lang::Format(kPausedTwoKeys, k1, k2)
                                                    : core::lang::Format(kPausedOneKey, k1[0] ? k1 : k2);
+        if (width && core::options::fit::On()) {
+            const auto wide = [width](const std::string &s) { return width(s.c_str()); };
+            if (k1[0] && k2[0] && wide(shown) > kBannerRoom) {
+                shown = core::lang::Format(kPausedOneKey, k1);
+            }
+            shown = core::options::fit::Cut(shown, kBannerRoom, wide);
+        }
         std::snprintf(text, sizeof(text), "%s", core::lang::ForGame(shown.c_str()).Get());
         return text;
     }

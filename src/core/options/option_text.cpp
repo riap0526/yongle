@@ -16,13 +16,14 @@ namespace {
 // its own widths: "Scaled with black bars" is 151, so "Scaled + black bars", 130).
 
 CHOICES(kInfoWindow,
-        {"original", "Above or below the building, moved with the middle of the city area, as the game does it."},
-        {"centered", "In the middle of the city area."},
+        {"original", "Above or below the building, moved with the middle of the city area, as the game does it.",
+         "Original"},
+        {"centered", "In the middle of the city area.", "Centered"},
         {"cursor", "Beside the cursor, never past the edges of the screen.", "Beside the cursor"});
 
 CHOICES(kFullSpeed,
         {"capped", "100% is one step faster than 90%.", "Steady"},
-        {"original", "As fast as your computer can go, as in the original game."});
+        {"original", "As fast as your computer can go, as in the original game.", "Original"});
 
 CHOICES(kWindow,
         {"fullscreen", "The game covers its monitor, without a border.", "Full screen"},
@@ -30,45 +31,44 @@ CHOICES(kWindow,
          "Window"});
 
 CHOICES(kResolution,
-        {"scaled", "The screen's own resolution divided by the display scale."},
+        {"scaled", "The screen's own resolution divided by the display scale.", "Scaled"},
         {"1024x768", "The game's own size, enlarged to the screen."},
         {"*", "The game is drawn at this size and enlarged to the screen. In a window, this is the window's size."});
 
 CHOICES(kScaling,
-        {"nearest", "Plain pixels. Some are a screen pixel wider than others."},
-        {"linear", "Smooth, but softer."},
-        {"sharp_bilinear", "Sharp: only the edge of each pixel is blended."});
+        {"nearest", "Plain pixels. Some are a screen pixel wider than others.", "Nearest"},
+        {"linear", "Smooth, but softer.", "Linear"},
+        {"sharp_bilinear", "Sharp: only the edge of each pixel is blended.", "Sharp bilinear"});
 
 CHOICES(kPresent,
-        {"display", "Every time your monitor refreshes. The smoothest picture."},
+        {"display", "Every time your monitor refreshes. The smoothest picture.", "Display"},
         {"cap60", "At most 60 frames per second.", "60 fps"},
         {"original", "About 20 frames per second, as in the original game. This window is not available then: the "
-                     "game's own options are used.",
-         nullptr, true});
+                     "game's own options are used.", "Original", true});
 
 CHOICES(kRenderer,
-        {"auto", "Direct3D 11, or Direct3D 9 if Direct3D 11 cannot start."},
+        {"auto", "Direct3D 11, or Direct3D 9 if Direct3D 11 cannot start.", "Auto"},
         {"direct3d", "", "Direct3D 9"},
         {"direct3d11", "", "Direct3D 11"});
 
 CHOICES(kShrink,
-        {"average", "Each pixel on the screen is the average of the city's pixels it covers: smooth."},
+        {"average", "Each pixel on the screen is the average of the city's pixels it covers: smooth.", "Average"},
         {"nearest", "Each pixel on the screen is one of the city's pixels: sharper, but it may shimmer while the view "
-                    "moves."});
+                    "moves.", "Nearest"});
 
 CHOICES(kLoading,
-        {"framed", "In a fret border, black around it."},
-        {"original", "The game's own picture, black around it, as the game shows it on a wide screen."});
+        {"framed", "In a fret border, black around it.", "Framed"},
+        {"original", "The game's own picture, black around it, as the game shows it on a wide screen.", "Original"});
 
 CHOICES(kBackgroundSound,
-        {"pause", "The music and the sounds wait, and go on where they were when you come back."},
+        {"pause", "The music and the sounds wait, and go on where they were when you come back.", "Pause"},
         {"original", "As the game itself does it: it stops them all, and another song starts when you come back.",
          "Stop"});
 
 CHOICES(kAmbient,
         {"original", "Once in about 300 passes of the game's main loop, as the game does it: so it depends on the "
                      "resolution and the computer (about one a second at 1024 x 768 on a fast computer, far fewer at "
-                     "a large resolution)."},
+                     "a large resolution).", "Original"},
         {"0.25", "About one every 4 seconds."},
         {"0.5", "About one every 2 seconds: what the game gave on the computers of its time."},
         {"0.75", "About three every 4 seconds."},
@@ -77,8 +77,10 @@ CHOICES(kAmbient,
 CHOICES(kMinimapScale, {"1", "", "1x"}, {"2", "", "2x"}, {"4", "", "4x"});
 
 CHOICES(kMessageListFull,
-        {"remove_oldest", "The oldest message is removed to make room, so new messages keep appearing."},
-        {"original", "New messages are dropped, as in the original game: requests and other news never appear."});
+        {"remove_oldest", "The oldest message is removed to make room, so new messages keep appearing.",
+         "Remove oldest"},
+        {"original", "New messages are dropped, as in the original game: requests and other news never appear.",
+         "Original"});
 
 CHOICES(kAutosaveInterval,
         {"1", "Every month."},

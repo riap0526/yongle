@@ -734,6 +734,40 @@ void Glyphs()
           "glyphs: the game's lift: height - line (at least 0), none below 0x80 or for ç, 2 for the listed ones");
 }
 
+// Our texts marked and longer, without a language (UsePretended, PretendIfAsked).
+void Pretended()
+{
+    const std::string open = "\xc2\xbf", close = "\xc2\xa1";
+    UseEnglish();
+    SetEnvironmentVariableW(kPretendVariable, nullptr);
+    PretendIfAsked();
+    const Str load{"t.load", "Load"}, again{"t.other", "Load"};
+    Check(Tr(load) == load.english, "pretended: not asked for: the English itself");
+    SetEnvironmentVariableW(kPretendVariable, L"0      ");
+    PretendIfAsked();
+    Check(Tr(load) == open + "Load" + close, "pretended: 0 (padded with spaces): only marked");
+    Check(Tr(load) == Tr(load) && Tr(again) == Tr(load), "pretended: the same text, the same pointer");
+    const char *const before = Tr(load);
+    UsePretended(100);
+    Check(Tr(load) == open + "Load ene" + close, "pretended: twice as long");
+    Check(before == open + "Load" + close, "pretended: a text handed out before stays");
+    const Str values{"t.values", "{0}% of {1}\nAll"};
+    Check(Tr(values) == open + "{0}% of {1} enenene en\nAll en" + close,
+          "pretended: every line longer, the {values} as they are");
+    Check(Format(values, 5, "x") == open + "5% of x enenene en\nAll en" + close, "pretended: ... and filled in");
+    const Str numbers{"t.numbers", "{0} ({1}%)"}, comma{"t.comma", ","}, none{"t.none", ""};
+    Check(std::string(Tr(numbers)) == numbers.english && std::string(Tr(comma)) == "," && std::string(Tr(none)).empty(),
+          "pretended: without a letter of its own: as it is");
+    std::string text = Tr(values);
+    unsigned char letters[224];
+    std::memset(letters, 1, sizeof(letters));
+    char32_t missing = 0;
+    Check(Showable(&text, letters, &missing), "pretended: letters the games can show");
+    UseEnglish();
+    SetEnvironmentVariableW(kPretendVariable, nullptr);
+    Check(Tr(load) == load.english, "pretended: over");
+}
+
 } // namespace
 
 int main()
@@ -753,6 +787,7 @@ int main()
     Convert();
     Sentences();
     Kept();
+    Pretended();
     std::printf("\n%s (%d failure(s))\n", g_failures ? "FAILED" : "ALL PASSED", g_failures);
     return g_failures ? 1 : 0;
 }

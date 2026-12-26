@@ -4,6 +4,7 @@
 #include "core/lang/cjk/utf8.h"
 #include "core/lang/convert.h"
 #include "core/log.h"
+#include "core/options/fit.h"
 #include "core/output/sdl_output.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -38,9 +39,14 @@ std::atomic<int> g_zoom{-1}; // the zoom to show (-1: nothing new)
 bool g_waiting = false; // the last frame did not show the boxes (logged once per wait)
 int g_shownFrames = kSettleFrames; // frames in a row that show the boxes, up to kSettleFrames
 
+// As much as a box holds; a language's text that is longer ends in "..." (the English is left as it always was).
 std::string InGameBytes(const std::string &text)
 {
-    return std::string(core::lang::ForGame(text.c_str()).Get()).substr(0, kTextSize - 1);
+    const std::string all = core::lang::ForGame(text.c_str()).Get();
+    if (all.size() < kTextSize || !core::options::fit::On()) {
+        return all.substr(0, kTextSize - 1);
+    }
+    return all.substr(0, kTextSize - 4) + "...";
 }
 
 void Flush(void *)

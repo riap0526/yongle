@@ -170,10 +170,10 @@ bool Confirm(co::SaveMode mode, const char *name)
     if (refused) {
         before.PutBack();
         if (emperor::notice::ShownOn(before.screen)) {
-            core::ui::notice::Post(r.text, true);
+            core::ui::notice::Post(*r.why, true);
         }
         else {
-            g_why = r.text;
+            g_why = Tr(*r.why);
         }
     }
     const bool done = !refused && At<char>(kLastName)[0] != '\0';
@@ -196,15 +196,15 @@ constexpr int kResumeTitle = 0, kLoadTitle = 1;
 
 struct Reason {
     int title;
-    const char *text;
-    const char *ourTitle = nullptr; // in place of the game's
+    const core::lang::Str *text;
+    const core::lang::Str *ourTitle = nullptr; // in place of the game's
 };
 
 void TellNow(void *p)
 {
     const Reason &r = *static_cast<const Reason *>(p);
-    const std::string title = r.ourTitle ? r.ourTitle : emperor::options_original::GameText(293, r.title);
-    emperor::game_menu::OkBox(title.c_str(), r.text);
+    const std::string title = r.ourTitle ? Tr(*r.ourTitle) : emperor::options_original::GameText(293, r.title);
+    emperor::game_menu::OkBox(title.c_str(), Tr(*r.text));
 }
 
 bool CanTell()
@@ -236,7 +236,7 @@ void __cdecl Resume_detour()
     }
     before.PutBack(); // before the box: it puts the screen it found back when it closes
     core_log("save window: Resume Campaign: \"%s\" not read; still at screen 0x%02x", r.path.c_str(), before.screen);
-    if (!Tell(Reason{kResumeTitle, r.text})) {
+    if (!Tell(Reason{kResumeTitle, r.why})) {
         before.PutBack();
         core_log("save window: Resume Campaign: the reason could not be shown; the player stays at the menu");
     }
@@ -247,7 +247,7 @@ void __cdecl Resume_detour()
 // Mission"): the main menu runs a loop of its own (0x4fa580) that comes back here only when a button was clicked.
 void AfterStart()
 {
-    const char *why = nullptr;
+    const core::lang::Str *why = nullptr;
     if (!emperor::game_load::StartRefused(&why)) {
         return;
     }
@@ -290,8 +290,8 @@ struct Drawn {
 };
 
 struct {
-    const char *text = nullptr; // nullptr: nothing to tell
-    const char *notice = nullptr;
+    const core::lang::Str *text = nullptr; // nullptr: nothing to tell
+    const core::lang::Str *notice = nullptr;
     Drawn drawn;
 } g_noCity;
 
@@ -299,10 +299,10 @@ void AfterBriefing()
 {
     emperor::save_svx::RefusedSave r;
     if (emperor::save_svx::TakeNoCity(&r)) {
-        g_noCity = {!r.text                                       ? Tr(co::menu_text::kMissionMissingCity)
-                    : r.text == Tr(core::ui::notice::kSaveDamaged) ? Tr(co::menu_text::kMissionDamagedCity)
-                                                                   : r.text,
-                    r.text, {}};
+        g_noCity = {!r.why                                      ? &co::menu_text::kMissionMissingCity
+                    : r.why == &core::ui::notice::kSaveDamaged ? &co::menu_text::kMissionDamagedCity
+                                                               : r.why,
+                    r.why, {}};
         g_noCity.drawn.Start();
         return;
     }
@@ -315,7 +315,7 @@ void AfterBriefing()
     }
     const auto now = std::exchange(g_noCity, {});
     core_log("save window: a mission did not start: %s", tell ? "the reason in the game's box" : "no box");
-    if (tell && Tell(Reason{0, now.text, Tr(co::menu_text::kMissionCant)})) {
+    if (tell && Tell(Reason{0, now.text, &co::menu_text::kMissionCant})) {
         return;
     }
     if (tell) {
@@ -324,7 +324,7 @@ void AfterBriefing()
         core_log("save window: the reason could not be shown; the player stays at the menu");
     }
     if (now.notice) {
-        core::ui::notice::Post(now.notice, true);
+        core::ui::notice::Post(*now.notice, true);
     }
 }
 
@@ -364,10 +364,10 @@ void AfterWin()
     if (!g_notKept.drawn.Ready()) {
         return;
     }
-    const char *text = Tr(g_notKept.restart ? co::menu_text::kCityNotKeptRestart : co::menu_text::kCityNotKept);
+    const core::lang::Str *text = g_notKept.restart ? &co::menu_text::kCityNotKeptRestart : &co::menu_text::kCityNotKept;
     g_notKept = {};
     core_log("save window: the city was not kept for a later mission: the game's box over screen 0x%02x", screen);
-    if (!Tell(Reason{0, text, Tr(co::menu_text::kCityNotKeptTitle)})) {
+    if (!Tell(Reason{0, text, &co::menu_text::kCityNotKeptTitle})) {
         *kScreen = screen;
         *kRedraw = 1;
         core_log("save window: the box could not be shown: a notice");

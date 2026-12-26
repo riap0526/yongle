@@ -1,10 +1,13 @@
 #include "games/emperor/smoke.h"
 
 #include "core/log.h"
+#include "core/options/options_host.h"
 #include "core/ui/side_extras.h"
 #include "core/settings/settings.h"
+#include "games/emperor/display_options.h"
 #include "games/emperor/game_menu.h"
 #include "games/emperor/message_list.h"
+#include "games/emperor/options_window.h"
 #include "games/emperor/save_svx.h"
 #include "games/emperor/save_window.h"
 #include "games/emperor/site.h"
@@ -136,7 +139,7 @@ bool Preview(const char *name)
 const char kActions[] =
     "win lose side_pause message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
     "colorblind_on colorblind_off save_load save_save save_delete save_export_check save_export_check_once "
-    "leave_city box_ok box_yes_no replay replay_menu";
+    "leave_city box_ok box_yes_no replay replay_menu display_options options_next pause_menu";
 
 bool Action(const char *name, char *why, int size)
 {
@@ -147,6 +150,23 @@ bool Action(const char *name, char *why, int size)
     if (std::strcmp(name, "side_pause") == 0) {
         if (!core::ui::side_extras::PauseForRun()) {
             std::snprintf(why, size, "side_pause: side_extras is not attached, or no city in progress");
+            return false;
+        }
+        return true;
+    }
+    // Our windows one after another (core/options/options_host.h NextForRun), and the pause menu as Esc opens it.
+    if (std::strcmp(name, "options_next") == 0 || std::strcmp(name, "pause_menu") == 0) {
+        const bool pause = name[0] == 'p';
+        if (!(pause ? emperor::options_window::OpenPause() : core::options::options_host::NextForRun())) {
+            std::snprintf(why, size, "%s: not available", name);
+            return false;
+        }
+        return true;
+    }
+    // The Display options dialog, which play reaches only when the options window cannot open.
+    if (std::strcmp(name, "display_options") == 0) {
+        if (!emperor::display_options::OpenForTest()) {
+            std::snprintf(why, size, "our Display options dialog is not installed");
             return false;
         }
         return true;

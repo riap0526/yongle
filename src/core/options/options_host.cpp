@@ -188,6 +188,12 @@ void Prepare(Window &w, bool keys)
     t.keepCountdown = Tr(mt::kKeepCountdown);
     t.keep = Tr(mt::kKeep);
     t.revert = Tr(mt::kRevert);
+    t.defaults = Tr(mt::kButtonDefaults);
+    t.cancel = Tr(mt::kButtonCancel);
+    t.ok = Tr(mt::kButtonOk);
+    t.apply = Tr(mt::kButtonApply);
+    t.hotkeys = Tr(mt::kButtonHotkeys);
+    t.automatic = Tr(mt::kAuto);
     w.SetTexts(t);
     // The game's keys are in the Hotkeys window's list: a key in use says which action has it (no game key note).
     w.SetReservedKey(g_game->reservedKey);
@@ -452,6 +458,60 @@ bool IsOpen()
 bool WindowOpen()
 {
     return g_open;
+}
+
+namespace {
+
+// False: nothing more to scroll in the front window.
+bool ScrollForRun(Window &w)
+{
+    constexpr int kRows = 5; // fewer than are seen at once: no row is passed over
+    if (w.FirstRow() >= w.MaxFirstRow()) {
+        return false;
+    }
+    w.Wheel(-kRows);
+    core_log("options window: automatic run: the rows from %d", w.FirstRow());
+    return true;
+}
+
+void NextNow(void *)
+{
+    if (g_open && ScrollForRun(Front())) {
+        return;
+    }
+    if (g_keysOpen) {
+        Close("automatic run: all shown");
+        return;
+    }
+    if (g_open && g_window.Confirming()) {
+        g_window.Closing();
+        Close("automatic run");
+        OpenHotkeys();
+        return;
+    }
+    int page = 0, category = 0;
+    if (g_open) {
+        page = g_window.PageIndex();
+        category = g_window.CategoryIndex() + 1;
+        if (category >= static_cast<int>(g_window.Categories(page).size())) {
+            ++page;
+            category = 0;
+        }
+        if (page >= static_cast<int>(g_window.PageCount())) {
+            g_window.AskForRun(GetTickCount());
+            core_log("options window: automatic run: \"keep this setting?\"");
+            return;
+        }
+        Close("automatic run");
+    }
+    Open(page, category);
+}
+
+} // namespace
+
+bool NextForRun()
+{
+    return Available() && core::diag::Guarded(g_feature, &NextNow, nullptr);
 }
 
 bool PauseOptionsKey(unsigned vk, unsigned mods)

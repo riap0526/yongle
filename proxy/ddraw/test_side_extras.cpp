@@ -26,6 +26,7 @@
 #include "core/settings/settings.h"
 #include "core/ui/side_extras.h"
 #include "core/ui/side_rows.h"
+#include "draw_longer.h"
 #include "draw_record.h"
 #include "test_side_rows_cases.h"
 
@@ -109,6 +110,7 @@ int g_speed = 90, g_paused = 0, g_toggles = 0, g_redraws = 0, g_sets = 0;
 int g_clip = 5; // a value of the game's that drawing changes
 int g_labelW = 80, g_valueW = 31, g_wordW = 42;
 int g_rowW = 50;
+bool g_byLetters = false; // every text 7 a letter instead
 bool g_fault = false;
 se::Mouse g_mouse;
 
@@ -169,6 +171,9 @@ struct Fake : co::Painter {
     int TextWidth(const char *t, co::Font f) override
     {
         RecordDraw("width", t, 0, 0, 0, static_cast<int>(f));
+        if (g_byLetters) {
+            return 7 * static_cast<int>(std::strlen(t));
+        }
         if (f == co::Font::SideRowName || f == co::Font::SideRowValue || f == co::Font::SideRowWarning) {
             return g_rowW;
         }
@@ -767,6 +772,18 @@ void Ladder()
     const sr::Data wide{{"Unemployed", "0"}, {"No threats", ""}, {Plain("Gods", {{"A name too wide for it", "x"}})}};
     Check(AsText(sr::Choose(wide, kZeusRows, 152, 600, ten)) == "p13 h39|g8|Unemployed=0|g5|No threats=",
           "a name wider than the panel: its block is left out, at any height");
+    {
+        const longer::Language language;
+        Check(AsText(sr::Choose(wide, kZeusRows, 152, 600, ten)).find("|[Gods]|") != std::string::npos &&
+                  AsText(sr::Choose(wide, kZeusRows, 152, 600, ten)).find("|A name too w...=x") != std::string::npos,
+              "... in a language: the name cut, its block there");
+        const sr::Data values{{"Unemployed", "a value too wide for it"}, {"No threats at all now", ""},
+                              {Plain("A title too wide for it", {{"A", "x"}})}};
+        const std::string all = AsText(sr::Choose(values, kZeusRows, 152, 600, ten));
+        Check(all.find("=a value too...") != std::string::npos && all.find("|No threats a...=") != std::string::npos &&
+                  all.find("|[A title too...]") != std::string::npos,
+              "... in a language: a value and a title cut too");
+    }
     Check(AsText(sr::Choose({{}, {"Army", "1"}, {}}, kZeusRows, 152, 600, ten)) == "p13 h21|g8|Army=1", "no row of the unemployed: the army at the top");
     Check(AsText(sr::Choose({{"Idle", "1"}, {}, {}}, kZeusRows, 152, 600, ten)) == "p13 h21|g8|Idle=1", "no row of the army: no space for it");
     Check(sr::Choose({}, kZeusRows, 152, 600, ten).items.empty(), "no rows at all: nothing");
@@ -787,6 +804,81 @@ void Words()
     Check(sr::Army(3, 6, &r) && r == sr::Row{"Enemies attacking!", "", true, false}, "in the city: first");
     Check(!sr::Army(0, 601, &r) && r.name.empty() && sr::Army(0, 600, &r) && !sr::Army(-1, 0, &r) && !sr::Army(0, -1, &r),
           "no such numbers: no row");
+}
+
+// In another language: the rows in it, the log in English.
+void RowsInAnotherLanguage()
+{
+    core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+        return std::strcmp(s.key, "side.unemployed_value") == 0 ? "{0} van {1}%"
+               : std::strcmp(s.key, "side.months") == 0         ? "{0} maanden"
+               : std::strcmp(s.key, "side.gods") == 0           ? "Goden"
+                                                                : "Iets";
+    });
+    const core::lang::Str help{"side.will_help", "will help"};
+    struct Case {
+        sr::Row row;
+        const char *name, *value, *english;
+    };
+    std::vector<Case> cases;
+    sr::Row r;
+    sr::Unemployed(12, 3, 0, &r);
+    cases.push_back({r, "Iets", "12 van 3%", "Unemployed=12 (3%)"});
+    sr::Unemployed(0, 0, 15, &r);
+    cases.push_back({r, "Iets", "15", "Workers needed=15"});
+    sr::Army(0, 1, &r);
+    cases.push_back({r, "Iets", "Iets", "Enemy army=1 month"});
+    sr::Army(3, 0, &r);
+    cases.push_back({r, "Iets", "", "Enemies attacking!"});
+    sr::Army(0, 0, &r);
+    cases.push_back({r, "Iets", "", "No known threats"});
+    sr::Army(0, 7, &r);
+    cases.push_back({r, "Iets", "7 maanden", "Enemy army=7 months"});
+    cases.push_back({sr::Named("Ares", help), "Ares", "Iets", "Ares=will help"});
+    for (const Case &c : cases) {
+        Check(c.row.name == c.name && c.row.value == c.value && c.row.english == c.english, c.english);
+    }
+    sr::Block gods{"Goden", {sr::Named("Ares", help)}, {}, {}, "Gods"};
+    g_data = sr::Data{cases[0].row, cases[5].row, {gods, Plain("Own", {{"A", "b"}})}};
+    core::lang::g_lookup.store(nullptr);
+    g_now += 1000;
+    SpaceDrawn();
+    std::string log;
+    if (std::FILE *f = std::fopen("test_side_extras.log", "rb")) {
+        char part[4096];
+        while (const size_t n = std::fread(part, 1, sizeof(part), f)) {
+            log.append(part, n);
+        }
+        std::fclose(f);
+    }
+    Check(log.find("rows: Unemployed=12 (3%); Enemy army=7 months; [Gods]; Ares=will help; [Own]; A=b") != std::string::npos,
+          "another language: the log in English");
+}
+
+// Pause's word wider than the panel: without a language nothing is there; in one the word is cut.
+void LongPause()
+{
+    NewScreen(1080);
+    g_city = true;
+    g_window = false;
+    g_mouse = se::Mouse{};
+    g_data = sr::Data{};
+    g_byLetters = true;
+    core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+        return std::strcmp(s.key, "side.pause") == 0 ? "Het spel nu meteen pauzeren" : s.english;
+    });
+    SpaceDrawn();
+    const Box panel = Panel();
+    bool cut = false, inside = g_painter.barAt.size() == 1;
+    for (const std::string &w : g_painter.words) {
+        cut = cut || (w.compare(0, 8, "Het spel") == 0 && w.compare(w.size() - 3, 3, "...") == 0);
+    }
+    for (const Box &b : g_painter.barAt) {
+        inside = inside && b.x >= panel.x && b.x + b.w <= panel.x + panel.w;
+    }
+    Check(cut && inside && g_painter.arrows == 2, "a language with a long word on the button: cut, the block there");
+    core::lang::g_lookup.store(nullptr);
+    g_byLetters = false;
 }
 
 void RowsTest()
@@ -934,6 +1026,8 @@ int main()
     Ladder();
     Words();
     RowsTest();
+    RowsInAnotherLanguage();
+    LongPause();
     RowsFault();
     Fault();
     std::printf("RESULT: %s (%d failure(s))\n", g_failures ? "FAIL" : "PASS", g_failures);

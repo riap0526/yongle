@@ -13,6 +13,8 @@
 // Pure: no game, no drawing, no state. The game layer hands over the texts.
 #pragma once
 
+#include "core/lang/strings.h"
+
 #include <functional>
 #include <string>
 #include <vector>
@@ -25,14 +27,23 @@ using Measure = std::function<int(const std::string &, Letters)>;
 struct Row {
     std::string name, value; // value "": the name alone; name "": no such row
     bool warnName = false, warnValue = false;
-    bool operator==(const Row &) const = default;
+    std::string english{}; // for the log, "name=value" with our words in English; "": name and value as they are
+    // The same on the screen.
+    bool operator==(const Row &o) const
+    {
+        return name == o.name && value == o.value && warnName == o.warnName && warnValue == o.warnValue;
+    }
 };
+
+// A row of something of the game's, by its name, with a word of ours beside it.
+Row Named(std::string name, const core::lang::Str &word);
 
 struct Block {
     std::string title;
     std::vector<Row> rows;
     std::vector<Row> counted; // how many of each kind, worst first (empty: the block has no such form)
     Row upset;                // one row instead of the block (name "": none)
+    std::string englishTitle{}; // for the log; "": title
     bool operator==(const Block &) const = default;
 };
 

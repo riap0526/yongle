@@ -144,6 +144,7 @@ bool Heroes(sr::Block *out)
                              core::lang::Format(mt::kSideDiscontented, discontented), false, true};
     }
     out->title = core::lang::Tr(mt::kSideHeroes);
+    out->englishTitle = mt::kSideHeroes.english;
     return true;
 }
 

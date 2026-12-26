@@ -128,7 +128,7 @@ int main()
     std::string longText(150, 'x');
     notice::Post(longText.c_str());
     notice::OnFrame();
-    Check(g_boxes.size() == 1 && g_boxes[0].text.size() == static_cast<size_t>(notice::kTextSize - 1),
+    Check(g_boxes.size() == 1 && g_boxes[0].text == std::string(notice::kTextSize - 1, 'x'),
           "a 150-character text: cut to 99");
     Clear();
 
@@ -150,8 +150,14 @@ int main()
     s_text = accents.c_str();
     notice::Post(notice::kPictureUnavailable, true);
     notice::OnFrame();
-    Check(g_boxes.size() == 1 && g_boxes[0].text == std::string(99, '\xe9') && g_boxes[0].red,
-          "120 accented letters: 99 in the game's character set");
+    Check(g_boxes.size() == 1 && g_boxes[0].text == std::string(96, '\xe9') + "..." && g_boxes[0].red,
+          "120 accented letters: 96 in the game's character set and dots");
+    Clear();
+    accents.resize(2 * 99);
+    s_text = accents.c_str();
+    notice::Post(notice::kPictureUnavailable, true);
+    notice::OnFrame();
+    Check(g_boxes.size() == 1 && g_boxes[0].text == std::string(99, '\xe9'), "99 of them: all shown");
     s_text = "\xc3\x89t\xc3\xa9: {0} %";
     Check(notice::ZoomText(125) == "\xc9t\xe9: 125 %", "the zoom box's text in another language");
     core::lang::g_lookup.store(nullptr);

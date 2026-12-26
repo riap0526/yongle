@@ -1,5 +1,6 @@
 #include "games/emperor/options_entry.h"
 
+#include "core/diag/guard.h"
 #include "core/lang/convert.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
@@ -238,11 +239,26 @@ const char *Kept(const core::lang::Str &text)
     return core::lang::KeptForGame(core::lang::Tr(text));
 }
 
+// A text's width in the pause banner's font (0x5b6ecf), the drop-down's.
+int BannerWidth(const char *text)
+{
+    const int font = reinterpret_cast<ImageGetId_fn>(kImageGetId + g_imageShift)(
+        reinterpret_cast<void *>(kImages + g_imageShift), kFontNormal);
+    return reinterpret_cast<TextWidth_fn>(kTextWidth + g_imageShift)(core::lang::ForGame(text).Get(), font);
+}
+
+core::diag::Feature g_banner{"pause banner keys (games/emperor/options_entry)"};
+
 const char *__cdecl Lang_detour(int group, int index)
 {
-    if (group == kPauseGroup && index == kTextPaused) { // the pause banner: the player's pause keys
-        const char *t = emperor::keys::PauseText();
-        if (t) {
+    if (group == kPauseGroup && index == kTextPaused && core::diag::Enabled(g_banner)) { // the player's pause keys
+        const char *t = nullptr;
+        if (!core::diag::Guarded(g_banner,
+                                 [](void *p) { *static_cast<const char **>(p) = emperor::keys::PauseText(&BannerWidth); },
+                                 &t)) {
+            core_log("keys: the pause banner shows the game's own text from now on (an error)");
+        }
+        else if (t) {
             return t;
         }
     }
@@ -443,6 +459,15 @@ int SingleItemsForTest(const core::ui::game_menu_layout::MenuItem **items)
     MakeItems();
     *items = g_items;
     return g_itemCount;
+}
+
+const char *BannerForTest(const char *(__cdecl *original)(int group, int index))
+{
+    const Lang_fn saved = o_Lang;
+    o_Lang = original;
+    const char *t = Lang_detour(kPauseGroup, kTextPaused);
+    o_Lang = saved;
+    return t;
 }
 
 const char *MenuTextForTest(int index, const char *(__cdecl *original)(int group, int index))

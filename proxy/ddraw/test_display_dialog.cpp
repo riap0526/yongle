@@ -5,8 +5,10 @@
 #include "core/config.h"
 #include "core/diag/guard.h"
 #include "core/game.h"
+#include "core/lang/strings.h"
 #include "core/options/display_dialog.h"
 #include "core/settings/settings.h"
+#include "draw_longer.h"
 #include "draw_record.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -56,6 +58,7 @@ bool g_shown = true, g_behindNow = true, g_faultInPanel = false;
 int g_w = 1896, g_h = 1066;
 std::vector<int> g_buttons, g_arrows, g_hovered;
 std::vector<std::string> g_texts;
+int g_tooWide = 0;
 
 void Close()
 {
@@ -107,13 +110,19 @@ void Text(const char *s, int x, int y, int w, o::TextLook look)
 {
     RecordDraw("text", s, x, y, w, static_cast<int>(look));
     g_texts.push_back(s);
+    if (7 * static_cast<int>(std::strlen(s)) > w || !longer::WholeLetters(s)) {
+        ++g_tooWide;
+        std::printf("  too wide or a letter cut in two: %s\n", s);
+    }
 }
 void End()
 {
     ++g_ends;
 }
 
-const o::Game kGame(&Close, &Shown, &Size, &Hover, &Behind, &Panel, &Button, &Arrow, &GameText, &Text, &End);
+int Width(const char *s) { return 7 * static_cast<int>(std::strlen(s)); }
+
+const o::Game kGame(&Close, &Shown, &Size, &Hover, &Behind, &Panel, &Button, &Arrow, &GameText, &Text, &Width, &End);
 
 bool Has(const char *s)
 {
@@ -211,8 +220,30 @@ int main()
     Check(Value("scale") == "130" && Value("resolution") == "scaled", "+: scale 130");
     PressAndApply(o::kNativeButton);
     Check(Value("resolution") == "1024x768", "1024 x 768: the game's own size");
+    const auto inDutch = [](const char *shown) {
+        core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+            return std::strcmp(s.key, "dialog.display.nearest") == 0          ? "scherp"
+                   : std::strcmp(s.key, "dialog.display.linear") == 0         ? "zacht"
+                   : std::strcmp(s.key, "dialog.display.sharp_bilinear") == 0 ? "beide"
+                                                                              : s.english;
+        });
+        DrawOnce();
+        core::lang::g_lookup.store(nullptr);
+        return Has(shown);
+    };
+    Check(inDutch("Scaling: scherp"), "another language: the scaling's name in it");
+    core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+        static std::vector<std::string *> kept;
+        kept.push_back(new std::string(longer::Longer(s.english, 200)));
+        return kept.back()->c_str();
+    });
+    g_tooWide = 0;
+    DrawOnce();
+    core::lang::g_lookup.store(nullptr);
+    Check(g_tooWide == 0 && !Has("OK"), "a language with long texts: every one in its width");
     PressAndApply(o::kScalingButton);
     Check(Value("scaling") == "linear", "scaling: nearest -> linear (saved at once)");
+    Check(inDutch("Scaling: zacht"), "another language: ... the next one's");
     g_w = 2048;
     g_h = 1152;
     g_behindNow = false;

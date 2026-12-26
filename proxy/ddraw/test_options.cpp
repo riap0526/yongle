@@ -2,9 +2,11 @@
 // defaults, checkboxes, choices, sliders (arrows, held repeat, the track, dragging, "automatic", the limit now),
 // rows shown only for another row's value, categories and tabs, scrolling (wheel, arrows, thumb), the tooltip after
 // a pause, keys, and that everything drawn stays inside the window. Drawing goes to a fake painter that records it.
+#include "core/options/fit.h"
 #include "core/options/menu.h"
 #include "core/options/window.h"
 #include "core/ui/hotkey.h"
+#include "draw_longer.h"
 #include "draw_record.h"
 
 #include <cstdio>
@@ -195,10 +197,170 @@ void Click(co::Window &w, int x, int y, unsigned now = 0)
 int Cx(const Op *o) { return o->x + o->w / 2; }
 int Cy(const Op *o) { return o->y + o->h / 2; }
 
+// The text cut to a width: only when it is wider, no more than needed, between two letters.
+void Cutting()
+{
+    const auto wide = [](const std::string &s) { return static_cast<int>(s.size()); };
+    Check(co::fit::Cut("abcdef", 6, wide) == "abcdef" && co::fit::Cut("abcdef", 5, wide) == "ab...",
+          "cut: only a text wider than its room, with as many letters as fit");
+    Check(co::fit::Cut("ab cdef", 6, wide) == "ab...", "cut: no space before the dots");
+    const std::string e = "\xc3\xa9";
+    Check(co::fit::Cut("a" + e + e + e, 6, wide) == "a" + e + "..." && co::fit::Cut("a" + e + e + e, 5, wide) == "a...",
+          "cut: between two letters");
+    Check(co::fit::Cut("a" + e + e + e, 5, wide, true) == "a\xc3...", "cut: a file's name between two bytes");
+    std::vector<int> w = {160, 0, 96, 176};
+    co::fit::Row(w, 400);
+    Check(w[0] == 144 && w[1] == 0 && w[2] == 96 && w[3] == 160, "a row of buttons: the widest made narrower first");
+    w = {160, 96};
+    co::fit::Row(w, 256);
+    Check(w[0] == 160 && w[1] == 96, "... one that fits stays");
+    w = {48, 48};
+    co::fit::Row(w, 10);
+    Check(w[0] == 48, "... never narrower than three tiles");
+}
+
+std::vector<longer::Drawn> TextsOf(const FakePainter &p)
+{
+    std::vector<longer::Drawn> out;
+    for (const Op &o : p.ops) {
+        if (o.op == "text") out.push_back({o.text, o.x, o.y, o.w});
+    }
+    return out;
+}
+std::vector<longer::Bar> BarsOf(const FakePainter &p)
+{
+    std::vector<longer::Bar> out;
+    for (const Op &o : p.ops) {
+        if (o.op == "bar" || o.op == "strip") out.push_back({o.x, o.y, o.w, o.h});
+    }
+    return out;
+}
+
+std::string Note() { return longer::Longer("Windows could not open the page. Its address, to copy it by hand:", 60); }
+
+// Every page with texts longer than the English: all in their places, and the wider buttons are where they are drawn.
+void LongerTexts()
+{
+    const longer::Language language;
+    for (const int more : {0, 30, 100, 300}) {
+        const auto L = [more](const char *t) { return longer::Longer(t, more); };
+        const std::string name = "longer by " + std::to_string(more) + "%";
+        co::Texts t;
+        for (std::string *s : {&t.pressKey, &t.notChanged, &t.notUsable, &t.inUse, &t.reserved, &t.clearHint, &t.keyTip,
+                               &t.keepTitle, &t.keepCountdown, &t.keep, &t.revert, &t.defaults, &t.cancel, &t.ok, &t.apply,
+                               &t.hotkeys, &t.automatic}) {
+            *s = longer::Longer(*s, more);
+        }
+        std::vector<co::Page> pages = Pages();
+        co::Row button;
+        button.kind = co::Kind::Button;
+        button.label = "Yongle 0.3.0";
+        button.button = "Check for updates";
+        button.note = &Note;
+        pages[0].categories[0].rows.push_back(button);
+        pages[0].categories[0].rows[0].restart = true;
+        for (co::Page &page : pages) {
+            page.name = longer::Longer(page.name, more);
+            for (co::Category &c : page.categories) {
+                c.name = c.name.empty() ? "" : longer::Longer(c.name, more);
+                for (co::Row &r : c.rows) {
+                    r.label = longer::Longer(r.label + " and more", more);
+                    r.button = longer::Longer(r.button, more);
+                    for (std::string &v : r.choices) v = longer::Longer(v, more);
+                }
+            }
+        }
+        g_values[2] = 0; // Scaled: the display scale shown
+        g_values[3] = 49; // ... automatic
+        co::Look look;
+        look.title = L("Pericles options");
+        co::Window v;
+        v.SetLook(look);
+        v.SetTexts(t);
+        v.SetPages(pages);
+        bool inPlace = true;
+        for (int page = 0; page < static_cast<int>(pages.size()); ++page) {
+            for (int c = 0; c < static_cast<int>(pages[page].categories.size()); ++c) {
+                v.Open(page, c);
+                const FakePainter q = Draw(v);
+                inPlace = longer::InPlace(TextsOf(q), BarsOf(q), 0, co::kWidth, name.c_str()) && AllInside(q) && inPlace;
+            }
+        }
+        Check(inPlace, (name + ": every text of the options window in its place").c_str());
+        v.Open(0, 0);
+        FakePainter q = Draw(v);
+        std::vector<Op> bottom;
+        for (const Op &o : q.ops) {
+            if (o.op == "bar" && o.y == co::Window::kButtonY) bottom.push_back(o);
+        }
+        int total = 0;
+        for (const Op &o : bottom) total += o.w;
+        Check(bottom.size() == 5 && (more == 0 ? total == 544 && bottom[0].w == 160 : total > 544 && total <= 608 - 4 * 8),
+              (name + ": the five buttons, as wide as their texts need").c_str());
+        v.MouseDown(bottom[4].x + bottom[4].w - 2, bottom[4].y + 5, 0);
+        const bool hotkeys = v.MouseUp(bottom[4].x + bottom[4].w - 2, bottom[4].y + 5) == co::Action::OpenHotkeys;
+        v.MouseDown(bottom[1].x + 2, bottom[1].y + 5, 0);
+        const bool cancel = v.MouseUp(bottom[1].x + 2, bottom[1].y + 5) == co::Action::Close;
+        Check(hotkeys && cancel, (name + ": a click at a button's edge as drawn").c_str());
+        v.Open(0, 0);
+        v.AskForRun(1000);
+        v.Tick(1000);
+        q = Draw(v);
+        size_t box = q.ops.size();
+        while (box > 0 && q.ops[box - 1].op != "panel") --box;
+        FakePainter only;
+        only.ops.assign(q.ops.begin() + static_cast<long>(box), q.ops.end());
+        Check(only.Count("bar") == 2 && longer::InPlace(TextsOf(only), BarsOf(only), 120, 520, name.c_str()),
+              (name + ": \"keep this setting?\" in its box").c_str());
+
+        // The Hotkeys window.
+        co::Row cols, key;
+        cols.kind = co::Kind::Columns;
+        cols.label = L("Action");
+        cols.rightLabel = L("Hotkey, the first one");
+        cols.rightLabel2 = L("Alternative, the second");
+        key.kind = co::Kind::Key;
+        key.label = L("Save full city screenshot");
+        key.value = V(8);
+        key.toggle = V(9);
+        g_values[8] = co::KeyCode('J', core::ui::kModCtrl | core::ui::kModAlt | core::ui::kModShift);
+        g_values[9] = 0;
+        look.hotkeysButton = look.applyButton = false;
+        look.plainHeaders = look.columnsAbove = true;
+        co::Window kw;
+        kw.SetLook(look);
+        kw.SetTexts(t);
+        kw.SetPages({{"Hotkeys", {{"", {cols, Header(L("The screenshots and the other hotkeys of the city").c_str()), key}}}}});
+        kw.Open(0, 0);
+        q = Draw(kw);
+        const Op *strip = q.Find("strip", 1);
+        kw.MouseDown(Cx(strip), Cy(strip), 0); // waits for a key
+        kw.MouseUp(Cx(strip), Cy(strip));
+        q = Draw(kw);
+        Check(kw.WaitingForKey() && longer::InPlace(TextsOf(q), BarsOf(q), 0, co::kWidth, name.c_str()) && AllInside(q),
+              (name + ": every text of the Hotkeys window in its place").c_str());
+        kw.SetReservedKey([](unsigned, unsigned) { return true; });
+        kw.Key('A');
+        q = Draw(kw);
+        Check(longer::InPlace(TextsOf(q), BarsOf(q), 0, co::kWidth, name.c_str()) && AllInside(q),
+              (name + ": ... and why a key cannot be used").c_str());
+
+        co::Menu m;
+        m.Set(L("The game is paused now"), {L("Continue"), L("Exit to the main menu of the game"), L("Options")});
+        q = FakePainter();
+        m.Draw(q);
+        const Op *panel = q.Find("panel");
+        Check(longer::InPlace(TextsOf(q), BarsOf(q), panel->x, panel->x + panel->w, name.c_str()),
+              (name + ": every text of the pause menu in its place").c_str());
+    }
+}
+
 } // namespace
 
 int main()
 {
+    Cutting();
+    LongerTexts();
     std::memset(g_values, 0, sizeof(g_values));
     g_values[0] = 80;
     g_values[1] = 1;

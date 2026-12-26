@@ -7,6 +7,7 @@
 #include "core/diag/guard.h"
 #include "core/log.h"
 #include "core/options/menu.h"
+#include "core/options/menu_text.h"
 #include "core/options/pause_menu.h"
 #include "core/options/replay.h"
 #include "draw_record.h"
@@ -181,7 +182,7 @@ void ReplayMap()
               g_said == "Can't replay this mission|This mission starts with your city from an earlier mission, but its "
                         "save is missing.",
           "replay: the earlier city missing; from the pause menu: it is there again");
-    ask(rm::Answer::Other("A reason."), true, false);
+    ask(rm::Answer::Other(core::lang::Str{"t.reason", "A reason."}), true, false);
     Check(g_said == "Can't replay this mission|A reason.", "replay: a reason of the game layer's");
     pm::Close("test");
     g_order.clear();
@@ -274,6 +275,22 @@ void Names()
                   what);
         }
     }
+    // In another language: the box in it, the log in English; the language is asked for when the text is shown.
+    {
+        const co::NamedText named(sentence, "Caf\xe9_1"), plain(core::lang::Str{"t.plain", "Plain."});
+        const rm::Answer city = rm::Answer::MissingCity();
+        core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+            return std::strcmp(s.key, "t.plain") == 0 ? "Gewoon." : "Niet: {0}";
+        });
+        const std::string box = named.Whole(), cut = named.Cut(3), other = plain.Whole(), missing = city.Text().Whole();
+        const std::string logged = named.ForLog(), loggedPlain = plain.ForLog(), loggedCity = city.Text().ForLog();
+        core::lang::g_lookup.store(nullptr);
+        Check(box == "Niet: Caf\xc3\xa9 1" && cut == "Niet: Caf..." && other == "Gewoon." && missing == "Niet: {0}",
+              "another language: the sentence in it, also when it was chosen before");
+        Check(logged == "The game can't read the file \"Caf\xc3\xa9_1.pak\". It may be damaged." && loggedPlain == "Plain." &&
+                  loggedCity == co::menu_text::kReplayMissingCity.english,
+              "another language: ... the log in English");
+    }
     Check(co::NamedText(sentence, "Caf\xe9").Whole() == "The game can't read the file \"Caf\xc3\xa9.pak\". It may be damaged.",
           "a name in the box: with an accent: UTF-8 in the sentence");
     const auto fit = [&](const co::NamedText &text, int screen, const char *t = "Title") {
@@ -298,7 +315,8 @@ void Names()
           "a name in the box: a sentence too wide by itself: eight letters stay");
     // A text without a name, and one that has room, are laid out as ever.
     std::string t1 = "Title", s1, t2 = "Title", s2 = std::string(120, 'e');
-    pm::FitText(box, &t1, s2, 800, &s1);
+    const std::string plain = s2;
+    pm::FitText(box, &t1, core::lang::Str{"t.long", plain.c_str()}, 800, &s1);
     pm::LayOutConfirm(box, &t2, &s2, 0);
     Check(t1 == t2 && s1 == s2, "a text without a name: never cut, laid out as ever");
     const co::NamedText room(sentence, "Perseus and Medusa");

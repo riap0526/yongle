@@ -19,6 +19,9 @@ bool Attach();
 // back.
 void OnLoop();
 
+// For an automatic run: opens the dialog as the game's Options menu did. False: not installed.
+bool OpenForTest();
+
 // For the offline test: the dialog drawn once with the game's functions (fakes there), without Attach's checks.
 bool DrawForTest();
 

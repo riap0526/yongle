@@ -663,16 +663,12 @@ void Off()
 
 } // namespace
 
-void RegisterSettings(const char *original)
+void RegisterSettings(const char *help)
 {
     using core::settings::Effect;
     using core::settings::Item;
     using core::settings::Type;
-    static std::string help;
-    help = std::string(original) +
-           " Played the way the game designed them as 3D sounds, recreated in stereo: now and then in the city, one "
-           "comes down from above, moves around you for a while and rises away again. Uses the ambient sounds volume.";
-    int i = core::settings::Register(Item{"audio", "nature_sounds", "Nature sounds", help.c_str(), Type::Bool, "on",
+    int i = core::settings::Register(Item{"audio", "nature_sounds", "Nature sounds", help, Type::Bool, "on",
                                           Effect::Live, true, true, 0, 0, 0, nullptr, nullptr, nullptr, 0});
     core::settings::OnChange(i, [](int, const char *v, bool) {
         SetOn(std::strcmp(v, "on") == 0);
