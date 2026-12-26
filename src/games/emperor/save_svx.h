@@ -26,9 +26,11 @@
 //   Recycle Bin, a name the game writes by itself for good.
 // - The city kept for the campaign's next mission ("<name>cNN.dat") is written as "<name>cNN.svc", so that the game
 //   without us finds no file instead of reading ours as a very old save. The one replaced is kept as ".svc.bak", the
-//   game's own as ".dat.bak".
+//   game's own as ".dat.bak". When it cannot be written, those of an earlier time are renamed so too: a later mission
+//   would start with that city, and no save says that it is the wrong one.
 // - A fault in our writer switches it off: a city that always fitted the game's counts is then saved by the game as
-//   ".sav", any other is not saved and the player is told.
+//   ".sav", any other is not saved and the player is told. The city kept for a later mission the game then writes beside
+//   the one there is, which stays when the new one does not check out.
 //
 // Reading (save_game_load 0x534a30, hooked by games/emperor/game_load, which asks here first):
 // - The game clears the city before it opens the file, so everything is checked before the game is called: the whole
@@ -37,7 +39,8 @@
 // - The game reads its own save from "<file>.part". When its game_serialize (0x52fda0) returns from that file, the
 //   routes past the game's count are put back (reading the building list cleared them) and the city is marked.
 // - The city of the campaign's last mission is opened by the start of a mission itself (0x42e7cd), after it cleared
-//   the city: a file refused there is "not there" for the game.
+//   the city: a file refused there is "not there" for the game, which goes to the campaign menu without a word; the
+//   save window's part says why (TakeNoCity).
 //
 // The other places that look for a save by the game's name find ours too: the file dialog's two looks (0x401a58,
 // 0x401b09), the lost mission's (0x42f456), the campaign menu's Resume (0x5166a3) and Load (0x516660), and the command
@@ -75,6 +78,9 @@ bool On();
 
 // On and not switched off: files of ours are read as well as kept from the game.
 bool Reading();
+// The save window lists files of ours: whatever the player picks is read or refused with its reason (also while Reading()
+// is false: start the game again).
+bool Lists();
 
 // What save_game_save's detour runs; returns what save_game_save returns (0 written). caller: the return address.
 int Save(const char *path, DWORD caller, SaveGame_fn game);
@@ -97,6 +103,12 @@ struct RefusedSave {
 };
 void HoldRefusal();
 bool TakeRefusal(RefusedSave *out);
+// A mission left at its briefing did not start, because the city it starts with, of an earlier mission, could not be
+// read: true once, with the file and the reason; text nullptr: there is no such file. The game goes to the campaign menu.
+bool TakeNoCity(RefusedSave *out);
+// The city of the mission just won could not be kept, and a later mission goes on with it: true once. *restart: won
+// again before the game is started again, it would not be kept either.
+bool TakeCityNotKept(bool *restart = nullptr);
 
 // ---- The save window ----
 
@@ -130,6 +142,9 @@ bool ExportCheckRun(ExportFile_fn exportFile, bool first, ExportRun *out, char *
 const Detour *Detours(int *count);
 const Site *const *SitesForTest(int *count); // every place Attach checks before it changes anything
 void SetForTest(bool on, bool larger, bool writable); // as Attach would, and the feature on again after a fault
+void ReadingOffForTest();      // as after a fault
+bool PatchLooks(bool reads);   // the part of Attach that changes the calls (reads false: a hook is missing)
+int MissionBeginForTest(DWORD caller);
 void SetWalkForTest(save_preview::Walk_fn walk); // nullptr: the real one
 void ForgetForTest();                                  // a test's originals (SetOriginalsForTest) forgotten
 struct Originals {

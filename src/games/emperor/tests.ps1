@@ -25,8 +25,11 @@ else {
 $pack = if ($GamePath) { Join-Path $GamePath 'DATA\China_Interface.sg3' } else { '' }
 if ($pack -and (Test-Path $pack)) { $env:TEST_RESTORE_PACK = (Resolve-Path $pack).Path; "  the game's pack: $pack" }
 else { $pack = ''; $script:notRun += "test_restore's sidebar edge scenario, test_sg3: no DATA\China_Interface.sg3" }
+# Its box scenario runs the box's own code from the player's Emperor.exe (read only).
+if ($emperorExe -and (Test-Path $emperorExe)) { $env:TEST_RESTORE_EXE = (Resolve-Path $emperorExe).Path }
+else { $script:notRun += "test_restore's box of the game: no Emperor.exe" }
 Run 'test_restore' 'emulated' @()
-Remove-Item Env:TEST_RESTORE_PACK -ErrorAction SilentlyContinue
+Remove-Item Env:TEST_RESTORE_PACK, Env:TEST_RESTORE_EXE -ErrorAction SilentlyContinue
 # The same pack: the dialog panel tiles must decode exactly as the Python reader decodes them (hash from
 # the Python reader, GOG Emperor 1.0.1.0).
 if ($pack) { Run 'test_sg3' 'emulated' @((Resolve-Path $pack).Path, '348', '144', 'f2d0332b') }

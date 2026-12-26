@@ -100,6 +100,7 @@ void Changed()
 // ---------------------------------------------------------------------------------------------
 // Back to the game's own size
 
+bool g_due = false;        // the mode is still to follow the screen
 bool g_toGameSize = false; // a mode change to the game's own size is due (OnLoop)
 DWORD g_lastTry = 0;
 
@@ -186,6 +187,7 @@ void Switch()
             core_log("%s: city screen 0x%02x -> the configured resolution", Prefix(), s);
         }
     }
+    g_due = false;
     if (*g_game->screenMode != 3) {
         return; // the game's own mode (e.g. F6, or a video)
     }
@@ -193,6 +195,7 @@ void Switch()
     if (t.w == ModeW() && t.h == ModeH()) {
         return;
     }
+    g_due = true; // until the next loop finds the size right
     DWORD now = GetTickCount();
     if (now - g_lastTry < 500) {
         return; // the game's mode change does nothing on a few screens; try again later
@@ -236,6 +239,7 @@ void EnterFrontEnd(int picture)
     const unsigned char s = *g_game->gameScreen;
     if (!g_frontEnd && !g_game->cityScreen(s) && core::diag::Enabled(g_switching)) {
         g_frontEnd = true; // OnLoop switches to the frame
+        g_due = true;
         if (++g_switchLogs <= kSwitchLogs) {
             char index[16] = "";
             if (picture >= 0) {
@@ -330,6 +334,11 @@ bool SwitchingOn()
 bool FrontEnd()
 {
     return g_installed && g_frontEnd;
+}
+
+bool SwitchDue()
+{
+    return g_installed && g_due && core::diag::Enabled(g_switching);
 }
 
 double CityScale()

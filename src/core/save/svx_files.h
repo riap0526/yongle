@@ -44,6 +44,8 @@ bool IsOurs(const std::string &path, const char (&mark)[svx::kMarkSize + 1]);
 // the same name. Else for "<name><game>": ours when the game's own is not there, or ours is as new or newer (whole
 // seconds: a FAT drive keeps two; of the same second ours is the one, an export gives the game's own file its time).
 // Any other path as it is.
+// Also while our reader is off: the game layer then refuses ours, and never gives the game the other file of the name in
+// its place, which is another city, nor a name with no file, for which the game would give up its city.
 std::string Pick(const std::string &path, const std::string &chosen, const Pair &ext);
 
 // The game's own look for a file: its answer, and when there is none, ours of the same name. exists and open are the

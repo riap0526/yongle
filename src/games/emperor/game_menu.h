@@ -15,9 +15,16 @@ bool Available(); // the confirmations and the game's functions are there (bytes
 
 // The game's own box (modal_dialog_run) with one OK button, laid out as our confirmations; whatever the state of Esc
 // and the pause menu above (games/emperor/mp_entry). OkBoxMatches: the box's and the measuring functions' bytes are
-// the expected ones. OkBox returns when OK (or Esc) is pressed.
+// the expected ones. OkBox returns when OK (or Esc) is pressed. The game draws the text on one line, however wide; with
+// AttachLines each '\n' starts another line, without it only what stands before the first is shown.
 bool OkBoxMatches();
+bool AttachLines();
 void OkBox(const char *title, const char *text);
+void SetLinesForTest(bool on);
+// What the box's calls run: to draw it (0x5bfe2d), in that its panel (0x5bfac4) and its text (0x5bfc4f).
+int __cdecl BoxDraw(const char *title, const char *text, int buttons);
+void __cdecl BoxPanel(int x, int y, int columns, int rows, int offsetX, int offsetY);
+void __cdecl BoxText(const char *text, int x, int y, int width, int font, int color, int flag);
 
 // The game's own question before saving over a file ("File Exists", its texts and its box; game thread, outside the
 // input pass: the box runs a loop of its own). True only for Yes. AskSaveOverMatches: the box's bytes are the expected

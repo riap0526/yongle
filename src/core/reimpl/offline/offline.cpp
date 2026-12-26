@@ -217,9 +217,22 @@ struct Patch {
     ArgRecord ways[kMaxArgs] = {};
     DWORD bufferSize[kMaxArgs] = {};  // each stack argument that is a caller buffer (BufferArg): its size, or 0
     bool bufferRead[kMaxArgs] = {};   // ... and the callee may read it before it writes it
+    int bufferCount[kMaxArgs] = {};   // ... and which argument is its number of entries, from 1 (0: none)
+    DWORD bufferEach[kMaxArgs] = {};  // ... of how many bytes
     DWORD thisBuffer = 0;             // this is a caller buffer (always one it may read first): its size, or 0
     u8 patched[8] = {};  // the entry's bytes with the patch in
 };
+
+// The bytes of the caller buffer that is argument k of an entry with these stack arguments (BufferArg::countArg).
+DWORD BufferBytes(const Patch &p, int k, const u32 *args)
+{
+    const DWORD size = p.bufferSize[k];
+    if (size == 0 || p.bufferCount[k] == 0) {
+        return size;
+    }
+    const u32 count = args[p.bufferCount[k] - 1];
+    return count == 0 || count > size / p.bufferEach[k] ? size : count * p.bufferEach[k];
+}
 
 // Whether size bytes at a lie in the frame of the call c, seen from an entry whose stack arguments end at top: above
 // them and below the call's return address, or in the call's own argument slots.
@@ -509,8 +522,9 @@ __attribute__((force_align_arg_pointer)) void __cdecl CalleeEntered(u32 i, const
     e.held = 2166136261u;
     for (int k = 0; k < n; ++k) {
         const u32 at = frame[10 + k];
-        if (p.bufferRead[k] && InCallFrame(at, p.bufferSize[k], e.top, g_offlineCall)) {
-            for (u32 b = 0; b < p.bufferSize[k]; ++b) {
+        const DWORD bytes = BufferBytes(p, k, frame + 10);
+        if (p.bufferRead[k] && InCallFrame(at, bytes, e.top, g_offlineCall)) {
+            for (u32 b = 0; b < bytes; ++b) {
                 e.held = (e.held ^ *reinterpret_cast<const u8 *>(static_cast<std::uintptr_t>(at + b))) * 16777619u;
             }
         }
@@ -2848,7 +2862,12 @@ public:
         }
         // (this, when recorded, comes after them.)
         const int stack = std::min(p.args, static_cast<int>(a.count) - (p.thiscall ? 1 : 0));
-        const auto size = [&](int i) { return i < stack ? p.bufferSize[i] : p.thisBuffer; };
+        const auto size = [&](int i) { return i < stack ? BufferBytes(p, i, a.args) : p.thisBuffer; };
+        for (int i = 0; i < stack; ++i) {
+            if (BufferBytes(p, i, a.args) != BufferBytes(p, i, b.args)) {
+                return false;
+            }
+        }
         for (int i = 0; i < a.count; ++i) {
             if (a.args[i] == b.args[i]) {
                 continue;
@@ -5037,6 +5056,10 @@ void InstallPatches(Session &s, const RunConfig &cfg)
                 if (b.arg >= 0 && b.arg < kMaxArgs) {
                     p.bufferSize[b.arg] = b.size;
                     p.bufferRead[b.arg] = !b.writeOnly;
+                    if (b.countArg >= 0 && b.countArg < r->convention.args && b.countArg < kEventArgs - 1 && b.each) {
+                        p.bufferCount[b.arg] = b.countArg + 1;
+                        p.bufferEach[b.arg] = b.each;
+                    }
                 }
                 else if (b.arg == -1) {
                     p.thisBuffer = b.size;
@@ -5669,6 +5692,15 @@ void Declare(Session &s, const RunConfig &cfg)
     for (const BufferArg &b : cfg.bufferArgs) {
         if (b.arg == -1 && b.writeOnly) {
             s.Fail(std::string(b.name) + ": this as a caller buffer is always compared by what is in it (writeOnly)");
+        }
+        if (b.countArg != -1 || b.each != 0) {
+            const auto r = std::find_if(cfg.registrations.begin(), cfg.registrations.end(),
+                                        [&](const Replaced *one) { return std::strcmp(one->name, b.name) == 0; });
+            if (b.arg < 0 || b.countArg < 0 || b.countArg == b.arg || b.countArg >= kEventArgs - 1 || b.each == 0 ||
+                b.each > b.size || (r != cfg.registrations.end() && b.countArg >= (*r)->convention.args)) {
+                s.Fail(std::string(b.name) + ": a caller buffer's number of entries is no other argument of it, or "
+                                             "its entries have no size");
+            }
         }
     }
     const auto known = [&](const char *name) {

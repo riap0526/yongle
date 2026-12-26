@@ -80,6 +80,10 @@ bool SwitchingOn();
 // True while a front-end screen runs in its 1024x768 frame (installed only).
 bool FrontEnd();
 
+// True while the mode is still to follow the screen (at most one change every 500 ms): the picture is not laid out for
+// the mode yet. Stays true where the game refuses the change, so whoever waits for it needs a limit.
+bool SwitchDue();
+
 // The city's scale on the screen: screen (or window client) pixels per game pixel at the city's resolution setting,
 // the smaller of width and height. The front-end screens are shown at their own size times it.
 double CityScale();

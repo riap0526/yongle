@@ -242,6 +242,12 @@ struct BufferArg {
     // On every path the callee writes each byte of the buffer it reads before it reads it (from its disassembly; the
     // game layer says where at the row). Then what was there before cannot matter.
     bool writeOnly = false;
+    // A list whose number of entries is another of the callee's arguments (from 0; -1: none): where the callee is
+    // entered, the buffer is that many entries of each bytes, not the whole size (which its longest caller has; a
+    // shorter one's frame ends before it). Only for a callee that touches no entry past them. A number of 0, or one
+    // that would make it longer than size, leaves it at size.
+    int countArg = -1;
+    DWORD each = 0;
 };
 
 // A dword in which an Effect callee leaves the address of a local variable of its own (it stores a pointer to a buffer

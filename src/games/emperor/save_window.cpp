@@ -5,7 +5,9 @@
 #include "games/emperor/save_window.h"
 
 #include "core/diag/guard.h"
+#include "core/display/resolution_switch.h"
 #include "core/log.h"
+#include "core/options/menu_text.h"
 #include "core/options/save_host.h"
 #include "core/save/svx_files.h"
 #include "core/ui/notice.h"
@@ -94,7 +96,8 @@ const Var<unsigned char> kScreen{0x10de045};
 const Var<char> kSidebarDialog{0x115f5a0};
 const Var<char> kRedraw{0x10de036};
 const Var<int> kEditor{0x88ec38}, kTutorialNumber{0x875aa4}, kTutorialGroup{0x1e52218};
-constexpr unsigned char kMainMenu = 0x00;
+constexpr unsigned char kMainMenu = 0x00, kCampaignMenu = 0x30, kBriefing = 0x35;
+const Var<int> kFrames{0x10de418}; // frame_counter: one more at every game_frame
 
 // The game before a read, put back when our reader refused the file: the game goes on to the city as if it had read it.
 struct Before {
@@ -210,12 +213,14 @@ constexpr int kResumeTitle = 0, kLoadTitle = 1;
 struct Reason {
     int title;
     const char *text;
+    const char *ourTitle = nullptr; // in place of the game's
 };
 
 void TellNow(void *p)
 {
     const Reason &r = *static_cast<const Reason *>(p);
-    emperor::game_menu::OkBox(emperor::options_original::GameText(293, r.title).c_str(), r.text);
+    const std::string title = r.ourTitle ? r.ourTitle : emperor::options_original::GameText(293, r.title);
+    emperor::game_menu::OkBox(title.c_str(), r.text);
 }
 
 bool CanTell()
@@ -274,6 +279,118 @@ void AfterStart()
     }
 }
 
+// A mission that did not start, because the city it starts with, of an earlier mission, could not be read: the game goes
+// to the campaign menu without a word. The reason in the game's box once the menu has been drawn under it. Without the
+// box, or when the player has left the menu already: a notice, which the next city shows (not for a file that is not
+// there: the sentence is too long for a notice, and the game says nothing either).
+constexpr int kFramesBeforeBox = 3;
+constexpr DWORD kModeWaitMs = 2000;
+
+// The screen a box waits on. Its picture is drawn a few frames after the mode has followed it: a box stops the loop that
+// changes the mode, and would stand over a picture made for another size. The mode is not waited for without end.
+struct Drawn {
+    int frame = 0;
+    DWORD since = 0;
+    void Start()
+    {
+        frame = *kFrames;
+        since = GetTickCount();
+    }
+    bool Ready()
+    {
+        if (core::display::resolution::SwitchDue() && GetTickCount() - since < kModeWaitMs) {
+            frame = *kFrames;
+        }
+        return *kFrames - frame >= kFramesBeforeBox;
+    }
+};
+
+struct {
+    const char *text = nullptr; // nullptr: nothing to tell
+    const char *notice = nullptr;
+    Drawn drawn;
+} g_noCity;
+
+void AfterBriefing()
+{
+    emperor::save_svx::RefusedSave r;
+    if (emperor::save_svx::TakeNoCity(&r)) {
+        g_noCity = {!r.text                                   ? co::menu_text::kMissionMissingCity
+                    : r.text == core::ui::notice::kSaveDamaged ? co::menu_text::kMissionDamagedCity
+                                                               : r.text,
+                    r.text, {}};
+        g_noCity.drawn.Start();
+        return;
+    }
+    if (!g_noCity.text) {
+        return;
+    }
+    const bool tell = *kScreen == kCampaignMenu && CanTell();
+    if (tell && !g_noCity.drawn.Ready()) {
+        return;
+    }
+    const auto now = std::exchange(g_noCity, {});
+    core_log("save window: a mission did not start: %s", tell ? "the reason in the game's box" : "no box");
+    if (tell && Tell(Reason{0, now.text, co::menu_text::kMissionCant})) {
+        return;
+    }
+    if (tell) {
+        *kScreen = kCampaignMenu;
+        *kRedraw = 1;
+        core_log("save window: the reason could not be shown; the player stays at the menu");
+    }
+    if (now.notice) {
+        core::ui::notice::Post(now.notice, true);
+    }
+}
+
+// A mission won whose city a later one starts with, and it could not be kept: the game's box over the next mission's
+// briefing or the campaign menu, once that is drawn. In a city, or without the box: a notice.
+struct {
+    bool tell = false, restart = false;
+    int screen = -1; // the screen it waits on
+    Drawn drawn;
+} g_notKept;
+
+void AfterWin()
+{
+    bool restart = false;
+    if (emperor::save_svx::TakeCityNotKept(&restart)) {
+        g_notKept = {};
+        g_notKept.tell = true;
+        g_notKept.restart = restart;
+    }
+    if (!g_notKept.tell) {
+        return;
+    }
+    const unsigned char screen = *kScreen;
+    if (!CanTell() || emperor::notice::ShownOn(screen)) {
+        g_notKept = {};
+        core_log("save window: the city was not kept for a later mission: a notice");
+        core::ui::notice::Post(core::ui::notice::kGameNotSaved, true);
+        return;
+    }
+    if (screen != kBriefing && screen != kCampaignMenu) {
+        return;
+    }
+    if (screen != g_notKept.screen) {
+        g_notKept.screen = screen;
+        g_notKept.drawn.Start();
+    }
+    if (!g_notKept.drawn.Ready()) {
+        return;
+    }
+    const char *text = g_notKept.restart ? co::menu_text::kCityNotKeptRestart : co::menu_text::kCityNotKept;
+    g_notKept = {};
+    core_log("save window: the city was not kept for a later mission: the game's box over screen 0x%02x", screen);
+    if (!Tell(Reason{0, text, co::menu_text::kCityNotKeptTitle})) {
+        *kScreen = screen;
+        *kRedraw = 1;
+        core_log("save window: the box could not be shown: a notice");
+        core::ui::notice::Post(core::ui::notice::kGameNotSaved, true);
+    }
+}
+
 bool Frame(core::options::options_host::GameFrame *out)
 {
     return emperor::options_window::Frame(out);
@@ -303,8 +420,9 @@ void __cdecl Delete_detour()
 
 const sh::SaveGame &TheGame()
 {
-    // Files of our own format only in a run that reads them; their export only with the game's own question at hand.
-    const bool ours = emperor::save_svx::Reading();
+    // Files of our own format only in a run that keeps them from the game; their export only with the game's own question
+    // at hand.
+    const bool ours = emperor::save_svx::Lists();
     const bool asks = ours && emperor::game_menu::AskSaveOverMatches();
     if (ours && !asks) {
         core_log("save window: the game's question before saving over a file does not match; no export");
@@ -336,6 +454,9 @@ bool Attach()
 {
     FileMenuMatches(); // checked once, before our hooks change their first bytes
     g_box = emperor::game_menu::OkBoxMatches();
+    if (g_box && !emperor::game_menu::AttachLines()) {
+        core_log("save window: the game's box keeps to one line: only a reason's first sentence is shown");
+    }
     const Site *sites[] = {&kLoad, &kSave, &kDelete, &kConfirm, &kSaveDir, &kMultiDir, &kMultiState, &kIsMulti, &kCityName,
                            &kLoadReset};
     for (const Site *s : sites) {
@@ -404,6 +525,8 @@ void ResumeForTest()
 void OnLoop()
 {
     AfterStart();
+    AfterWin();
+    AfterBriefing();
     sh::RunPending();
 }
 

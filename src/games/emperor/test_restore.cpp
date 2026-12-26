@@ -20,6 +20,7 @@
 #include "core/game.h"
 #include "core/input/keys.h"
 #include "core/display/city_zoom.h"
+#include "core/display/resolution_switch.h"
 #include "core/display/logical_size.h"
 #include "core/display/map_screen.h"
 #include "core/ui/notice.h"
@@ -182,6 +183,7 @@ bool SaveBig(BigPicture *pic, const BigOptions &) // the city picture's file (no
 
 extern "C" unsigned core_timer_resolution_us(void) { return 1000; }
 extern "C" void core_timer_end(void) {}
+extern "C" void emperor_box_buttons(void);
 
 namespace core::display::framed { // the framing (core/display/framed_screens) is not under test here
 void NoteCitySkipped(const char *, int, int, int, int) {}
@@ -4233,6 +4235,341 @@ const char *__cdecl FakeTextR(int group, int index)
     return group == 293 && index == 0 ? "Resume Campaign" : group == 293 && index == 1 ? "Load Saved Mission" : "";
 }
 
+std::string g_drawnR;                  // the box's text as it is drawn, each line with where it is
+std::string g_sizedR;                  // ... and the one line the box takes its width from
+std::string g_linesR;                  // ... and the lines alone
+bool g_drawsR = false;                 // FakeOkBoxR draws its text as the box does
+void __cdecl FakeTextCenteredR(const char *text, int x, int y, int width, int font, int, int)
+{
+    const std::string line = text;
+    g_linesR += line;
+    const size_t from = line.find_first_not_of(' '), to = line.find_last_not_of(' ');
+    g_drawnR += std::to_string(y) + ":" + line.substr(from, to + 1 - from) + (x == 10 && width == 500 && font == 7 ? "|" : "?");
+}
+int __cdecl FakeLinesBoxR(const char *title, const char *text, int buttons)
+{
+    g_modal.title = title;
+    g_modal.buttons = buttons;
+    g_sizedR = text;
+    g_drawnR.clear();
+    return emperor::game_menu::BoxDraw(title, text, buttons);
+}
+
+// modal_dialog_draw's parts that are ours: the panel of 7 rows, the text, the buttons' top from the box's (100).
+struct {
+    int rows = 0, top = 0, height = 0;
+    bool registers = false, faults = false;
+} g_boxR;
+void __cdecl FakePanelR(int x, int y, int columns, int rows, int offsetX, int offsetY)
+{
+    g_boxR.rows = x == 1 && y == 100 && columns == 3 && offsetX == 4 && offsetY == 5 ? rows : -1;
+}
+int __cdecl FakeBoxDrawR(const char *, const char *text, int)
+{
+    emperor::game_menu::BoxPanel(1, 100, 3, 7, 4, 5);
+    if (g_boxR.faults) {
+        Fault();
+    }
+    emperor::game_menu::BoxText(text, 10, 48, 500, 7, 0, 0);
+    int top = 100, buttons = 0, third = 0, edx = 0x1234, equal = 0;
+    __asm__ volatile("cmpl $0x1234, %%edx\n\t" // the flags are used after the call
+                     "call _emperor_box_buttons\n\t"
+                     "movl $0, %%ecx\n\t"
+                     "jne 1f\n\t"
+                     "movl $1, %%ecx\n"
+                     "1:\n\t"
+                     : "+D"(top), "=b"(buttons), "=a"(third), "+d"(edx), "=c"(equal)
+                     :
+                     : "cc", "memory");
+    g_boxR.top = buttons - 100;
+    g_boxR.height = top - buttons + 0x5f; // as the game works it out
+    g_boxR.registers = third == 0x55555556 && edx == 0x1234 && equal == 1;
+    return 1;
+}
+bool BoxIsR(int rows, int buttons)
+{
+    return g_boxR.rows == rows && g_boxR.top == buttons && g_boxR.height == 25 && g_boxR.registers;
+}
+
+// A text of two lines in the game's box.
+void BoxLines()
+{
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&FakeLinesBoxR));
+    Thunk(0x5bfa00, reinterpret_cast<void *>(&FakeBoxDrawR));
+    Thunk(0x5363f0, reinterpret_cast<void *>(&FakePanelR));
+    Thunk(0x527a80, reinterpret_cast<void *>(&FakeMenuTextWidth));
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeImageGetId));
+    Thunk(0x5282a0, reinterpret_cast<void *>(&FakeTextCenteredR));
+    emperor::game_menu::SetLinesForTest(true);
+    emperor::game_menu::OkBox("Title", "A first line that is the wider one\nThe second");
+    Check(g_drawnR == "50:A first line that is the wider one|66:The second|" &&
+              g_sizedR.find("The second") == std::string::npos && g_sizedR.find("wider") != std::string::npos,
+          "the box: two lines, its width from the first");
+    Check(BoxIsR(8, 86), "... one row higher, its button as much lower");
+    emperor::game_menu::OkBox("Title", "The first\nA second line that is the wider one");
+    Check(g_drawnR == "50:The first|66:A second line that is the wider one|" &&
+              g_sizedR.find("wider") != std::string::npos,
+          "... its width from the second, the lines in their order");
+    emperor::game_menu::OkBox("Title", "The first\nThe second, the widest one\nThe third line");
+    Check(g_drawnR == "50:The first|66:The second, the widest one|82:The third line|" && BoxIsR(9, 102) &&
+              g_sizedR.find("widest") != std::string::npos,
+          "... three lines: two rows higher, the free rows above them the same");
+    emperor::game_menu::OkBox("Title", "One line");
+    Check(g_drawnR == "48:One line|" && BoxIsR(7, 70), "... one line where the game has it");
+    static core::diag::Feature box{"test: a box that faults"};
+    g_boxR.faults = true;
+    const bool whole = core::diag::Guarded(box, [](void *) { emperor::game_menu::OkBox("Title", "The first\nThe second"); },
+                                           nullptr);
+    g_boxR.faults = false;
+    g_drawnR.clear();
+    emperor::game_menu::BoxDraw("Title", "The game's own", 4);
+    Check(!whole && g_drawnR == "48:The game's own|" && BoxIsR(7, 70),
+          "... and the game's own boxes as they are, also after an error in one of ours");
+    emperor::game_menu::SetLinesForTest(false);
+    emperor::game_menu::OkBox("Title", "The first\nThe second");
+    Check(g_drawnR == "48:The first|", "... the call not the known one: only the first line");
+    Plant(0x5bfe2d, {0xe8, 0xce, 0xfb, 0xff, 0xff, 0x8b, 0xf0, 0xe8});
+    Plant(0x5bfa00, {0x83, 0xec, 0x20, 0xa1, 0x1c, 0xe0, 0x0d, 0x01});
+    Plant(0x5bfac4, {0xe8, 0x27, 0x69, 0xf7, 0xff, 0x8b, 0x15, 0x10});
+    Plant(0x5363f0, {0x51, 0xa1, 0x1c, 0xf5, 0x15, 0x01, 0x85, 0xc0});
+    Plant(0x5bfc5e, {0x8d, 0x5f, 0x46, 0xb8, 0x56, 0x55, 0x55, 0x55});
+    auto runs = [](DWORD at, const void *target) {
+        const BYTE *code = reinterpret_cast<const BYTE *>(at + g_imageShift);
+        DWORD to = 0;
+        std::memcpy(&to, code + 1, 4);
+        return code[0] == 0xe8 && to + reinterpret_cast<DWORD>(code + 5) == reinterpret_cast<DWORD>(target);
+    };
+    BYTE *call = reinterpret_cast<BYTE *>(0x5bfc4f + g_imageShift);
+    const BYTE other[8] = {0xe8, 0x4c, 0x86, 0xf6, 0xff, 0x8b, 0x4c, 0x25};
+    std::memcpy(call, other, sizeof(other));
+    Check(!emperor::game_menu::AttachLines() && std::memcmp(call, other, sizeof(other)) == 0 &&
+              *reinterpret_cast<BYTE *>(0x5bfc5e + g_imageShift) == 0x8d &&
+              !runs(0x5bfe2d, reinterpret_cast<void *>(&emperor::game_menu::BoxDraw)),
+          "... and it is left as it is");
+    call[7] = 0x24; // the game's: call text_draw_centered; mov ecx, [esp + 0x58]
+    const bool attached = emperor::game_menu::AttachLines();
+    const BYTE *after = reinterpret_cast<const BYTE *>(0x5bfc63 + g_imageShift);
+    Check(attached && call[5] == 0x8b && call[6] == 0x4c && call[7] == 0x24 &&
+              runs(0x5bfc4f, reinterpret_cast<void *>(&emperor::game_menu::BoxText)) &&
+              runs(0x5bfe2d, reinterpret_cast<void *>(&emperor::game_menu::BoxDraw)) &&
+              runs(0x5bfac4, reinterpret_cast<void *>(&emperor::game_menu::BoxPanel)) &&
+              runs(0x5bfc5e, reinterpret_cast<void *>(&emperor_box_buttons)) && after[0] == 0x90 && after[1] == 0x90 &&
+              after[2] == 0x90,
+          "... the known ones: they run ours, the code after them as it was");
+    Thunk(0x5bfa00, reinterpret_cast<void *>(&FakeBoxDrawR));
+    Thunk(0x5363f0, reinterpret_cast<void *>(&FakePanelR));
+    emperor::game_menu::OkBox("Title", "The first\nThe second");
+    Check(g_drawnR == "50:The first|66:The second|", "... and both lines are drawn");
+}
+
+// The game's own modal_dialog_draw, run from a copy of the player's Emperor.exe (TEST_RESTORE_EXE): everything it draws
+// goes through these seven functions, so the same calls with the same numbers are the same picture.
+constexpr DWORD kBoxCode = 0x5bfa00, kBoxCodeEnd = 0x5bfdd4, aBoxButtons = 0x85e900, aBoxDone = 0x13f8090,
+                aBoxChoice = 0x13f8094;
+std::string g_callsX;
+void LogX(const char *what, std::initializer_list<int> numbers)
+{
+    g_callsX += what;
+    for (int n : numbers) {
+        g_callsX += " " + std::to_string(n);
+    }
+    g_callsX += "\n";
+}
+void __cdecl PanelX(int x, int y, int columns, int rows, int a, int b) { LogX("panel", {x, y, columns, rows, a, b}); }
+void __cdecl TitlePanelX(int x, int y, int columns, int rows, int a, int b) { LogX("title", {x, y, columns, rows, a, b}); }
+void __cdecl TextX(const char *text, int x, int y, int width, int font, int color, int flag)
+{
+    LogX(text, {x, y, width, font, color, flag});
+}
+void __cdecl ButtonX(int a, int x, int y, int width, int height, int color, int b, int c)
+{
+    LogX("button", {a, x, y, width, height, color, b, c});
+}
+void __cdecl ButtonTextX(int group, int index, int x, int y, int width, int font, int color, int a, int b)
+{
+    LogX("button text", {group, index, x, y, width, font, color, a, b});
+}
+int __cdecl WidthX(const char *text, int font) { return static_cast<int>(std::strlen(text)) * (font == 0x1e1c ? 13 : 7); }
+int __fastcall ImageIdX(void *, void *, int id) { return id; }
+
+// What the game's file has at these addresses. False: another file.
+bool ReadExe(const char *path, DWORD first, DWORD end, std::vector<BYTE> *out)
+{
+    std::vector<BYTE> f;
+    if (FILE *in = std::fopen(path, "rb")) {
+        std::fseek(in, 0, SEEK_END);
+        f.resize(static_cast<size_t>(std::ftell(in)));
+        std::fseek(in, 0, SEEK_SET);
+        f.resize(std::fread(f.data(), 1, f.size(), in));
+        std::fclose(in);
+    }
+    if (f.size() < 0x1000) {
+        return false;
+    }
+    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(
+        f.data() + reinterpret_cast<const IMAGE_DOS_HEADER *>(f.data())->e_lfanew);
+    const IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++s) {
+        const DWORD from = nt->OptionalHeader.ImageBase + s->VirtualAddress;
+        if (first >= from && end <= from + s->SizeOfRawData && s->PointerToRawData + (end - from) <= f.size()) {
+            const BYTE *at = f.data() + s->PointerToRawData + (first - from);
+            out->assign(at, at + (end - first));
+            return true;
+        }
+    }
+    return false;
+}
+
+// One drawing: the calls, the buttons' places for the mouse, how many buttons and the one it says was clicked.
+std::string DrawX(bool ours, const char *title, const char *text, int buttons, int width, int height)
+{
+    At<int>(aScreenW) = width;
+    At<int>(aScreenH) = height;
+    std::memset(const_cast<BYTE *>(&At<BYTE>(aBoxButtons)), 0, 3 * 0x1c);
+    At<BYTE>(aBoxDone) = 1;
+    At<int>(aBoxChoice) = 0;
+    g_callsX.clear();
+    const auto game = reinterpret_cast<int(__cdecl *)(const char *, const char *, int)>(kBoxCode + g_imageShift);
+    const int r = ours ? emperor::game_menu::BoxDraw(title, text, buttons) : game(title, text, buttons);
+    LogX("answer", {r, At<int>(0x13f8098)});
+    for (int b = 0; b < 3; ++b) {
+        const DWORD at = aBoxButtons + static_cast<DWORD>(b) * 0x1c;
+        LogX("place", {At<short>(at), At<short>(at + 2), At<short>(at + 4), At<short>(at + 6)});
+    }
+    return g_callsX;
+}
+
+int __cdecl LinesBoxX(const char *title, const char *text, int buttons)
+{
+    DrawX(true, title, text, buttons, 1024, 768);
+    return 1;
+}
+
+// Letters as wide as the player's own fonts have them (text_get_width 0x527a80): China_Fonts.sg3 beside the pack, the
+// letters' table 0x8549ac of Emperor.exe.
+core::assets::Sg3Pack g_fontsX;
+std::vector<BYTE> g_lettersX;
+int __cdecl FontWidthX(const char *text, int font)
+{
+    const bool title = font == 0x1e1c;
+    int width = 0;
+    for (; *text; ++text) {
+        const BYTE c = static_cast<BYTE>(*text);
+        int w = 0, h = 0;
+        if (c == ' ') {
+            width += title ? 10 : 6;
+        }
+        else if (g_lettersX[c] && g_fontsX.Size(g_fontsX.GroupFirst(font - 0x1e00) + g_lettersX[c] - 1, &w, &h)) {
+            width += w + (title ? 1 : 0);
+        }
+    }
+    return width;
+}
+
+// Our texts in the game's box, laid out and drawn by the game's code: no box wider than a screen of 800 has room for.
+void BoxWidths(const char *exe)
+{
+    namespace text = core::options::menu_text;
+    namespace word = core::ui::notice;
+    constexpr int kWidest = 780;
+    const char *pack = std::getenv("TEST_RESTORE_PACK");
+    std::string fonts = pack ? pack : "";
+    const size_t slash = fonts.find_last_of("\\/");
+    wchar_t path[MAX_PATH] = L"";
+    fonts = slash == std::string::npos ? "" : fonts.substr(0, slash + 1) + "China_Fonts.sg3";
+    MultiByteToWideChar(CP_ACP, 0, fonts.c_str(), -1, path, MAX_PATH);
+    if (fonts.empty() || !ReadExe(exe, 0x8549ac, 0x8549ac + 256, &g_lettersX) || !g_fontsX.Open(path)) {
+        std::printf("  the boxes' widths: SKIPPED (no China_Fonts.sg3 beside TEST_RESTORE_PACK)\n");
+        return;
+    }
+    Thunk(0x527a80, reinterpret_cast<void *>(&FontWidthX));
+    struct {
+        const char *what, *title, *text;
+    } const boxes[] = {
+        {"a mission whose city is missing", text::kMissionCant, text::kMissionMissingCity},
+        {"a mission whose city is damaged", text::kMissionCant, text::kMissionDamagedCity},
+        {"a city not kept", text::kCityNotKeptTitle, text::kCityNotKept},
+        {"a city not kept, the game to be started again", text::kCityNotKeptTitle, text::kCityNotKeptRestart},
+        {"a save that is damaged", text::kMissionCant, word::kSaveDamaged},
+        {"a save not read before the game is started again", text::kMissionCant, word::kSaveRestart},
+    };
+    for (const auto &b : boxes) {
+        emperor::game_menu::OkBox(b.title, b.text);
+        int x = 0, y = 0, columns = 0, rows = 0;
+        std::sscanf(g_callsX.c_str(), "panel %d %d %d %d", &x, &y, &columns, &rows);
+        std::printf("  %4d x %d  %s\n", columns * 16, rows * 16, b.what);
+        Check(columns > 0 && columns * 16 <= kWidest && x >= (1024 - kWidest) / 2, "... the box is not too wide");
+    }
+}
+
+void BoxOfTheGame()
+{
+    const char *exe = std::getenv("TEST_RESTORE_EXE");
+    std::vector<BYTE> code;
+    if (!exe || !*exe || !ReadExe(exe, kBoxCode, kBoxCodeEnd, &code)) {
+        std::printf("  the game's own box, its code run: SKIPPED (TEST_RESTORE_EXE is not set to an Emperor.exe)\n");
+        return;
+    }
+    BYTE *to = const_cast<BYTE *>(&At<BYTE>(kBoxCode));
+    std::memcpy(to, code.data(), code.size());
+    Plant(0x5bfe2d, {0xe8, 0xce, 0xfb, 0xff, 0xff, 0x8b, 0xf0, 0xe8});
+    Plant(0x5363f0, {0x51, 0xa1, 0x1c, 0xf5, 0x15, 0x01, 0x85, 0xc0});
+    // Its addresses, which stand in the copy: moved as the copy is, once ours is attached (that compares the bytes).
+    auto move = [&] {
+        for (size_t i = 0; i + 4 <= code.size(); ++i) {
+            DWORD v = 0;
+            std::memcpy(&v, code.data() + i, 4);
+            for (DWORD known : {0x10de01cu, 0x10de018u, 0x10de010u, 0x10de014u, 0x13f8098u, 0x13f8090u, 0x13f8094u,
+                                0xa599fcu, 0x85e902u, 0x5bfdc0u, 0x5bfb05u, 0x5bfb2bu, 0x5bfb61u, 0x5bfb98u, 0x5bfbc2u}) {
+                if (v == known) {
+                    v += g_imageShift;
+                    std::memcpy(to + i, &v, 4);
+                    i += 3;
+                    break;
+                }
+            }
+        }
+        FlushInstructionCache(GetCurrentProcess(), to, code.size());
+        Thunk(0x5363f0, reinterpret_cast<void *>(&PanelX));
+        Thunk(0x5362b0, reinterpret_cast<void *>(&TitlePanelX));
+        Thunk(0x5282a0, reinterpret_cast<void *>(&TextX));
+        Thunk(0x5360d0, reinterpret_cast<void *>(&ButtonX));
+        Thunk(0x535f50, reinterpret_cast<void *>(&ButtonTextX));
+        Thunk(0x527a80, reinterpret_cast<void *>(&WidthX));
+        Thunk(0x408170, reinterpret_cast<void *>(&ImageIdX));
+    };
+    auto all = [](bool ours) {
+        std::string s;
+        for (int buttons : {0, 1, 2, 3, 4, 5, 6, 0x24}) {
+            for (const char *text : {"Do you wish to leave the current game?", "No", "A text a good deal wider than its title is"}) {
+                s += DrawX(ours, "Exit Game", text, buttons, 1024, 768) + DrawX(ours, "Exit Game", text, buttons, 2561, 1441);
+            }
+        }
+        return s;
+    };
+    move();
+    const std::string before = all(false);
+    Check(before.find("panel 369 334 18 7 ") != std::string::npos && before.find("answer 6 2\n") != std::string::npos,
+          "the game's own box, its code run: drawn, the answer Yes of two buttons");
+    std::memcpy(to, code.data(), code.size());
+    Plant(0x5363f0, {0x51, 0xa1, 0x1c, 0xf5, 0x15, 0x01, 0x85, 0xc0});
+    const bool attached = emperor::game_menu::AttachLines();
+    move();
+    Check(attached && to[0x5bfc5e - kBoxCode] == 0xe8 && all(true) == before,
+          "... with ours attached: every call of every kind of box, the buttons' places and the answer the same");
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&LinesBoxX));
+    emperor::game_menu::OkBox("Title", "The first\nA second line that is the wider one");
+    // The box's top at 334: the panel of 8 rows, the lines at 384 and 400, the button from 420 to 445.
+    auto has = [](const char *s) { return g_callsX.find(s) != std::string::npos; };
+    Check(has(" 334 ") && has(" 8 0 0\n") && has(" 384 ") && has(" 400 ") && !has(" 382 "), "... a text of two lines: higher");
+    // Left, top, right, bottom.
+    Check(has("button 0 465 420 95 25 ") && has("place 465 420 560 445\n"),
+          "... the mouse finds its button where it is drawn");
+    Check(DrawX(true, "Exit Game", "No", 4, 1024, 768) == DrawX(false, "Exit Game", "No", 4, 1024, 768),
+          "... the game's next box as before");
+    BoxWidths(exe);
+}
+
 int __cdecl FakeOkBoxR(const char *title, const char *text, int buttons)
 {
     ++g_boxesR;
@@ -4240,6 +4577,11 @@ int __cdecl FakeOkBoxR(const char *title, const char *text, int buttons)
     g_modal.title = title;
     g_modal.text = text;
     g_modal.buttons = buttons;
+    if (g_drawsR) {
+        g_linesR.clear();
+        emperor::game_menu::BoxText(text, 10, 48, 500, 7, 0, 0);
+        g_modal.text = g_linesR;
+    }
     return 1;
 }
 
@@ -4498,6 +4840,233 @@ void SaveRefused()
     DeleteFileA(kGoodFile);
 }
 
+// A mission left at its briefing whose city, of an earlier mission, is not there or not read: the game clears the city,
+// gets no file and goes to the campaign menu (0x42e6a0's answer 0 at 0x42f2fc).
+int __fastcall FakeOpenNoneR(void *, void *, const char *, DWORD, void *)
+{
+    return 0;
+}
+
+const char *g_linkedPathR = nullptr;
+
+int __cdecl FakeMissionBeginR()
+{
+    DWORD file[4] = {};
+    return emperor::save_svx::OpenLinkedForTest(file, nullptr, g_linkedPathR, 0, nullptr);
+}
+
+void BriefingR(const char *path)
+{
+    AtScreenR(0x35);
+    g_linkedPathR = path;
+    core::output::g_captionNotices = g_boxesR = 0;
+    if (!emperor::save_svx::MissionBeginForTest(0x42f2fc)) {
+        At<unsigned char>(aScreenR) = 0x30;
+    }
+}
+
+void PassesR(int frames)
+{
+    for (int i = 0; i < frames; ++i) {
+        emperor::save_window::OnLoop();
+        emperor::save_window::OnLoop(); // more passes than frames
+        At<int>(0x10de418) = At<int>(0x10de418) + 1;
+    }
+}
+
+void MissionNoCity()
+{
+    namespace text = core::options::menu_text;
+    const char *const kDamaged = "test_restore_city.svc", *const kDat = "test_restore_city.dat";
+    int &notices = core::output::g_captionNotices;
+    emperor::save_svx::SetForTest(true, true, true);
+    g_drawsR = true;
+    emperor::game_menu::SetLinesForTest(true);
+    Thunk(0x5282a0, reinterpret_cast<void *>(&FakeTextCenteredR));
+    Thunk(0x42e6a0, reinterpret_cast<void *>(&FakeMissionBeginR));
+    Thunk(0x447c90, reinterpret_cast<void *>(&FakeOpenNoneR));
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&FakeOkBoxR));
+    Thunk(0x527a80, reinterpret_cast<void *>(&FakeMenuTextWidth));
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeImageGetId));
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeTextR));
+    emperor::options_original::AttachForTest();
+    emperor::save_window::SetBoxForTest(true);
+    DeleteFileA(kDamaged);
+    DeleteFileA(kDat);
+
+    BriefingR(kDat);
+    PassesR(3);
+    Check(g_boxesR == 0 && At<unsigned char>(aScreenR) == 0x30, "a mission without its city: the menu is drawn first");
+    PassesR(1);
+    Check(g_boxesR == 1 && g_screenAtBoxR == 0x30 && SaysR(g_modal.title, text::kMissionCant) &&
+              SaysR(g_modal.text, text::kMissionMissingCity) && g_modal.buttons == 0 && notices == 0,
+          "... then the game's box says that the mission does not start, and why");
+    PassesR(5);
+    Check(g_boxesR == 1, "... once");
+
+    if (FILE *f = std::fopen(kDamaged, "wb")) {
+        std::fwrite("\0\0\0\0", 1, 4, f);
+        std::fwrite(emperor::save_preview::kSvxMark, 1, 8, f);
+        std::fclose(f);
+    }
+    // The reason is held for the box only when the start of a mission is hooked.
+    emperor::save_svx::Originals o;
+    o.missionBegin = &FakeMissionBeginR;
+    emperor::save_svx::SetOriginalsForTest(o);
+    BriefingR(kDat);
+    PassesR(4);
+    Check(g_boxesR == 1 && SaysR(g_modal.title, text::kMissionCant) &&
+              SaysR(g_modal.text, text::kMissionDamagedCity) && notices == 0,
+          "a mission whose city is damaged: the reason in the box, no notice");
+    BriefingR(kDat);
+    PassesR(1);
+    At<unsigned char>(aScreenR) = 0x01;
+    PassesR(5);
+    Check(g_boxesR == 0 && notices == 1, "... the menu left before the box: a notice in the city");
+    emperor::save_window::SetBoxForTest(false);
+    BriefingR(kDat);
+    PassesR(5);
+    Check(g_boxesR == 0 && notices == 1, "... the box not the known one: a notice");
+    DeleteFileA(kDamaged);
+    BriefingR(kDat);
+    PassesR(5);
+    Check(g_boxesR == 0 && notices == 0, "... and for a missing one nothing, as the game");
+    emperor::save_window::SetBoxForTest(true);
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&FaultingOkBoxR));
+    BriefingR(kDat);
+    PassesR(4);
+    Check(At<unsigned char>(aScreenR) == 0x30 && At<char>(aRedrawR) == 1, "an error in the box: still at the menu");
+    emperor::save_svx::ForgetForTest();
+}
+
+// A mission won at the score screen (0x42), its city not written.
+int __cdecl NoSaveR(const char *) { return 1; }
+int __fastcall FakeIsMultiR(void *, void *) { return 1; }
+void WinR()
+{
+    AtScreenR(0x42);
+    core::output::g_captionNotices = g_boxesR = 0;
+    emperor::save_svx::Save("test_restore_city.dat", 0x55e95e, &NoSaveR);
+}
+
+void CityNotKept()
+{
+    namespace text = core::options::menu_text;
+    int &notices = core::output::g_captionNotices;
+    emperor::save_svx::SetForTest(true, true, false); // no save is written in this run
+    g_drawsR = true;
+    emperor::game_menu::SetLinesForTest(true);
+    Thunk(0x5282a0, reinterpret_cast<void *>(&FakeTextCenteredR));
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&FakeOkBoxR));
+    Thunk(0x527a80, reinterpret_cast<void *>(&FakeMenuTextWidth));
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeImageGetId));
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeTextR));
+    emperor::options_original::AttachForTest();
+    emperor::save_window::SetBoxForTest(true);
+
+    WinR();
+    PassesR(5);
+    Check(g_boxesR == 0 && notices == 0, "a city not kept: nothing over the score screen, which goes away");
+    At<unsigned char>(aScreenR) = 0x35;
+    PassesR(3);
+    Check(g_boxesR == 0, "... the next mission's briefing is drawn first");
+    PassesR(1);
+    Check(g_boxesR == 1 && g_screenAtBoxR == 0x35 && SaysR(g_modal.title, text::kCityNotKeptTitle) &&
+              SaysR(g_modal.text, text::kCityNotKeptRestart) && g_modal.buttons == 0 && notices == 0,
+          "... then the game's box says so, and to start the game again: nothing is saved in this run");
+    PassesR(5);
+    Check(g_boxesR == 1, "... once");
+    // The game's own way, taken here because ours needs a whole game; it does not save either (NoSaveR).
+    emperor::save_svx::SetForTest(true, false, true);
+    Thunk(0x408ac0, reinterpret_cast<void *>(&FakeSessionS));
+    Thunk(0x4fae50, reinterpret_cast<void *>(&FakeIsMultiR));
+    WinR();
+    At<unsigned char>(aScreenR) = 0x30;
+    PassesR(4);
+    Check(g_boxesR == 1 && g_screenAtBoxR == 0x30 && SaysR(g_modal.text, text::kCityNotKept),
+          "a city not kept: at the campaign menu too; only this save failed: no word of starting again");
+    WinR();
+    At<unsigned char>(aScreenR) = 0x35;
+    PassesR(1);
+    At<unsigned char>(aScreenR) = 0x01;
+    PassesR(5);
+    Check(g_boxesR == 0 && notices == 1, "a city not kept: a city before the box: a notice there");
+    emperor::save_window::SetBoxForTest(false);
+    WinR();
+    PassesR(5);
+    Check(g_boxesR == 0 && notices == 1, "a city not kept: the box not the known one: a notice");
+    emperor::save_window::SetBoxForTest(true);
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&FaultingOkBoxR));
+    WinR();
+    At<unsigned char>(aScreenR) = 0x35;
+    PassesR(4);
+    Check(At<unsigned char>(aScreenR) == 0x35 && At<char>(aRedrawR) == 1 && notices == 1,
+          "a city not kept: an error in the box: still at the briefing, and a notice");
+    emperor::save_svx::SetForTest(true, true, true);
+}
+
+// The mode follows the briefing's picture up to half a second late: the box opens over the picture in its own mode.
+void CityNotKeptMode()
+{
+    emperor::save_svx::SetForTest(true, true, false);
+    g_drawsR = true;
+    emperor::game_menu::SetLinesForTest(true);
+    Thunk(0x5282a0, reinterpret_cast<void *>(&FakeTextCenteredR));
+    Thunk(0x5bfe60, reinterpret_cast<void *>(&FakeOkBoxR));
+    Thunk(0x527a80, reinterpret_cast<void *>(&FakeMenuTextWidth));
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeImageGetId));
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeTextR));
+    emperor::options_original::AttachForTest();
+    emperor::save_window::SetBoxForTest(true);
+    core_config c = Config1920();
+    emperor::resolution::InstalledForTest(&c);
+    At<int>(aScreenW) = 1024;
+    At<int>(aScreenH) = 768;
+    auto city = [] {
+        Sleep(520);
+        At<unsigned char>(aScreenR) = 0x01;
+        emperor::resolution::OnLoop(); // the city's resolution, just now
+        WinR();
+        At<unsigned char>(aScreenR) = 0x35;
+        core::display::resolution::EnterFrontEnd(21);
+    };
+    auto passes = [](int n) {
+        for (int i = 0; i < n; ++i) {
+            PassesR(1);
+            emperor::resolution::OnLoop();
+        }
+    };
+    city();
+    Check(At<int>(aScreenW) == 1920, "a city not kept, the mode: won at 1920x1080");
+    passes(10);
+    Check(g_boxesR == 0 && At<int>(aScreenW) == 1920, "... the briefing not in its own mode yet: no box over it");
+    Sleep(520);
+    passes(1);
+    Check(g_boxesR == 0 && At<int>(aScreenW) == 1024, "... the mode follows");
+    passes(3);
+    Check(g_boxesR == 0, "... the picture is drawn in it first");
+    passes(2);
+    Check(g_boxesR == 1 && g_screenAtBoxR == 0x35, "... then the box");
+    city();
+    PassesR(10); // the game refuses the change: the mode stays
+    Check(g_boxesR == 0 && core::display::resolution::SwitchDue(), "... a mode that does not follow: waited for");
+    Sleep(2050);
+    PassesR(4);
+    Check(g_boxesR == 1, "... not without end: the box all the same");
+    emperor::save_svx::SetForTest(true, true, true);
+}
+
+// Ours are not read in this run (a fault, a hook missing): still listed, and a load says to start the game again.
+void SaveWindowReaderOff()
+{
+    emperor::save_svx::SetForTest(true, true, true);
+    emperor::save_svx::ReadingOffForTest();
+    const core::options::save_host::SaveGame &g = emperor::save_window::GameForTest();
+    Check(!emperor::save_svx::Reading() && g.otherExtension && std::string(g.otherExtension) == ".svx" && g.classify &&
+              g.chosen && g.refused,
+          "save window: our reader off when the window is made: .svx listed all the same");
+}
+
 void SaveWindowSavOnly()
 {
     const core::options::save_host::SaveGame &g = emperor::save_window::GameForTest();
@@ -4754,6 +5323,8 @@ const Scenario kScenarios[] = {
     {"save_window_sav_only", &SaveWindowSavOnly}, {"save_window_ours", &SaveWindowOurs},
     {"save_window_export", &SaveWindowExport}, {"save_refused", &SaveRefused},
     {"save_refused_start_box_fault", &SaveRefusedStartBoxFault},
+    {"save_window_reader_off", &SaveWindowReaderOff}, {"mission_no_city", &MissionNoCity},
+    {"city_not_kept", &CityNotKept}, {"city_not_kept_mode", &CityNotKeptMode}, {"box_lines", &BoxLines}, {"box_of_the_game", &BoxOfTheGame},
     {"attach_gives_up", &AttachGivesUpGames}, {"attach_gives_up_ours", &AttachGivesUpOurs},
     {"smoke_actions", &SmokeActions}, {"save_at_day", &SaveAtDay}, {"deterministic_run", &DeterministicRun},
     {"deterministic_trace", &DeterministicTrace}, {"long_uptime", &LongUptime},

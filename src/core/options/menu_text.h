@@ -17,6 +17,12 @@ extern const char *const kReplayCant, *const kReplayMissingFile, *const kReplayM
 
 // The red first line of the tooltips of a setting marked "*".
 extern const char *const kRestartTip;
+// A mission of a campaign does not start: the box's title, and its text when the file of the city it starts with is not
+// there or damaged (else why it cannot be read). '\n': the box's second line (both boxes here).
+extern const char *const kMissionCant, *const kMissionMissingCity, *const kMissionDamagedCity;
+// A mission was won and its city could not be written for a later one: the box's title and text; Restart: nor would it
+// be before the game is started again.
+extern const char *const kCityNotKeptTitle, *const kCityNotKept, *const kCityNotKeptRestart;
 
 // The game's Options menu and the main menu's button that open the window; the File menu's screenshot items.
 extern const char *const kMenuGeneral, *const kMenuVideo, *const kMenuAudio, *const kMainMenuOptions, *const kMenuHotkeys;

@@ -30,7 +30,8 @@ void SetBoxForTest(bool box);          // as Attach found the game's box with OK
 void ResumeForTest();                  // the hook of the campaign menu's "Resume Campaign" button
 
 // The start of each game loop pass: a chosen name handed to the game; a save of the command line that was refused
-// brings the reason in the game's box, then the main menu.
+// brings the reason in the game's box, then the main menu; a mission that did not start, because the city of an earlier
+// one could not be read, the reason at the campaign menu.
 void OnLoop();
 
 } // namespace emperor::save_window

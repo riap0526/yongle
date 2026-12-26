@@ -1205,6 +1205,47 @@ template <int kCallee, int kCaller> __attribute__((noinline)) int __cdecl FrameC
     return FrameCallerBody<kCallee, kCaller, 60>(reinterpret_cast<volatile u32 *>(__builtin_dwarf_cfa()), a);
 }
 
+// A callee given a list and its number of entries (BufferArg::countArg): it returns the number alone, so that only
+// the record of the entry can tell what the list held.
+enum FrameList {
+    kListSame,
+    kListLast,  // something else in the last entry
+    kListPast,  // something else right after the last entry
+    kListMore,  // another number of entries, the result the same
+    kListNone,  // no entries
+};
+__attribute__((noinline)) int __cdecl FrameListOrig(volatile u32 *list, int n)
+{
+    (void)list;
+    return n;
+}
+__attribute__((noinline)) int __cdecl FrameListOurs(volatile u32 *list, int n)
+{
+    Branch(0);
+    (void)list;
+    return n;
+}
+using FrameListFn = int(__cdecl *)(volatile u32 *, int);
+volatile FrameListFn g_frameList = &FrameListOrig;
+template <int kKind, int kDeep> int FrameListBody(int a)
+{
+    volatile u32 cells[kDeep + 3];
+    cells[0] = 5u;
+    cells[1] = kKind == kListLast ? 6u : 7u;
+    cells[2] = kKind == kListPast ? 8u : 9u;
+    const int n = kKind == kListNone ? 0 : kKind == kListMore ? 3 : 2;
+    return g_frameList(&cells[0], n) - n + a;
+}
+template <int kKind> __attribute__((noinline)) int __cdecl FrameListCallerOrig(int a)
+{
+    return FrameListBody<kKind, 0>(a);
+}
+template <int kKind> __attribute__((noinline)) int __cdecl FrameListCallerOurs(int a)
+{
+    Branch(0);
+    return FrameListBody<kKind, 60>(a);
+}
+
 // The entry from inside another function, whose locals they are: only where that one's frame lies differs.
 __attribute__((noinline)) int __cdecl FrameMiddle(int a)
 {
@@ -3548,6 +3589,31 @@ int SelfTest()
         run("frame_undeclared", &FrameCallerOrig<kFrameWrites, kFrameTwo>, &FrameCallerOurs<kFrameWrites, kFrameTwo>,
             writes);
         Row("a local's address in an argument not declared a caller buffer: DIFFERENT", byCalls(), t);
+
+        // A list whose number of entries is another argument; the size declared is more than the caller's frame.
+        const Replaced *list = Reg("frame_list", &FrameListOrig, reinterpret_cast<const void *>(&FrameListOurs),
+                                   Cdecl(2), Kind::kStateful, {}, 0xffffffffu, 1);
+        o.alsoRegistered = {list};
+        o.bufferArgs = {{"frame_list", 0, 16000, nullptr, false, 1, 4}};
+        run("list_same", &FrameListCallerOrig<kListSame>, &FrameListCallerOurs<kListSame>, list);
+        Row("a list of the caller's locals, its length another argument: SAME, counted",
+            v.kind == Verdict::kSame && counted("list_same", "frame_list"), t);
+        run("list_last", &FrameListCallerOrig<kListSame>, &FrameListCallerOurs<kListLast>, list);
+        Row("  ... something else in its last entry: DIFFERENT, by the record alone", byCalls(), t);
+        run("list_past", &FrameListCallerOrig<kListSame>, &FrameListCallerOurs<kListPast>, list);
+        Row("  ... something else right after its last entry: SAME, counted",
+            v.kind == Verdict::kSame && counted("list_past", "frame_list"), t);
+        run("list_more", &FrameListCallerOrig<kListSame>, &FrameListCallerOurs<kListMore>, list);
+        Row("  ... another number of entries: DIFFERENT, by the record alone", byCalls(), t);
+        run("list_none", &FrameListCallerOrig<kListNone>, &FrameListCallerOurs<kListNone>, list);
+        Row("  ... no entries: the whole size counts, DIFFERENT", byCalls(), t);
+        o.bufferArgs = {{"frame_list", 0, 16000, nullptr}};
+        run("list_whole", &FrameListCallerOrig<kListSame>, &FrameListCallerOurs<kListSame>, list);
+        Row("  ... its length not declared: DIFFERENT", byCalls(), t);
+        o.bufferArgs = {{"frame_list", 0, 16000, nullptr, false, 2, 4}};
+        run("list_bad", &FrameListCallerOrig<kListSame>, &FrameListCallerOurs<kListSame>, list);
+        Row("  ... its length an argument it does not have: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "number of entries is no other argument"), t);
 
         // this a copy on the caller's stack.
         const Replaced *object = Reg("frame_object", &ObjectCalleeOrig, reinterpret_cast<const void *>(&ObjectCalleeOurs),

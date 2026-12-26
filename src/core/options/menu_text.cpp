@@ -15,6 +15,21 @@ const char *const kReplayMissingCity =
     "This mission starts with your city from an earlier mission, but its save is missing.";
 
 const char *const kRestartTip = "Takes effect after the game is restarted.";
+const char *const kMissionCant = "Can't start this mission";
+const char *const kMissionMissingCity =
+    "This mission starts with your city from an earlier mission, but its save is missing.\n"
+    "Load a save or autosave from before you won that mission, and win it again.";
+const char *const kMissionDamagedCity =
+    "This mission starts with your city from an earlier mission, but its save is damaged.\n"
+    "Load a save or autosave from before you won that mission, and win it again.";
+const char *const kCityNotKeptTitle = "Couldn't save this city for a later mission";
+const char *const kCityNotKept =
+    "A later mission may start with this city. Your own saves are fine.\n"
+    "Load a save or autosave from before you won, and win this mission again.";
+const char *const kCityNotKeptRestart =
+    "A later mission may start with this city. Your earlier saves are fine,\n"
+    "but saving won't work until you restart the game.\n"
+    "After that, load a save or autosave from before you won, and win this mission again.";
 const char *const kMenuGeneral = "General Settings";
 const char *const kMenuVideo = "Video";
 const char *const kMenuAudio = "Audio";

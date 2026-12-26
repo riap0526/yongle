@@ -94,9 +94,9 @@ void EndOurWriting();
 // The shift test stores and reads the route items with 4,000 records; a save inside a file of ours always has the
 // game's 1,000. true: the game's sizes until false. Nothing without the shift test.
 void RouteItemsAsTheGame(bool on);
-// save_game_save as a run without our own format has it: the game's own save, refused (with the notice) for a city past
+// save_game_save as a run without our own format has it: the game's own save, refused (with this notice) for a city past
 // the game's counts.
-int SaveAsTheGame(int(__cdecl *game)(const char *), const char *path);
+int SaveAsTheGame(int(__cdecl *game)(const char *), const char *path, const char *refused);
 
 // The shift test (only with the capped variant, only when the environment asks for it: IMPRESSIONS_LIMIT_SHIFT =
 // "<buildings K>,<figures K>,<routes K>"): the city was saved by a tool with every building, figure and route number

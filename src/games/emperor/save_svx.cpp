@@ -4,6 +4,7 @@
 #include "core/diag/guard.h"
 #include "core/hook/limit_table.h"
 #include "core/log.h"
+#include "core/options/zlib_inflate.h"
 #include "core/save/autosave.h"
 #include "core/save/replace.h"
 #include "core/save/svx.h"
@@ -103,11 +104,32 @@ constexpr int kRecordCount = 232;
 // The return addresses of save_game_save's callers that matter: the player's save (0x401b74) and the city kept for the
 // next mission (0x55e959). The others write a fixed name (the autosaves, 0x53589f).
 constexpr DWORD kPlayerSave = 0x401b79, kLinkedSave = 0x55e95e;
+// Where the start of a mission returns to when its briefing (screen 0x35) was left by the button: on al 0 the game goes
+// to the campaign menu (0x42f300) without a word. Open Play starts one too (0x586be8) and throws on al 0.
+constexpr DWORD kBriefingBegin = 0x42f2fc;
+
+// The campaign's record (0x9d09c0), as the game reads it for the name of a mission's city file (0x43b500): ten missions
+// of 0x164 bytes (+0xc its number from 1, +0x54 is 3 in the last one); ten map names of 260 bytes; ten bytes, 1: the
+// mission has a map of its own; ten bytes, the mission whose city another one goes on with (both from 0).
+constexpr int kMissions = 10;
+struct MissionRecord {
+    BYTE pad0[0xc];
+    int number;
+    BYTE pad10[0x44];
+    int kind;
+    BYTE pad58[0x164 - 0x58];
+};
+static_assert(sizeof(MissionRecord) == 0x164);
+const Var<MissionRecord> kMissionRecords{0x9d0c30};
+const Var<char[260]> kMissionMaps{0xa4db84};
+const Var<BYTE> kMissionOwnMap{0xa4e5ac}, kMissionFrom{0xa4e5c0};
+const Var<char> kMission{0x10de118}; // campaign_index: the one played, from 0
 
 constexpr size_t kMostFile = 512u * 1024 * 1024;
 constexpr uint32_t kSectionRecords = 4000;
 
 core::diag::Feature g_feature{"saves as .svx: written and read (games/emperor/save_svx)"};
+core::diag::Feature g_menuFeature{"saves as .svx: counted for the campaign menu (games/emperor/save_svx)"};
 core::diag::Feature g_repairFeature{"saves as .svx: the records freed by an unfinished save made again "
                                     "(games/emperor/save_svx)"};
 
@@ -121,6 +143,7 @@ using Text_fn = const char *(__cdecl *)();
 Originals g_o;
 
 bool g_on = false, g_larger = false, g_writable = true;
+bool g_finds = false; // the game's look for the file to load finds ours: the save window may list them
 bool g_lastFailed = false;
 save_preview::Walk_fn g_walk = &save_walk::Walk;
 std::string g_chosen; // the save window's choice for the next load
@@ -218,6 +241,74 @@ namespace {
 
 // ---- Writing ----
 
+// Every block of the game's container unpacks to the length it says, with zlib's sum (Adler-32, the last four bytes,
+// high byte first), which the decoder does not look at.
+bool Unpacks(const std::vector<unsigned char> &d)
+{
+    size_t end = 0;
+    std::string why;
+    if (!ContainerEnd(d.data(), d.size(), &end, &why)) {
+        return false;
+    }
+    std::vector<unsigned char> out(0x8000); // the most a block holds (ContainerEnd)
+    for (size_t pos = 4; pos < end;) {
+        const uint32_t packed = U32(d.data() + pos + 4), unpacked = U32(d.data() + pos + 8);
+        const unsigned char *z = d.data() + pos + 12, *sum = z + packed - 4;
+        if (core_zlib_inflate(z, static_cast<int>(packed), out.data(), static_cast<int>(out.size())) !=
+            static_cast<int>(unpacked)) {
+            return false;
+        }
+        uint32_t a = 1, b = 0;
+        for (uint32_t i = 0; i < unpacked; ++i) {
+            a = (a + out[i]) % 65521;
+            b = (b + a) % 65521;
+        }
+        if ((b << 16 | a) != (uint32_t{sum[0]} << 24 | uint32_t{sum[1]} << 16 | uint32_t{sum[2]} << 8 | sum[3])) {
+            return false;
+        }
+        pos += 12 + packed;
+    }
+    return true;
+}
+
+// Ours with every section's sum right, or the game's own with every block unpacking.
+bool Whole(const std::string &file)
+{
+    std::vector<unsigned char> d;
+    std::string why;
+    svx::File f;
+    if (!rp::ReadAll(file, kMostFile, &d, &why)) {
+        return false;
+    }
+    return svx::IsOurs(d.data(), d.size(), kMark) ? svx::Parse(d.data(), d.size(), kMark, &f, &why) != svx::Check::Damaged
+                                                  : Unpacks(d);
+}
+
+// False: the file is there under its name and could not be renamed. *said: what became of it, for the log.
+bool SetAside(const std::string &file, std::string *said)
+{
+    *said = "\"" + file + "\" ";
+    if (!rp::Exists(file)) {
+        *said += "is not there";
+        return true;
+    }
+    std::string bak = file + ".bak";
+    if (rp::Exists(bak) && !Whole(file) && Whole(bak)) {
+        bak = file + ".bad"; // the only good one stays
+    }
+    bool moved = MoveFileExA(file.c_str(), bak.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!moved && rp::Exists(bak)) { // the .bak may be the one another program holds
+        bak = file + ".bad";
+        moved = MoveFileExA(file.c_str(), bak.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    }
+    if (!moved) {
+        *said += "could not be renamed (error " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    *said += "renamed to \"" + bak + "\"";
+    return true;
+}
+
 struct WriteArgs {
     const char *path = "";
     DWORD caller = 0;
@@ -225,6 +316,7 @@ struct WriteArgs {
     core::diag::Restore *undo = nullptr;
     int result = 1;
     bool told = false; // the game showed its own message already
+    bool placed = false; // the new file is there, whatever comes after
     std::string why;
 };
 
@@ -346,18 +438,17 @@ bool WriteSteps(WriteArgs *a)
     const std::vector<unsigned char> file = svx::Build(kMark, h, sections);
     lap(&ms[3]);
     rp::Times wt;
-    if (!rp::Write(target, file, linked && files::IsOurs(target, kMark), &why, &wt)) {
+    if (!rp::Write(target, file, linked && files::IsOurs(target, kMark) && Whole(target), &why, &wt)) {
         return WriteFail(a, why);
     }
+    a->placed = true;
     at = rp::Now();
     std::string other = "none";
     if (!linked) {
         other = rp::RemoveOther(a->path, a->caller == kPlayerSave);
     }
     else if (rp::Exists(a->path)) { // the game's own, from before ours: kept beside it, never read again
-        const std::string bak = std::string(a->path) + ".bak";
-        other = MoveFileExA(a->path, bak.c_str(), MOVEFILE_REPLACE_EXISTING) ? "kept as " + bak
-                                                                              : "could not be renamed (the newer is read)";
+        SetAside(a->path, &other);
     }
     lap(&ms[4]);
     const double ours = ms[1] + ms[2] + ms[3] + wt.write + wt.flush + wt.readBack + wt.replace + ms[4];
@@ -393,9 +484,12 @@ int Write(const char *path, DWORD caller, SaveGame_fn game)
     a.game = game;
     a.undo = &undo;
     if (!core::diag::Guarded(g_feature, &WriteBody, &a, &undo)) {
-        a.result = 1;
+        a.result = a.placed ? 0 : 1; // in place it was read back before, so it is this city
         a.told = false;
         a.why = "a fault while writing it; the .svx writer is off from now on";
+        if (a.placed) {
+            core_log("larger saves: \"%s\" saved; a fault after its file was in place", path);
+        }
         const bool inGame = g_writing.inGame;
         g_writing = Writing{};
         lt::EndOurWriting();
@@ -409,7 +503,7 @@ int Write(const char *path, DWORD caller, SaveGame_fn game)
     }
     if (a.result != 0) {
         core_log("larger saves: \"%s\" NOT saved: %s; a file of that name stays as it was", path, a.why.c_str());
-        if (!a.told) {
+        if (!a.told && caller != kLinkedSave) { // (that one: TakeCityNotKept)
             notice::Post(notice::kGameNotSaved, true);
         }
         DeleteFileA((TargetOf(path, caller) + ".part").c_str());
@@ -422,11 +516,174 @@ bool Multiplayer()
     return Function<IsMulti_fn>(kIsMulti)(Function<Object_fn>(kMultiState)(), nullptr) != 0;
 }
 
-// The game's own save: never of a city past the game's counts (the player is told).
-int GameWay(const char *path, SaveGame_fn game, const char *why)
+// The game's own save: never of a city past the game's counts (the player is told refused).
+int GameWay(const char *path, SaveGame_fn game, const char *why, const char *refused)
 {
     core_log("larger saves: \"%s\" left to the game's own save: %s", path ? path : "", why);
-    return g_larger ? lt::SaveAsTheGame(game, path) : game(path);
+    const int r = g_larger ? lt::SaveAsTheGame(game, path, refused) : game(path);
+    core_log("larger saves: \"%s\" %s", path ? path : "",
+             r == 0 ? "saved by the game" : "NOT saved: the game could not open it, or the city is too large for it");
+    return r;
+}
+
+// ---- The city kept for a later mission ----
+//
+// No save has it with it, and the mission that starts with it can be several later: the file itself is all there is.
+
+// The files whose city could not be kept, while what is there under these names, an earlier city, cannot be renamed
+// either (another program holds it). An empty file beside it says the same after a restart of the game; the list is for
+// when that one cannot be made.
+std::vector<std::string> g_oldCities;
+
+std::string OldMark(const std::string &path)
+{
+    return files::OursName(path, kLinkedNames) + ".old";
+}
+
+bool IsOldCity(const std::string &path)
+{
+    if (rp::Exists(OldMark(path))) {
+        return true;
+    }
+    for (const std::string &s : g_oldCities) {
+        if (_stricmp(s.c_str(), path.c_str()) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ForgetOldCity(const std::string &path)
+{
+    std::erase_if(g_oldCities, [&](const std::string &s) { return _stricmp(s.c_str(), path.c_str()) == 0; });
+    DeleteFileA(OldMark(path).c_str());
+}
+
+bool WrittenAfter(const std::string &file, const std::string &other)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a{}, b{};
+    return GetFileAttributesExA(file.c_str(), GetFileExInfoStandard, &a) &&
+           GetFileAttributesExA(other.c_str(), GetFileExInfoStandard, &b) &&
+           CompareFileTime(&a.ftLastWriteTime, &b.ftLastWriteTime) > 0;
+}
+
+// Whether a later mission of the campaign goes on with the city of the one just won, found as the game finds the name of
+// its file. True also when the campaign's record is not as known.
+bool LaterMissionUses()
+{
+    auto of = [](int k) { // the mission with the map k is played on; -1: none
+        for (int i = 0; i < 20 && k < kMissions; ++i) {
+            if (kMissionOwnMap.ptr()[k] && kMissionMaps.ptr()[k][0]) {
+                return k;
+            }
+            k = kMissionFrom.ptr()[k];
+        }
+        return -1;
+    };
+    int last = -1;
+    for (int k = 0; k < kMissions; ++k) {
+        if (kMissionRecords.ptr()[k].number != k + 1) {
+            return true;
+        }
+        if (last < 0 && kMissionRecords.ptr()[k].kind == 3) {
+            last = k;
+        }
+    }
+    const int won = *kMission;
+    if (won < 0 || won > last || of(won) < 0) {
+        return true;
+    }
+    for (int k = won + 1; k <= last; ++k) {
+        if (of(k) == of(won)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool g_cityNotKept = false, g_cityNeedsRestart = false; // for TakeCityNotKept
+
+// The city of a mission that was won was not kept. An earlier one under its name (of another time the campaign was
+// played, or of the mission before it in the same city) must not be what a later mission starts with: it is renamed,
+// now or, when that fails, as soon as it is asked for again. False: it is still there.
+bool KeepFromOldCity(const std::string &path)
+{
+    const std::string mark = OldMark(path);
+    bool gone = true;
+    std::string log;
+    for (const std::string &file : {files::OursName(path, kLinkedNames), path}) {
+        std::string said;
+        if (WrittenAfter(file, mark)) { // by the game while our DLL was away: not the earlier one
+            said = "\"" + file + "\" is a later one";
+        }
+        else {
+            gone = SetAside(file, &said) && gone;
+        }
+        log += "; " + said;
+    }
+    core_log("larger saves: the city of this mission was not kept; one of an earlier time is not read in its place%s",
+             log.c_str());
+    if (gone) {
+        ForgetOldCity(path);
+    }
+    else if (!IsOldCity(path)) {
+        g_oldCities.push_back(path);
+        const HANDLE h = CreateFileA(mark.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                                     nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+        else {
+            core_log("larger saves: \"%s\" cannot be made (error %lu): known only in this run", mark.c_str(),
+                     GetLastError());
+        }
+    }
+    return gone;
+}
+
+// That city written by the game itself, our writer being off after a fault: beside the one there is, and checked before
+// it takes its place. The game empties the file first and does not look at whether its writing worked.
+int GameLinked(const char *path, SaveGame_fn game)
+{
+    const std::string part = std::string(path) + ".part";
+    DeleteFileA(part.c_str());
+    core::diag::Restore undo;
+    undo.Set(kWarnings.ptr(), 0); // its "Game saved" comes before that is known
+    g_writing = Writing{};
+    g_writing.thread = GetCurrentThreadId();
+    const int wrote = GameWay(part.c_str(), game, "our writer is off after a fault", nullptr);
+    g_writing.thread = 0;
+    undo.Undo();
+    std::vector<unsigned char> bytes;
+    std::string why = "the game did not write it";
+    size_t end = 0;
+    bool ok = false;
+    if (g_writing.failed) {
+        why = "the game could not write it (Windows error " + std::to_string(g_writing.error) + ")";
+    }
+    else {
+        ok = wrote == 0 && rp::ReadAll(part, kMostFile, &bytes, &why) &&
+             ContainerEnd(bytes.data(), bytes.size(), &end, &why);
+    }
+    std::string aside;
+    if (ok && !SetAside(path, &aside)) { // renamed: that needs no room on the disk
+        why = "the one there: " + aside;
+        ok = false;
+    }
+    if (ok && !MoveFileExA(part.c_str(), path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        why = "it cannot take its place (error " + std::to_string(GetLastError()) + ")";
+        ok = false;
+    }
+    if (!ok) {
+        DeleteFileA(part.c_str());
+        core_log("larger saves: \"%s\" NOT saved: %s", path, why.c_str());
+        return 1;
+    }
+    // Ours of the name is the older one now; of the same second it would be the one read.
+    SetAside(files::OursName(path, kLinkedNames), &aside);
+    core_log("larger saves: \"%s\" saved by the game; %s", path, aside.c_str());
+    Function<Warning_fn>(kWarningShow)(kGameSaved, 0, 0);
+    return 0;
 }
 
 int __cdecl SaveGame_detour(const char *path)
@@ -626,13 +883,7 @@ bool Choose(const char *path, const std::string &chosen, const files::Pair &name
     if (!core::diag::Enabled(g_feature) || !core::diag::Guarded(g_feature, &PrepareBody, &a)) {
         // Off after a fault: ours are still kept from the game, which would read them as a very old save.
         g_pending = Pending{};
-        // The player's choice of ours is refused too, not read as the other file of its name.
-        const bool other = !chosen.empty() && _stricmp(files::Stem(chosen, names).c_str(),
-                                                       files::Stem(path, names).c_str()) == 0;
-        *use = other ? chosen : path;
-        if (!rp::Exists(*use) && rp::Exists(files::OursName(*use, names))) {
-            *use = files::OursName(*use, names); // only ours is there: the game would clear the city and find no file
-        }
+        *use = files::Pick(path, chosen, names);
         if (!MayBeOurs(*use)) {
             return true;
         }
@@ -714,24 +965,65 @@ int __cdecl Serialize_detour(void *archive, int headOnly)
     return r;
 }
 
+// The last mission start that had no city to start with.
+struct NoCity {
+    bool now = false;      // during this start the game did not get the file
+    bool atBriefing = false; // the game goes to the campaign menu after it: for TakeNoCity
+    RefusedSave refused;   // text nullptr: there is no such file
+};
+NoCity g_noCity;
+
 int __fastcall OpenLinked(void *file, void *, const char *path, DWORD mode, void *exception)
 {
     const LoadOpen_fn open = Function<LoadOpen_fn>(kFileOpen);
-    if (!path) { // the campaign has no name for it
-        return open(file, nullptr, path, mode, exception);
-    }
     std::string use;
-    if (!Choose(path, "", kLinkedNames, "the game goes on as when the file is not there", &use)) {
-        return 0;
+    int r = 0;
+    g_noCity.refused = RefusedSave{path ? path : "", nullptr};
+    if (!path) { // the campaign has no name for it
+        r = open(file, nullptr, path, mode, exception);
     }
-    return open(file, nullptr, use.c_str(), mode, exception);
+    else if (IsOldCity(path) && !KeepFromOldCity(path)) {
+        core_log("larger saves: \"%s\" not read: the city of that mission could not be kept, what is there is an earlier "
+                 "one; the game goes on as when the file is not there", path);
+    }
+    else {
+        g_holding = g_o.missionBegin != nullptr; // else nobody asks for the reason: a notice
+        g_refused = false;
+        const bool given = Choose(path, "", kLinkedNames, "the game goes on as when the file is not there", &use);
+        g_holding = false;
+        if (std::exchange(g_refused, false)) {
+            g_noCity.refused = std::exchange(g_refusal, RefusedSave{});
+        }
+        r = given ? open(file, nullptr, use.c_str(), mode, exception) : 0;
+        if (given && r == 0 && rp::Exists(use)) {
+            g_noCity.refused = RefusedSave{use, notice::kSaveInUse};
+        }
+    }
+    g_noCity.now = r == 0;
+    return r;
+}
+
+int MissionBegin(DWORD caller)
+{
+    g_noCity = NoCity{};
+    const int r = Original(g_o.missionBegin, kMissionBegin)();
+    Finish("the start of a mission"); // its file is closed by now
+    if (g_noCity.now && (r & 0xff) == 0) {
+        core_log("larger saves: the mission does not start: \"%s\": %s", g_noCity.refused.path.c_str(),
+                 g_noCity.refused.text ? g_noCity.refused.text : "there is no such file");
+        if (caller == kBriefingBegin) {
+            g_noCity.atBriefing = true;
+        }
+        else if (g_noCity.refused.text) {
+            notice::Post(g_noCity.refused.text, true);
+        }
+    }
+    return r;
 }
 
 int __cdecl MissionBegin_detour()
 {
-    const int r = Original(g_o.missionBegin, kMissionBegin)();
-    Finish("the start of a mission"); // its file is closed by now
-    return r;
+    return MissionBegin(GameAddress(__builtin_return_address(0)));
 }
 
 // ---- The places that look for a save ----
@@ -794,8 +1086,9 @@ void CampaignMenuBody(void *)
 void __cdecl CampaignMenu_detour()
 {
     Original(g_o.campaignMenu, kCampaignMenu)();
-    if (core::diag::Enabled(g_feature)) {
-        core::diag::Guarded(g_feature, &CampaignMenuBody, nullptr);
+    // Also while ours are not read: without this button a player who has only those never hears why.
+    if (Lists()) {
+        core::diag::Guarded(g_menuFeature, &CampaignMenuBody, nullptr);
     }
 }
 
@@ -803,7 +1096,8 @@ void RemoveOursBody(void *p)
 {
     const std::string folder = WithSlash(static_cast<const char *>(p));
     const files::Removed r = files::RemoveOurs(
-        folder, {".svx", ".svx.tmp", ".svx.part", ".svc", ".svc.tmp", ".svc.part", ".svc.bak", ".dat.bak"});
+        folder, {".svx", ".svx.tmp", ".svx.part", ".svc", ".svc.tmp", ".svc.part", ".svc.bak", ".svc.bad", ".svc.old",
+                 ".dat.part", ".dat.bak", ".dat.bad"});
     if (r.deleted || r.kept) {
         core_log("larger saves: the player's folder \"%s\" is deleted: %d file(s) of ours deleted%s", folder.c_str(),
                  r.deleted, r.kept ? ", some could not be" : "");
@@ -879,7 +1173,8 @@ bool SavedByTheGame(const std::string &path, std::vector<unsigned char> *bytes, 
 {
     core::diag::Restore undo;
     undo.Set(kWarnings.ptr(), 0);
-    const int r = GameWay(path.c_str(), Original(g_o.saveGame, kSaveGame), "the export's check");
+    const int r = GameWay(path.c_str(), Original(g_o.saveGame, kSaveGame), "the export's check",
+                          notice::kCityTooLargeToSave);
     undo.Undo();
     if (r != 0) {
         *why = "the game did not write " + path;
@@ -932,6 +1227,26 @@ bool SitesMatch()
     return true;
 }
 
+// The places that look for a save, once the hooks a load needs are in (reads) or not. Loading itself is hooked.
+bool PatchLooks(bool reads)
+{
+    bool ok = reads;
+    if (!reads) {
+        core::diag::Disable(g_feature, "a hook could not be installed");
+    }
+    // Also when ours are not read in this run: the load then refuses them and the player is told to start the game again,
+    // where the game alone would say that there is no such save.
+    for (const Site *s : {&kOverCall, &kReplayCall, &kResumeCall}) {
+        ok = PatchCall(*s, reinterpret_cast<const void *>(&Open_either)) && ok;
+    }
+    g_finds = PatchCall(kExistsCall, reinterpret_cast<const void *>(&Exists_either));
+    ok = g_finds && ok;
+    // The extension first: while only one of the two is in, a ".svx" is still left out.
+    ok = PatchCall(kStartExtensionCall, reinterpret_cast<const void *>(&Start_extension)) &&
+         PatchCall(kStartExistsCall, reinterpret_cast<const void *>(&Start_exists)) && ok;
+    return ok;
+}
+
 bool Attach(bool larger, bool writable)
 {
     g_larger = larger;
@@ -958,24 +1273,12 @@ bool Attach(bool larger, bool writable)
     reads = Install(kMissionBegin, &MissionBegin_detour, g_o.missionBegin) && reads;
     reads = PatchCall(kLinkedOpenCall, reinterpret_cast<const void *>(&OpenLinked)) && reads;
     reads = Install(kThrowFile, &ThrowFile_detour, g_o.throwFile) && reads;
-    bool ok = reads;
-    if (!reads) {
-        core::diag::Disable(g_feature, "a hook could not be installed");
-    }
+    bool ok = PatchLooks(reads);
     if (!Install(kSaveGame, &SaveGame_detour, g_o.saveGame)) {
         ok = false;
         if (larger) { // a larger city must never reach the game's own writer, which would cut it short
             lt::NeverSave("the save hook could not be installed");
         }
-    }
-    if (reads) { // without them, a name of which only ours is there would only be refused
-        for (const Site *s : {&kOverCall, &kReplayCall, &kResumeCall}) {
-            ok = PatchCall(*s, reinterpret_cast<const void *>(&Open_either)) && ok;
-        }
-        ok = PatchCall(kExistsCall, reinterpret_cast<const void *>(&Exists_either)) && ok;
-        // The extension first: while only one of the two is in, a ".svx" is still left out.
-        ok = PatchCall(kStartExtensionCall, reinterpret_cast<const void *>(&Start_extension)) &&
-             PatchCall(kStartExistsCall, reinterpret_cast<const void *>(&Start_exists)) && ok;
     }
     ok = PatchCall(kRemoveFolderCall, reinterpret_cast<const void *>(&RemoveFolder_also_ours), 6) && ok;
     ok = Install(kCampaignMenu, &CampaignMenu_detour, g_o.campaignMenu) && ok;
@@ -1000,22 +1303,53 @@ bool Reading()
     return g_on && core::diag::Enabled(g_feature);
 }
 
+bool Lists()
+{
+    return g_on && g_finds;
+}
+
 int Save(const char *path, DWORD caller, SaveGame_fn game)
 {
     int r = 1;
+    const bool linked = path && caller == kLinkedSave;
     if (!g_writable || lt::SavesNothing()) {
         core_log("larger tables: \"%s\" was not saved: a hook the larger tables need is missing in this run",
                  path ? path : "");
-        notice::Post(notice::kGameNotSaved, true);
+        if (!linked) {
+            notice::Post(notice::kGameNotSaved, true);
+        }
     }
     else if (!path || Multiplayer()) {
-        r = GameWay(path, game, "a multiplayer game");
+        r = GameWay(path, game, "a multiplayer game", notice::kCityTooLargeToSave);
     }
     else if (!core::diag::Enabled(g_feature)) {
-        r = GameWay(path, game, "our writer is off after a fault; a file of ours of that name stays");
+        // The reason to tell is the fault, not the city's size: started again, the game saves this city.
+        r = linked ? GameLinked(path, game)
+                   : GameWay(path, game, "our writer is off after a fault; a file of ours of that name stays",
+                             notice::kGameNotSaved);
     }
     else {
         r = Write(path, caller, game);
+    }
+    if (linked) {
+        // Without a later mission what is there stays: this one, played again, starts with it.
+        const bool later = r != 0 && LaterMissionUses();
+        if (r == 0 || later) {
+            ForgetOldCity(path);
+        }
+        if (later) {
+            KeepFromOldCity(path);
+        }
+        if (r != 0) {
+            g_cityNotKept = later;
+            // Won again in this run, the city would not be kept either (or only a small one).
+            g_cityNeedsRestart = !g_writable || lt::SavesNothing() || !core::diag::Enabled(g_feature);
+            core_log("larger saves: %s", !later               ? "no later mission goes on with this city: nothing said, and "
+                                                                "what is there under its name stays"
+                                         : g_cityNeedsRestart ? "a later mission goes on with this city: the player is told, "
+                                                                "to start the game again too"
+                                                              : "a later mission goes on with this city: the player is told");
+        }
     }
     g_lastFailed = r != 0;
     return r;
@@ -1063,6 +1397,23 @@ bool TakeRefusal(RefusedSave *out)
     g_refused = false;
     *out = std::exchange(g_refusal, RefusedSave{});
     return true;
+}
+
+bool TakeNoCity(RefusedSave *out)
+{
+    if (!g_noCity.atBriefing) {
+        return false;
+    }
+    *out = std::exchange(g_noCity, NoCity{}).refused;
+    return true;
+}
+
+bool TakeCityNotKept(bool *restart)
+{
+    if (restart) {
+        *restart = g_cityNeedsRestart;
+    }
+    return std::exchange(g_cityNotKept, false);
 }
 
 void ChooseFile(const std::string &path)
@@ -1216,7 +1567,10 @@ const Site *const *SitesForTest(int *count)
 
 void SetForTest(bool on, bool larger, bool writable)
 {
-    g_on = on;
+    g_on = g_finds = on;
+    g_oldCities.clear();
+    g_noCity = NoCity{};
+    g_cityNotKept = false;
     g_larger = larger;
     g_writable = writable;
     g_feature.off = false;
@@ -1239,6 +1593,16 @@ void ForgetForTest()
 void SetOriginalsForTest(const Originals &o)
 {
     g_o = o;
+}
+
+void ReadingOffForTest()
+{
+    core::diag::Disable(g_feature, "an offline test");
+}
+
+int MissionBeginForTest(DWORD caller)
+{
+    return MissionBegin(caller);
 }
 
 int __fastcall OpenLinkedForTest(void *file, void *, const char *path, DWORD mode, void *exception)

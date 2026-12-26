@@ -13,7 +13,10 @@
 #include "games/emperor/options_window.h"
 #include "games/emperor/save_window.h"
 #include "games/emperor/site.h"
+#include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace emperor::game_menu {
 namespace {
@@ -28,6 +31,48 @@ using ModalDialog_fn = int(__cdecl *)(const char *title, const char *text, int b
 constexpr int kYesNo = 4, kYes = 6;
 // Buttons 0: one OK (modal_dialog_draw 0x5bfa00 takes 0 as its single-button layout, the game's text 18 / 3).
 constexpr int kOkOnly = 0;
+// modal_dialog_draw's call of text_draw_centered 0x5282a0 (__cdecl(text, x, y, width, font, color, flag), ret) for the
+// text.
+const Site kBoxTextCall{"modal_dialog_draw: the text", 0x5bfc4f, {0xe8, 0x4c, 0x86, 0xf6, 0xff, 0x8b, 0x4c, 0x24}};
+const Site kTextCentered{"text_draw_centered", 0x5282a0, {0x8a, 0x44, 0x24, 0x1c, 0x84, 0xc0, 0x74, 0x12}};
+using TextCentered_fn = void(__cdecl *)(const char *, int, int, int, int, int, int);
+// For a text of several lines the box is made higher, and only for that drawing of it: the one call of modal_dialog_draw
+// (__cdecl(title, text, buttons), returns the button, ret), in that its call of panel_draw 0x5363f0 (__cdecl(x, y,
+// columns, rows, offset x, offset y), ret) and where it works out the buttons' top from the box's, in edi:
+// lea ebx, [edi + 0x46]; mov eax, 0x55555556 (the flags of the compare before them are used after them).
+const Site kBoxDrawCall{"modal_dialog_run: the drawing", 0x5bfe2d, {0xe8, 0xce, 0xfb, 0xff, 0xff, 0x8b, 0xf0, 0xe8}};
+const Site kBoxDraw{"modal_dialog_draw", 0x5bfa00, {0x83, 0xec, 0x20, 0xa1, 0x1c, 0xe0, 0x0d, 0x01}};
+const Site kBoxPanelCall{"modal_dialog_draw: the panel", 0x5bfac4, {0xe8, 0x27, 0x69, 0xf7, 0xff, 0x8b, 0x15, 0x10}};
+const Site kPanelDraw{"panel_draw", 0x5363f0, {0x51, 0xa1, 0x1c, 0xf5, 0x15, 0x01, 0x85, 0xc0}};
+const Site kBoxButtons{"modal_dialog_draw: the buttons' top", 0x5bfc5e, {0x8d, 0x5f, 0x46, 0xb8, 0x56, 0x55, 0x55, 0x55}};
+using BoxDraw_fn = int(__cdecl *)(const char *, const char *, int);
+using PanelDraw_fn = void(__cdecl *)(int, int, int, int, int, int);
+
+// From the box's top: the first row below the line under the title, the one line's y, the buttons' top.
+constexpr int kUnderTitle = 38, kTextTop = 48, kButtonsTop = 70, kPanelRow = 16;
+constexpr int kLeastGap = 5; // free rows above and below the lines, at least
+
+// count lines, step rows apart, of letters whose ink starts inkTop below the y they are drawn at and is inkHeight high:
+// how many rows of the panel the box needs more, and the first line's place from the one line's, the free rows shared out.
+struct Lines {
+    int rows, first, step;
+};
+constexpr Lines PlaceLines(int count, int inkTop, int inkHeight, int step)
+{
+    const int block = (count - 1) * step + inkHeight;
+    int rows = 0;
+    while (kButtonsTop + rows * kPanelRow - kUnderTitle < block + 2 * kLeastGap) {
+        ++rows;
+    }
+    const int gap = (kButtonsTop + rows * kPanelRow - kUnderTitle - block) / 2;
+    return {rows, kUnderTitle + gap - inkTop - kTextTop, step};
+}
+constexpr Lines InGameFont(int count) // 0x1e14, at the game's own line height
+{
+    return PlaceLines(count, -3, 14, 16);
+}
+static_assert(InGameFont(2).rows == 1 && InGameFont(2).first == 2);
+static_assert(InGameFont(3).rows == 2 && InGameFont(3).first == 2);
 // What file_menu_leave_game 0x4493c0 calls after Yes: back to the main menu (or the campaign menu) / replay.
 const Site kLeaveToMenu{"leave_to_main_menu", 0x401260, {0x53, 0xe8, 0x5a, 0x78, 0x00, 0x00, 0x8b, 0xc8}};
 const Site kReplay{"replay_map", 0x42f500, {0x68, 0xea, 0xe2, 0x0d, 0x01, 0xe8, 0x36, 0x0a}};
@@ -367,11 +412,121 @@ bool OkBoxMatches()
     return MatchesInCopy(kModalDialog) && MatchesInCopy(kTextWidth) && MatchesInCopy(kImageGetIdSite);
 }
 
+// A text of several lines: the widest is given to the box, which takes its width from it; BoxText draws them all.
+bool g_linesOn = false;
+std::string g_sized;              // the line given to the box, as it is laid out
+std::vector<std::string> g_lines; // all of them; empty: only that one
+size_t g_sizedAt = 0;             // its place among them
+int g_moreRows = 0; // of the box being drawn
+
+bool HasLines(const char *text)
+{
+    return !g_lines.empty() && text == g_sized.c_str();
+}
+
+} // namespace emperor::game_menu
+
+extern "C" {
+int g_emperorBoxDown = 0; // the buttons of the box being drawn: this much lower
+
+// edi: the box's top (from here on used for the buttons only), ebx: the buttons' top. No other register, no flag.
+__attribute__((naked)) void emperor_box_buttons(void)
+{
+    __asm__ volatile("pushl %edx\n\t"
+                     "movl _g_emperorBoxDown, %edx\n\t"
+                     "leal (%edi,%edx), %edi\n\t"
+                     "popl %edx\n\t"
+                     "leal 0x46(%edi), %ebx\n\t"
+                     "movl $0x55555556, %eax\n\t"
+                     "ret\n\t");
+}
+}
+
+namespace emperor::game_menu {
+
+// Set at every drawing: one that ended in an error leaves nothing for the game's own boxes.
+int __cdecl BoxDraw(const char *title, const char *text, int buttons)
+{
+    g_moreRows = HasLines(text) ? InGameFont(static_cast<int>(g_lines.size())).rows : 0;
+    g_emperorBoxDown = g_moreRows * kPanelRow;
+    const int r = Function<BoxDraw_fn>(kBoxDraw)(title, text, buttons);
+    g_moreRows = g_emperorBoxDown = 0;
+    return r;
+}
+
+void __cdecl BoxPanel(int x, int y, int columns, int rows, int offsetX, int offsetY)
+{
+    Function<PanelDraw_fn>(kPanelDraw)(x, y, columns, rows + g_moreRows, offsetX, offsetY);
+}
+
+void __cdecl BoxText(const char *text, int x, int y, int width, int font, int color, int flag)
+{
+    const auto draw = Function<TextCentered_fn>(kTextCentered);
+    if (!HasLines(text)) {
+        draw(text, x, y, width, font, color, flag);
+        return;
+    }
+    const Lines at = InGameFont(static_cast<int>(g_lines.size()));
+    for (size_t i = 0; i < g_lines.size(); ++i) {
+        draw(i == g_sizedAt ? text : g_lines[i].c_str(), x, y + at.first + static_cast<int>(i) * at.step, width, font, color,
+             flag);
+    }
+}
+
+bool AttachLines()
+{
+    if (g_linesOn) {
+        return true;
+    }
+    for (const Site *s : {&kBoxTextCall, &kBoxDrawCall, &kBoxDraw, &kBoxPanelCall, &kPanelDraw, &kBoxButtons}) {
+        if (!MatchesInCopy(*s)) {
+            return false;
+        }
+    }
+    auto call = [](const Site &s, const void *target, size_t size) {
+        BYTE code[8] = {0xe8, 0, 0, 0, 0, 0x90, 0x90, 0x90};
+        const DWORD at = s.address + g_imageShift;
+        const DWORD rel = reinterpret_cast<DWORD>(target) - (at + 5);
+        std::memcpy(code + 1, &rel, 4);
+        return PatchCode(at, code, size);
+    };
+    // Each does as the game does until there is a text of several lines, so one that fails leaves the others harmless.
+    g_linesOn = call(kBoxDrawCall, reinterpret_cast<const void *>(&BoxDraw), 5) &&
+                 call(kBoxPanelCall, reinterpret_cast<const void *>(&BoxPanel), 5) &&
+                 call(kBoxButtons, reinterpret_cast<const void *>(&emperor_box_buttons), 8) &&
+                 call(kBoxTextCall, reinterpret_cast<const void *>(&BoxText), 5);
+    return g_linesOn;
+}
+
+void SetLinesForTest(bool on)
+{
+    g_linesOn = on;
+}
+
 void OkBox(const char *title0, const char *text0)
 {
-    std::string title = title0, text = text0;
-    pm::LayOutConfirm(Box(), &title, &text, 0);
-    Function<ModalDialog_fn>(kModalDialog)(title.c_str(), text.c_str(), kOkOnly);
+    std::string title = title0;
+    g_lines.clear(); // also what a box that ended in an error left
+    g_sizedAt = 0;
+    std::string rest = text0;
+    for (size_t end; (end = rest.find('\n')) != std::string::npos; rest.erase(0, end + 1)) {
+        g_lines.push_back(rest.substr(0, end));
+    }
+    g_lines.push_back(rest);
+    if (g_linesOn) {
+        for (size_t i = 1; i < g_lines.size(); ++i) {
+            if (TextFontWidth(g_lines[i].c_str()) > TextFontWidth(g_lines[g_sizedAt].c_str())) {
+                g_sizedAt = i;
+            }
+        }
+    }
+    g_sized = g_lines[g_sizedAt];
+    if (!g_linesOn || g_lines.size() == 1) {
+        g_lines.clear();
+    }
+    pm::LayOutConfirm(Box(), &title, &g_sized, 0);
+    Function<ModalDialog_fn>(kModalDialog)(title.c_str(), g_sized.c_str(), kOkOnly);
+    g_lines.clear();
     *kModalSeen = 0; // the mouse buttons' state, cleared as the game's own callers do after a box
 }
 

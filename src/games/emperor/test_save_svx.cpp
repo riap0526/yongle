@@ -332,8 +332,12 @@ DWORD WINAPI ThrowElsewhere(void *)
     return 0;
 }
 
+bool g_faultAfter = false; // a fault once the file is in place
 void __cdecl WarningShow(int id, int, int)
 {
+    if (g_faultAfter && *kWarnings != 0) { // not the game's own, held back
+        *static_cast<volatile int *>(nullptr) = 1;
+    }
     if (*kWarnings != 0 && id == 7) {
         ++g_shown;
     }
@@ -837,8 +841,8 @@ void Fallback()
     g_check(g_thrown == 1, "svx: ... a file exception after it is thrown as in the game");
     // Our writer off now.
     r = Save(kSav, kAuto);
-    g_check(r == 1 && g_saves == 0 && Get(kSvx) == good && !rp::Exists(kSav) && g_posted == notice::kCityTooLargeToSave,
-            "svx, off after a fault: a city past the game's counts is not saved, the player told");
+    g_check(r == 1 && g_saves == 0 && Get(kSvx) == good && !rp::Exists(kSav) && g_posted == notice::kGameNotSaved,
+            "svx, off after a fault: a city past the game's counts is not saved; told so, not that the city is too large");
     Fresh();
     BuildingUse(10) = 1;
     const std::string asked = SaveInWindow(kSvx, "c");
@@ -914,7 +918,8 @@ std::string g_opened;
 int __fastcall FileOpen(void *, void *, const char *path, DWORD, void *)
 {
     g_opened = path ? path : "(none)";
-    return path && rp::Exists(path) ? 1 : 0;
+    std::vector<unsigned char> start;
+    return path && rp::ReadStart(path, 1, &start) ? 1 : 0;
 }
 
 const char *g_linkedPath = nullptr;
@@ -986,6 +991,426 @@ void Linked()
     }
 }
 
+// A mission started from its briefing: whether it did, and what the campaign menu is told.
+struct Begun {
+    bool started = false, told = false;
+    const char *text = nullptr;
+};
+
+Begun Begin(const std::string &dat, DWORD caller = 0x42f2fc)
+{
+    Begun b;
+    g_linkedPath = dat.c_str();
+    g_opened.clear();
+    g_posted = nullptr;
+    b.started = (save_svx::MissionBeginForTest(caller) & 0xff) != 0;
+    save_svx::RefusedSave r;
+    b.told = save_svx::TakeNoCity(&r);
+    b.text = r.text;
+    save_svx::RefusedSave again;
+    g_check(!save_svx::TakeNoCity(&again), "svc:   ... told once at most");
+    return b;
+}
+
+// The city of a mission just won could not be kept while one of an earlier time is there.
+void LinkedNotKept()
+{
+    const std::string stem = std::string(kDir) + "Bronzec03", dat = stem + ".dat", svc = stem + ".svc";
+    auto clear = [&] {
+        for (const char *t : {".dat", ".dat.bak", ".dat.part", ".svc", ".svc.bak", ".svc.old"}) {
+            DeleteFileA((stem + t).c_str());
+        }
+        save_svx::SetForTest(true, true, true);
+    };
+    clear();
+    MakeLarger();
+    Save(dat, kLinked);
+    const Bytes earlier = Get(svc);
+    Fresh();
+    GameSave(dat.c_str());
+    const Bytes earlierGames = Get(dat);
+    DeleteFileA(dat.c_str());
+
+    enum class How { Replace, Create, GamesWriting, GamesOpening, NoSaves, Fault };
+    struct Case {
+        How how;
+        const char *what;
+    } cases[] = {
+        {How::Replace, "svc not kept (it cannot take its place): "},
+        {How::Create, "svc not kept (no file can be made): "},
+        {How::GamesWriting, "svc not kept (the disk is full while the game writes): "},
+        {How::GamesOpening, "svc not kept (the game cannot open its file): "},
+        {How::NoSaves, "svc not kept (nothing is saved in this run): "},
+        {How::Fault, "svc not kept (a fault): "},
+    };
+    for (const Case &c : cases) {
+        for (const bool games : {false, true}) { // the earlier one: ours, or the game's own from before ours
+            clear();
+            Put(games ? dat : svc, games ? earlierGames : earlier);
+            MakeLarger();
+            rp::SetFailForTest(c.how == How::Replace  ? rp::Step::Replace
+                               : c.how == How::Create ? rp::Step::Create
+                               : c.how == How::Fault  ? rp::Step::Fault
+                                                      : rp::Step::None);
+            g_failAt = c.how == How::GamesWriting   ? Fail::WriteFile
+                       : c.how == How::GamesOpening ? Fail::Open
+                                                    : Fail::None;
+            if (c.how == How::NoSaves) {
+                save_svx::SetForTest(true, true, false);
+            }
+            const int r = Save(dat, kLinked);
+            rp::SetFailForTest(rp::Step::None);
+            g_failAt = Fail::None;
+            const std::string which = std::string(c.what) + (games ? "the .dat from before ours" : "the earlier .svc");
+            g_check(!g_posted && save_svx::TakeCityNotKept() && !save_svx::TakeCityNotKept(),
+                    (which + ": the player is told in a box, once, and not by a notice").c_str());
+            const Begun b = Begin(dat);
+            g_check(r == 1 && !b.started && b.told && !b.text && g_opened == dat && !g_posted, // (not there any more)
+                    (which + " is not what the later mission starts with; the player hears why").c_str());
+            g_check(Get(games ? dat + ".bak" : svc + ".bak") == (games ? earlierGames : earlier) && !rp::Exists(svc) &&
+                        !rp::Exists(dat),
+                    (which + " is kept as .bak").c_str());
+            save_svx::SetForTest(true, true, true); // the game started again
+            const Begun later = Begin(dat);
+            g_check(!later.started && later.told && !later.text,
+                    (which + ": not after a restart of the game either").c_str());
+        }
+    }
+
+    // Neither replaced nor renamed: another program holds it.
+    clear();
+    Put(svc, earlier);
+    const std::string mark = svc + ".old";
+    HANDLE held = CreateFileA(svc.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    MakeLarger();
+    int r = Save(dat, kLinked);
+    Begun b = Begin(dat);
+    g_check(r == 1 && Get(svc) == earlier && !b.started && b.told && !b.text && g_opened.empty(),
+            "svc not kept, and the earlier one cannot be renamed: still there, and not read in this run");
+    const std::string other = std::string(kDir) + "Ironc04.dat";
+    GameSave(other.c_str());
+    b = Begin(other);
+    g_check(b.started && !b.told && g_opened == other, "... the city of another mission is read as ever");
+    DeleteFileA(other.c_str());
+    save_svx::SetForTest(true, true, true); // the game started again, the file still held
+    b = Begin(dat);
+    g_check(Get(svc) == earlier && rp::Exists(mark) && !b.started && b.told && !b.text && g_opened.empty(),
+            "... nor after a restart of the game");
+    CloseHandle(held);
+    save_svx::SetForTest(true, true, true);
+    b = Begin(dat);
+    g_check(!b.started && b.told && !b.text && !rp::Exists(svc) && Get(svc + ".bak") == earlier && !rp::Exists(mark),
+            "... nor after one once it is free: renamed then");
+    Put(svc, earlier); // put back by the player
+    b = Begin(dat);
+    g_check(b.started && g_opened == svc + ".part", "... and read when the player gives it its name again");
+    held = CreateFileA(svc.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    MakeLarger();
+    r = Save(dat, kLinked);
+    CloseHandle(held);
+    save_svx::SetForTest(true, true, true);
+    Put(dat, earlierGames);
+    held = CreateFileA(dat.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    FILETIME later{};
+    GetSystemTimeAsFileTime(&later);
+    later.dwHighDateTime += 1;
+    SetFileTime(held, nullptr, nullptr, &later);
+    CloseHandle(held);
+    b = Begin(dat);
+    g_check(r == 1 && b.started && g_opened == dat && !rp::Exists(svc) && !rp::Exists(mark),
+            "... and a .dat the game wrote after that, without us, is read; ours, the earlier one, is not");
+    DeleteFileA(dat.c_str());
+    Put(svc, earlier);
+    held = CreateFileA(svc.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    MakeLarger();
+    Save(dat, kLinked);
+    CloseHandle(held);
+    Fresh();
+    BuildingUse(12) = 1;
+    const bool marked = rp::Exists(mark);
+    r = Save(dat, kLinked);
+    const bool forgotten = marked && !rp::Exists(mark); // at once, not only by the files' times when it is read
+    b = Begin(dat);
+    g_check(r == 0 && forgotten && b.started && !b.told && g_opened == svc + ".part" && BuildingUse(12) == 1,
+            "... and the mission won again, its city kept: that one is read");
+
+    // A fault after the file took its place: it is the city of this mission.
+    clear();
+    Put(svc, earlier);
+    Fresh();
+    BuildingUse(13) = 1;
+    g_faultAfter = true;
+    r = Save(dat, kLinked);
+    g_faultAfter = false;
+    const bool said = g_posted != nullptr || save_svx::TakeCityNotKept();
+    const Bytes kept = Get(svc);
+    save_svx::SetForTest(true, true, true);
+    b = Begin(dat);
+    g_check(r == 0 && !said && !kept.empty() && kept != earlier && b.started && BuildingUse(13) == 1,
+            "svc: a fault after the new one took its place: saved; the new one stays and is read");
+
+    // Refused, not there, in use: what the player hears at the campaign menu, and what another caller's start does.
+    Bytes bad = earlier;
+    bad[bad.size() / 2] ^= 1;
+    Put(svc, bad);
+    b = Begin(dat);
+    g_check(!b.started && b.told && b.text == notice::kSaveDamaged && !g_posted && g_opened.empty(),
+            "svc: a damaged one: the reason for the campaign menu, no notice");
+    b = Begin(dat, 0x586bed);
+    g_check(!b.started && !b.told && g_posted == notice::kSaveDamaged, "svc: ... in Open Play: a notice, as before");
+    clear();
+    b = Begin(dat);
+    g_check(!b.started && b.told && !b.text && g_opened == dat, "svc: neither there: the campaign menu says so");
+    b = Begin(dat, 0x586bed);
+    g_check(!b.started && !b.told && !g_posted, "svc: ... in Open Play: nothing, as the game");
+    Put(dat, earlierGames);
+    held = CreateFileA(dat.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    b = Begin(dat);
+    CloseHandle(held);
+    g_check(!b.started && b.told && b.text == notice::kSaveInUse, "svc: the game's .dat, held by another program: so told");
+    b = Begin(dat);
+    g_check(b.started && !b.told && g_opened == dat, "svc: ... and read once it is free");
+    g_linkedPath = nullptr;
+    clear();
+}
+
+// The only good backup stays when what is there under the name is damaged.
+void GoodBackupStays()
+{
+    const std::string stem = std::string(kDir) + "Bronzec06", dat = stem + ".dat", svc = stem + ".svc";
+    auto clear = [&] {
+        for (const char *t : {".dat", ".dat.bak", ".dat.bad", ".svc", ".svc.bak", ".svc.bad"}) {
+            DeleteFileA((stem + t).c_str());
+        }
+    };
+    clear();
+    MakeLarger();
+    Save(dat, kLinked);
+    const Bytes good = Get(svc);
+    Bytes bad = good;
+    bad[bad.size() / 2] ^= 1;
+    Put(svc + ".bak", good);
+    Put(svc, bad);
+    MakeLarger();
+    rp::SetFailForTest(rp::Step::Replace);
+    Save(dat, kLinked);
+    rp::SetFailForTest(rp::Step::None);
+    g_check(Get(svc + ".bak") == good && Get(svc + ".bad") == bad && !rp::Exists(svc),
+            "svc not kept, the one there damaged: the good .bak stays, the damaged one beside it");
+    Put(svc, bad);
+    MakeLarger();
+    BuildingUse(15) = 1;
+    int r = Save(dat, kLinked);
+    const Bytes next = Get(svc);
+    g_check(r == 0 && Get(svc + ".bak") == good && next != bad && next != good,
+            "svc kept over a damaged one: the good .bak stays");
+    MakeLarger();
+    r = Save(dat, kLinked);
+    g_check(r == 0 && Get(svc + ".bak") == next, "svc kept over a good one: that one is the .bak");
+    Fresh();
+    GameSave(dat.c_str());
+    const Bytes games = Get(dat);
+    Bytes cut(games.begin(), games.begin() + static_cast<long>(games.size() / 2));
+    Put(dat + ".bak", games);
+    Put(dat, cut);
+    save_svx::ReadingOffForTest();
+    r = Save(dat, kLinked);
+    g_check(r == 0 && Get(dat + ".bak") == games && Get(dat + ".bad") == cut,
+            "svc, our writer off, a cut .dat there: the good .bak stays");
+    Bytes spoilt = games; // in the middle of the first block, its lengths and first bytes right
+    uint32_t packed = 0;
+    std::memcpy(&packed, games.data() + 8, 4);
+    for (size_t i = 0; i < 8 && packed > 32; ++i) {
+        spoilt[16 + packed / 2 + i] ^= 0xff;
+    }
+    Put(dat, spoilt);
+    r = Save(dat, kLinked);
+    g_check(r == 0 && spoilt != games && Get(dat + ".bak") == games && Get(dat + ".bad") == spoilt,
+            "svc, our writer off, a .dat there that does not unpack: the good .bak stays");
+    const HANDLE held = CreateFileA((dat + ".bak").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    const Bytes before = Get(dat);
+    r = Save(dat, kLinked);
+    CloseHandle(held);
+    g_check(r == 0 && Get(dat + ".bak") == games && Get(dat + ".bad") == before,
+            "svc, our writer off, the .bak open in another program: the city is kept, the one there as .bad");
+    save_svx::SetForTest(true, true, true);
+    clear();
+}
+
+// Whether a city that is not kept is told: only when a later mission of the campaign goes on with it.
+void LaterMissions()
+{
+    struct Campaign {
+        const char *what;
+        const char *own, *named, *from; // one character a mission
+        int last;
+        const char *used; // the missions whose city a later one goes on with
+    } campaigns[] = {
+        {"Xia (the missions after the last left with old bytes)", "1000100000", "1000100000", "0012444000", 5, "111010"},
+        {"Shang (a mission with a map's byte but no name)", "1111110000", "1101110000", "0103454477", 6, "1000100"},
+        {"Sui and Tang (past other maps)", "1111110100", "1111110100", "0123450777", 7, "10000000"},
+        {"Zhou (a map each)", "1111111000", "1111111000", "0123456000", 6, "0000000"},
+    };
+    constexpr DWORD kRecords = 0x9d0c30, kMaps = 0xa4db84, kOwn = 0xa4e5ac, kFrom = 0xa4e5c0, kIndex = 0x10de118;
+    const auto at = [](DWORD a) { return static_cast<BYTE *>(CodeAt(a)); };
+    const std::string dat = std::string(kDir) + "Bronzec07.dat", svc = std::string(kDir) + "Bronzec07.svc";
+    const Bytes there = {1, 2, 3}, games = {4, 5};
+    bool asked = true; // what is there is put aside exactly when the player is told; never a word of starting again
+    auto told = [&](int mission) {
+        *at(kIndex) = static_cast<BYTE>(mission);
+        Put(svc, there);
+        Put(dat, games);
+        MakeLarger();
+        rp::SetFailForTest(rp::Step::Create);
+        Save(dat, kLinked);
+        rp::SetFailForTest(rp::Step::None);
+        bool restart = true;
+        const bool t = save_svx::TakeCityNotKept(&restart);
+        asked = asked && !restart &&
+                (t ? !rp::Exists(svc) && !rp::Exists(dat) && Get(svc + ".bak") == there && Get(dat + ".bak") == games
+                   : Get(svc) == there && Get(dat) == games && !rp::Exists(svc + ".bak") && !rp::Exists(dat + ".bak"));
+        for (const std::string &f : {svc, dat, svc + ".bak", dat + ".bak"}) {
+            DeleteFileA(f.c_str());
+        }
+        return t;
+    };
+    for (const Campaign &c : campaigns) {
+        for (int k = 0; k < 10; ++k) {
+            const int number = k + 1, kind = k == c.last ? 3 : 1;
+            std::memcpy(at(kRecords) + 0x164 * k + 0xc, &number, 4);
+            std::memcpy(at(kRecords) + 0x164 * k + 0x54, &kind, 4);
+            at(kMaps)[260 * k] = c.named[k] == '1' ? 'A' : 0;
+            at(kOwn)[k] = c.own[k] - '0';
+            at(kFrom)[k] = c.from[k] - '0';
+        }
+        std::string used;
+        for (int k = 0; k <= c.last; ++k) {
+            used += told(k) ? '1' : '0';
+        }
+        g_check(used == c.used, (std::string("svc not kept: told only when a later mission needs it: ") + c.what).c_str());
+    }
+    at(kRecords)[0x164 * 4 + 0xc] = 9;
+    const bool unknown = told(6);
+    std::memset(at(kRecords), 0, 0x164 * 10);
+    std::memset(at(kMaps), 0, 260 * 10);
+    std::memset(at(kOwn), 0, 10);
+    std::memset(at(kFrom), 0, 10);
+    *at(kIndex) = 0;
+    g_check(unknown, "svc not kept: a campaign's record that is not as known: told");
+    g_check(asked, "svc not kept: the city that is there stays when only this mission, played again, starts with it");
+}
+
+// The same city written by the game itself: our writer is off after a fault.
+void LinkedByTheGame()
+{
+    const std::string stem = std::string(kDir) + "Bronzec05", dat = stem + ".dat", svc = stem + ".svc";
+    MakeLarger();
+    Save(dat, kLinked);
+    const Bytes ours = Get(svc), earlier = {1, 2, 3};
+    Put(dat, earlier);
+    save_svx::ReadingOffForTest();
+    Fresh();
+    BuildingUse(14) = 1;
+    int r = Save(dat, kLinked);
+    std::string why;
+    size_t end = 0;
+    const Bytes games = Get(dat);
+    g_check(r == 0 && g_saved == dat + ".part" && save_svx::ContainerEnd(games.data(), games.size(), &end, &why) &&
+                Get(dat + ".bak") == earlier && Get(svc + ".bak") == ours && !rp::Exists(svc) && g_warningsWhile == 0 &&
+                g_shown == 1 && *kWarnings == 1 && !g_posted && !rp::Exists(dat + ".part"),
+            "svc, our writer off: the game's own .dat, written beside; both earlier ones kept as .bak; \"Game saved\" then");
+    BuildingUse(14) = 0;
+    Begun b = Begin(dat);
+    g_check(b.started && g_opened == dat && BuildingUse(14) == 1, "svc, our writer off: ... which the later mission reads");
+    for (const Fail f : {Fail::WriteFile, Fail::Flush, Fail::BadBlock, Fail::Open}) {
+        Put(dat, games);
+        g_thrown = 0;
+        g_failAt = f;
+        r = Save(dat, kLinked);
+        g_failAt = Fail::None;
+        b = Begin(dat);
+        g_check(r == 1 && g_thrown == 0 && Get(dat + ".bak") == games && !rp::Exists(dat + ".part") && g_shown == 0 &&
+                    *kWarnings == 1 && !b.started && b.told && !b.text,
+                "svc, our writer off, the game's writing fails: no half file, the one there as .bak, not read later");
+    }
+    g_failAt = Fail::WriteFile;
+    r = Save(dat, kLinked);
+    g_failAt = Fail::None;
+    g_check(r == 1 && !g_posted && save_svx::TakeCityNotKept(),
+            "svc, our writer off, the game's writing fails: the player told in a box");
+    Put(dat, games);
+    const HANDLE held = CreateFileA(dat.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    r = Save(dat, kLinked);
+    b = Begin(dat);
+    CloseHandle(held);
+    g_check(r == 1 && g_posted == nullptr && Get(dat) == games && !rp::Exists(dat + ".part") && !b.started && b.told,
+            "svc, our writer off, the one there is held by another program: it stays, and is not read later");
+    b = Begin(dat);
+    g_check(!b.started && !rp::Exists(dat) && Get(dat + ".bak") == games, "svc, our writer off: ... renamed once it is free");
+    Put(dat, games);
+    Put(svc, ours);
+    b = Begin(dat);
+    g_check(!b.started && b.told && b.text == notice::kSaveRestart && g_opened.empty(),
+            "svc, our reader off, ours the newer of the two: refused, not the older one in its place");
+    DeleteFileA(svc.c_str());
+    MakeLarger();
+    r = Save(dat, kLinked);
+    bool restart = false;
+    g_check(r == 1 && g_saves == 0 && !g_posted && save_svx::TakeCityNotKept(&restart) && restart && !rp::Exists(dat) &&
+                !rp::Exists(svc),
+            "svc, our writer off: a city past the game's counts: not written, told, and to start the game again");
+    g_thrown = 0;
+    g_throw(13, 112, "x");
+    g_check(g_thrown == 1, "svc, our writer off: a file exception after it is thrown as in the game");
+    save_svx::SetForTest(true, true, true);
+    for (const char *t : {".dat", ".dat.bak", ".svc", ".svc.bak", ".svc.old"}) {
+        DeleteFileA((stem + t).c_str());
+    }
+    g_linkedPath = nullptr;
+}
+
+int __cdecl IsThere(const char *path)
+{
+    return rp::Exists(path) ? 1 : 0;
+}
+
+// A hook that reading ours needs could not be installed (nothing else of this start is run here).
+void HookMissing()
+{
+    constexpr DWORD kExistsCall = 0x401a58, kExists = 0x52a3a0;
+    BYTE calls[6][6], exists[8];
+    const DWORD at[6] = {0x401a58, 0x401b09, 0x42f456, 0x5166a3, 0x474fbb, 0x474fd8};
+    for (int i = 0; i < 6; ++i) {
+        std::memcpy(calls[i], CodeAt(at[i]), 6);
+    }
+    std::memcpy(exists, CodeAt(kExists), sizeof(exists));
+    Fresh();
+    Save(kSav, kAuto);
+    save_svx::SetForTest(false, true, true);
+    g_check(!save_svx::Lists(), "svx, not attached: the save window lists none of ours");
+    save_svx::SetForTest(true, true, true);
+    const bool all = save_svx::PatchLooks(false);
+    Place(kExists, reinterpret_cast<const void *>(&IsThere));
+    DWORD rel = 0;
+    std::memcpy(&rel, static_cast<BYTE *>(CodeAt(kExistsCall)) + 1, 4);
+    const auto looks = reinterpret_cast<int(__cdecl *)(const char *)>(reinterpret_cast<DWORD>(CodeAt(kExistsCall)) + 5 +
+                                                                     rel);
+    g_check(!all && save_svx::Lists() && !save_svx::Reading(), "svx, a hook missing: ours are listed though not read");
+    g_check(rp::Exists(kSvx) && !rp::Exists(kSav) && looks(kSav.c_str()) == 1,
+            "svx, a hook missing: the game's look for the chosen file finds ours, so that the load is asked for");
+    save_svx::ChooseFile(kSvx);
+    BuildingUse(77) = 0x5a;
+    const int r = Load(kSav);
+    g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveRestart,
+            "svx, a hook missing: ... and is refused: start the game again; the city as it was");
+    for (int i = 0; i < 6; ++i) {
+        Code(at[i], calls[i], 6);
+    }
+    Code(kExists, exists, sizeof(exists));
+    save_svx::SetForTest(true, true, true);
+    DeleteFileA(kSvx.c_str());
+}
+
 void __cdecl CampaignMenu()
 {
     *kAnySaves = 0;
@@ -1014,7 +1439,12 @@ void Places()
     Put(folder + "x.svx", {1});
     menu();
     g_check(ok && *kAnySaves == 1, "svx: the campaign menu counts a player's .svx (not a part, not a .svc) as a save");
-    for (const char *n : {"y.svx.tmp", "Bronzec01.svc.bak", "Bronzec01.dat.bak", "a.svc.tmp", "a.svc.part"}) {
+    save_svx::ReadingOffForTest();
+    menu();
+    g_check(*kAnySaves == 1, "svx: ... also while ours are not read: a load says why");
+    save_svx::SetForTest(true, true, true);
+    for (const char *n : {"a.svc.bad", "a.dat.bad", "y.svx.tmp", "Bronzec01.svc.bak", "Bronzec01.dat.bak", "a.svc.tmp", "a.svc.part",
+                          "a.svc.old", "a.dat.part"}) {
         Put(folder + n, {1});
     }
     Put(folder + "Bronzec01.dat", {1});
@@ -1197,12 +1627,20 @@ void Chosen()
     Save(other, kAuto);
     g_failAt = Fail::None;
     *kWarnings = 1;
+    SetTime(kSav, kNew);
+    SetTime(kSvx, kOld);
     save_svx::ChooseFile(kSvx);
     r = Load(kSav);
     g_check(!save_svx::Reading() && r == 1 && g_loads == 0 && g_posted != nullptr,
             "svx, off after a fault: the .svx chosen: refused, not the .sav of its name read");
     r = Load(kSav);
     g_check(r == 0 && g_loaded == kSav, "svx, off after a fault: ... and the choice is gone");
+    SetTime(kSav, kOld);
+    SetTime(kSvx, kNew);
+    g_posted = nullptr;
+    r = Load(kSav);
+    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveRestart,
+            "svx, off after a fault: none chosen, ours the newer: refused, not the older .sav read");
     core::options::save_files::Entry e;
     e.size = ours.size();
     e.openable = true;
@@ -1534,6 +1972,11 @@ void SaveSvxTests(void (*check)(bool ok, const char *what))
     Failures();
     Fallback();
     Linked();
+    LinkedNotKept();
+    GoodBackupStays();
+    LaterMissions();
+    LinkedByTheGame();
+    HookMissing();
     Places();
     Chosen();
     WindowAndExport();

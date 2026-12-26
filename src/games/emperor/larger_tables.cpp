@@ -1265,10 +1265,10 @@ void ForgetStaleGetsForTest()
 
 int SaveGameForTest(SaveGame_fn game, const char *path)
 {
-    return SaveAsTheGame(game, path);
+    return SaveAsTheGame(game, path, core::ui::notice::kCityTooLargeToSave);
 }
 
-int SaveAsTheGame(int(__cdecl *game)(const char *), const char *path)
+int SaveAsTheGame(int(__cdecl *game)(const char *), const char *path, const char *refused)
 {
     g_refused = false;
     if (g_shift.Any() && g_uncut) { // the shift test's own save: numbers past the game's counts on purpose
@@ -1328,7 +1328,9 @@ int SaveAsTheGame(int(__cdecl *game)(const char *), const char *path)
              "figures %s, routes %s); a file of that name stays as it was",
              path ? path : "", e.buildings, e.figures, e.routes, g_everBuilding ? "yes" : "no",
              g_everFigure ? "yes" : "no", g_everRoute ? "yes" : "no");
-    core::ui::notice::Post(core::ui::notice::kCityTooLargeToSave, true);
+    if (refused) {
+        core::ui::notice::Post(refused, true);
+    }
     return 1;
 }
 
