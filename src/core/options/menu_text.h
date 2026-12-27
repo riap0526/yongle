@@ -74,6 +74,10 @@ extern const core::lang::Str kKeyNoteWindow, kKeyNoteResolution;
 // the button, its tooltip ({product}) and the red lines under it when Windows could not open the page ({0}: the address;
 // a new line at '\n').
 extern const core::lang::Str kUpdatesTitle, kUpdatesButton, kUpdatesTip, kUpdatesFailed;
+// "Credits" under it (core/options/credits_page): the button's row, the button (and its window's title), its tooltip; in the
+// window who checked a translation ({0}: names), the title over the others' names, and where to read names that cannot be
+// drawn ({0}: the language's folder).
+extern const core::lang::Str kCreditsLabel, kCreditsTitle, kCreditsTip, kCreditsChecked, kCreditsHelpers, kCreditsNotShown;
 
 // A language's tooltip in the options window (core/options/language_row): who translated it ({0}), the version of ours it
 // was made for ({0}; {product}), and that some of its files are not in use.

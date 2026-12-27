@@ -30,11 +30,15 @@ using core::lang::Tr;
 const OptionsGame *g_game = nullptr;
 Window g_window; // the options window
 Window g_keys;   // the Hotkeys window, over it or alone (from the game's Options menu)
+Window g_reading; // a window to read, over the options window (OpenOver)
 bool g_open = false;     // either is open
 bool g_keysOpen = false; // the Hotkeys window is the one shown
 bool g_keysOnly = false; // ... opened alone: closing it closes everything
+bool g_readingOpen = false; // g_reading is the one shown
 bool g_waiting = false;  // a Key row waits for a key (core/ui SetOtherCapture)
 core::diag::Feature g_feature{"options window (core/options/options_host)"};
+bool (*g_idleDue)() = nullptr; // WhenIdle
+void (*g_idleRun)(Painter &painter, const MenuLook &pauseLook) = nullptr;
 
 // The picture under the window, kept at its first drawing (the header says why).
 struct Under {
@@ -107,7 +111,7 @@ void PutUnderBack()
 
 Window &Front()
 {
-    return g_keysOpen ? g_keys : g_window;
+    return g_readingOpen ? g_reading : g_keysOpen ? g_keys : g_window;
 }
 
 void SetWaiting(bool waiting, unsigned endedVk)
@@ -127,7 +131,7 @@ void SetWaiting(bool waiting, unsigned endedVk)
 // Everything closed after an error: the window, a wait for a key (our keys work again), the pause menu under it.
 void Reset()
 {
-    g_open = g_keysOpen = g_keysOnly = false;
+    g_open = g_keysOpen = g_keysOnly = g_readingOpen = false;
     SetWaiting(false, 0);
     g_takeUnder = false;
     DropUnder(); // after an error nothing is put back: the game draws its screen again as it does
@@ -138,7 +142,7 @@ void Close(const char *why)
     if (!g_open) {
         return;
     }
-    g_open = g_keysOpen = g_keysOnly = false;
+    g_open = g_keysOpen = g_keysOnly = g_readingOpen = false;
     SetWaiting(false, 0);
     g_takeUnder = false;
     PutUnderBack();
@@ -155,6 +159,21 @@ void CloseKeys(const char *why)
     }
     g_keysOpen = false;
     core_log("options window: Hotkeys closed (%s)", why);
+}
+
+// The front window wants to close: the one behind it is there again, or everything is closed.
+void CloseFront(const char *why)
+{
+    if (g_readingOpen) {
+        g_readingOpen = false;
+        core_log("options window: the window over it closed (%s)", why);
+    }
+    else if (g_keysOpen) {
+        CloseKeys(why);
+    }
+    else {
+        Close(why);
+    }
 }
 
 void Kept()
@@ -303,12 +322,7 @@ void HandleNow(void *p)
     }
     SetWaiting(w.WaitingForKey(), w.EndedWaitVk());
     if (a == Action::Close) {
-        if (g_keysOpen) {
-            CloseKeys("OK or Cancel");
-        }
-        else {
-            Close("OK or Cancel");
-        }
+        CloseFront("OK or Cancel");
     }
     else if (a == Action::OpenHotkeys && g_game->keyPages != kNoHotkeys) {
         OpenKeys(false);
@@ -352,12 +366,7 @@ void DrawNow(void *)
     Window &w = Front();
     w.Tick(GetTickCount());
     if (w.TakeCloseRequest()) { // OK, then "keep this setting?" answered or timed out
-        if (g_keysOpen) {
-            CloseKeys("OK");
-        }
-        else {
-            Close("OK");
-        }
+        CloseFront("OK");
         return;
     }
     Front().Draw(g_game->pause.painter); // the Hotkeys window covers the options window (the same size)
@@ -450,6 +459,23 @@ bool OpenHotkeys()
     return OpenAt(Where{0, 0, true, nullptr}, "not available after an error");
 }
 
+void OpenOver(const core::lang::Str &title, std::vector<Page> (*pages)(Painter &p))
+{
+    if (!g_open || g_keysOpen) {
+        return;
+    }
+    Prepare(g_reading, false);
+    Look look;
+    look.title = Tr(title);
+    look.okOnly = look.plainHeaders = true;
+    look.hotkeysButton = look.applyButton = false;
+    g_reading.SetLook(look);
+    g_reading.SetPages(pages(g_game->pause.painter));
+    g_reading.Open(0, 0);
+    g_readingOpen = true;
+    core_log("options window: \"%s\" opened over it", title.english);
+}
+
 bool IsOpen()
 {
     return g_open || pm::IsOpen() || save_host::IsOpen();
@@ -474,6 +500,22 @@ bool ScrollForRun(Window &w)
     return true;
 }
 
+// The button of the options window's row with this id, when it opens a window to read.
+bool PressForRun(const char *id)
+{
+    for (int page = 0; page < static_cast<int>(g_window.PageCount()); ++page) {
+        for (const Category &c : g_window.Categories(page)) {
+            for (const Row &r : c.rows) {
+                if (r.id == id && r.press) {
+                    r.press();
+                    return g_readingOpen;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 void NextNow(void *)
 {
     if (g_open && ScrollForRun(Front())) {
@@ -483,8 +525,11 @@ void NextNow(void *)
         Close("automatic run: all shown");
         return;
     }
-    if (g_open && g_window.Confirming()) {
+    if (g_open && (g_readingOpen || g_window.Confirming())) {
         g_window.Closing();
+        if (!g_readingOpen && PressForRun("credits")) {
+            return;
+        }
         Close("automatic run");
         OpenHotkeys();
         return;
@@ -514,6 +559,26 @@ bool NextForRun()
     return Available() && core::diag::Guarded(g_feature, &NextNow, nullptr);
 }
 
+void WhenIdle(bool (*due)(), void (*run)(Painter &painter, const MenuLook &pauseLook))
+{
+    g_idleDue = due;
+    g_idleRun = run;
+}
+
+void EachWindow(void (*use)(void *ctx, Window &w, std::vector<Page> pages, const std::string &name), void *ctx)
+{
+    for (const bool keys : {false, true}) {
+        const auto pages = keys ? g_game->keyPages : g_game->pages;
+        if (keys && pages == kNoHotkeys) {
+            continue;
+        }
+        Window w;
+        Prepare(w, keys);
+        use(ctx, w, pages(), Tr(keys ? mt::kHotkeysTitle : g_game->title));
+    }
+    sr::Clear(); // the rows of these pages: a window makes its own when it opens
+}
+
 bool PauseOptionsKey(unsigned vk, unsigned mods)
 {
     if (!core::input::keys::IsOptionsKey(vk, mods)) {
@@ -530,6 +595,9 @@ void OnPresent(unsigned long caller)
         return;
     }
     if (!g_open) {
+        if (g_idleDue && Available() && !pm::IsOpen() && g_idleDue() && g_game->pause.canDraw(caller)) {
+            g_idleRun(g_game->pause.painter, g_game->pause.look);
+        }
         pm::OnPresent(caller); // the pause menu alone
         return;
     }

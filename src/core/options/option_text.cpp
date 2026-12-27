@@ -135,8 +135,8 @@ const Text kShared[] = {
     {"gameplay", "autosave_count", "How many autosaves are kept. The newest ends in _1, the one before it in _2, and "
                                    "so on; when there are more, the oldest is deleted.",
      nullptr, 0},
-    {"gameplay", "message_list_full", "The game keeps at most 1,000 messages. What happens once the list is full. Saved "
-                                      "games keep the same format and still load without {product}.",
+    {"gameplay", "message_list_full", "The game keeps at most 1,000 messages. This sets what happens when the "
+                                      "list is full.",
      kMessageListFull, N(kMessageListFull)},
     {"video", "window", "Full screen or a window. F5 switches between them.", kWindow, N(kWindow)},
     {"video", "resolution", "The size the game is drawn at. Menus and loading screens are shown as large as the "

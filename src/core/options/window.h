@@ -74,6 +74,12 @@ public:
     {
         (void)x, (void)y, (void)w, (void)h, (void)px, (void)stride;
     }
+    // A text of ours that was longer than its place (core/options/fit.h Text): whole, as it is drawn, the room in pixels.
+    // Only the painter that measures for a language's check listens (core/options/language_check.h).
+    virtual void WasCut(const std::string &whole, const std::string &shown, int room, Font f)
+    {
+        (void)whole, (void)shown, (void)room, (void)f;
+    }
     // The highlight behind selected text in a box, drawn before the text. A painter without one draws none.
     virtual void Selection(int x, int y, int w, int h) { (void)x, (void)y, (void)w, (void)h; }
 };
@@ -106,6 +112,7 @@ enum class Kind {
     Key,         // label left, two key strips on the right: value the first key, toggle the alternative (KeyCode,
                  // 0 none); a click waits for a new key (Backspace leaves it empty)
     Button,      // label left, a text button on the right (press); note's lines under them in red
+    Text,        // label: a line to read (the owner breaks its text: WrapText with Window::kTextLineW)
     Columns,     // column titles over Key rows: label left, rightLabel / rightLabel2 over the keys, a line under
 };
 
@@ -164,6 +171,7 @@ struct Look {
     bool hotkeysButton = true;
     bool applyButton = true;
     bool plainHeaders = false; // section titles in gold at the left, no lines (Augustus's hotkey list)
+    bool okOnly = false;       // a window to read: only the OK button
     bool columnsAbove = false; // the Columns row's key titles above the list, always in sight (Augustus's); no label
 };
 
@@ -231,6 +239,9 @@ public:
     // For an automatic run that looks at the windows: "keep this setting?" asked with nothing to put back.
     void AskForRun(unsigned nowMs);
 
+    // For the check of a language: the first Key row waits for a key, with this line under the rows.
+    void WaitForCheck(const std::string &note, bool error);
+
     // For tests and the game layer.
     size_t PageCount() const { return pages_.size(); }
     const std::vector<Category> &Categories(int page) const { return pages_[page].categories; }
@@ -246,6 +257,8 @@ public:
     // Layout (window coordinates), from the mockups.
     static constexpr int kTabY = 50, kContentY = 82, kContentH = 344, kButtonY = kHeight - 42;
     static constexpr int kCategoryX = 16, kCategoryW = 176, kListX = 196;
+    // The width of a Text row on a page without a category list, with room for the scroll bar.
+    static constexpr int kTextLineW = kWidth - 2 * 16 - 16 - 52;
     // The tooltip almost at once (the game's own show at once; a short pause keeps them from flashing while the mouse
     // crosses the rows).
     static constexpr int kTipDelayMs = 100, kRepeatDelayMs = 400, kRepeatMs = 60;

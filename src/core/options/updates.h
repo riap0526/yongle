@@ -1,4 +1,4 @@
-// The options window's "Updates" rows: our product and version, and a button that opens the page of the latest version
+// The options window's "About" rows: our product and version, and a button that opens the page of the latest version
 // (core/game.h latest_page) in the player's browser. The DLL itself never connects: it does not know whether there is
 // a newer version; the player compares. Not a setting: nothing is saved, Apply and Restore defaults do not touch it.
 //

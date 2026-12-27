@@ -20,7 +20,7 @@ For later releases. The order is not decided yet.
 
 ## Longer term
 
-- **Localization**: UTF-8 translation files and a text engine with open-source fonts, starting with Traditional Chinese. The format will be open and documented, so the community can add **language packs** for other languages without changing the game's files.
+- **Localization**: language packs work now, but only with the letters that the game's own fonts have (those of Western European languages), and [anyone can make one](LANGUAGE_PACKS.md). The next steps are open-source fonts for other languages, starting with Traditional Chinese, and a simpler format for translating the game's own text.
 - Fixing the original's bugs; better support for custom scenarios.
 - Smoother movement of people and animations between simulation steps.
 - Eventually, a **reimplementation** that no longer needs the original executable.

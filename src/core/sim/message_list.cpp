@@ -163,8 +163,7 @@ void RegisterSettings()
         "gameplay", "message_list_full", "Full message list",
         "The game keeps at most 1,000 messages. Once the list is full, the original game drops every new message, so "
         "requests and other news never appear. remove_oldest (default): the oldest message is removed to make room. "
-        "original: new messages are dropped, as in the original game. Saved games keep the same format and still load "
-        "without {product}.",
+        "original: new messages are dropped, as in the original game.",
         Type::Choice, "remove_oldest", Effect::Live, true, true, 0, 0, 0, nullptr, kChoices, kChoiceLabels, 2});
     core::settings::OnChange(i, [](int, const char *v, bool initial) {
         const bool before = RemovesOldest();

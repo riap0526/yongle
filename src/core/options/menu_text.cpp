@@ -127,12 +127,20 @@ const Str kKeyNoteWindow{"panel.key_note_window",
 const Str kKeyNoteResolution{"panel.key_note_resolution",
     "{product} also uses this key to change the resolution; that no longer works with it."};
 
-const Str kUpdatesTitle{"options.updates_title", "Updates"};
+const Str kUpdatesTitle{"options.updates_title", "About"};
 const Str kUpdatesButton{"options.updates_button", "Check for updates"};
 const Str kUpdatesTip{"options.updates_tip",
     "Opens the page of the latest version in your browser, so you can compare it with your version. {product} itself "
     "does not use the internet."};
 const Str kUpdatesFailed{"options.updates_failed", "Your browser could not be opened. The page is:\n{0}"};
+const Str kCreditsLabel{"credits.label", "Translators and helpers"};
+const Str kCreditsTitle{"credits.title", "Credits"};
+const Str kCreditsTip{"credits.tip",
+    "Shows who translated the languages you have installed, and who else helped with {product}."};
+const Str kCreditsChecked{"credits.checked", "The translation was checked by {0}."};
+const Str kCreditsHelpers{"credits.helpers", "Others who helped"};
+const Str kCreditsNotShown{"credits.not_shown",
+    "Some of the names have letters that the game can't show. They are in languages\\{0}\\pack.ini."};
 
 const Str kSaveLoad{"save.load", "Load"};
 const Str kSaveSave{"save.save", "Save"};

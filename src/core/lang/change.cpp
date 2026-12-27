@@ -198,7 +198,7 @@ void Ask()
 void Attach(const Game &game)
 {
     g_game = &game;
-    originals::Attach(game.text, game.memory.text, game.memory.textIndex, "");
+    originals::Attach(game.text, game.memory.text, game.memory.textIndex, game.names, "");
     g_forTest = false;
     g_before = setting::Wanted();
     setting::OnChange(&Ask);
@@ -207,7 +207,7 @@ void Attach(const Game &game)
 void AttachForTest(const Game &game, const char *base)
 {
     g_game = &game;
-    originals::Attach(game.text, game.memory.text, game.memory.textIndex, base);
+    originals::Attach(game.text, game.memory.text, game.memory.textIndex, game.names, base);
     g_before = setting::Wanted();
     g_base = base;
     g_forTest = true;

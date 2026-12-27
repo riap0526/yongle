@@ -144,6 +144,8 @@ set(CORE_SOURCES
     src/core/options/menu_text.cpp
     src/core/options/option_text.cpp
     src/core/options/language_row.cpp
+    src/core/options/credits_page.cpp
+    src/core/options/language_check.cpp
     src/core/options/game_options.cpp
     src/core/options/display_dialog.cpp
     src/core/options/setting_rows.cpp
@@ -175,6 +177,7 @@ set(CORE_SOURCES
     src/core/settings/ini_text.cpp
     src/core/settings/intro_movie.cpp
     src/core/lang/eng_check.cpp
+    src/core/lang/check.cpp
     src/core/lang/pack.cpp
     src/core/lang/originals.cpp
     src/core/lang/strings.cpp
@@ -670,6 +673,18 @@ target_include_directories(test_lang PRIVATE src)
 target_link_options(test_lang PRIVATE -static)
 target_link_libraries(test_lang PRIVATE minhook)
 
+# Offline test of core/lang/check and core/options/language_check (the check of a language for whoever makes it): what the
+# report says, the files to go on with, what is measured in the windows, where it is written.
+add_executable(test_lang_check proxy/ddraw/test_lang_check.cpp src/core/lang/check.cpp src/core/options/language_check.cpp
+    src/core/lang/eng_check.cpp src/core/lang/pack.cpp src/core/hook/hook.cpp
+    src/core/options/window.cpp src/core/options/menu.cpp src/core/options/menu_text.cpp src/core/ui/notice_text.cpp
+    src/core/ui/hotkey.cpp src/core/settings/ini_text.cpp src/core/platform/files.cpp src/core/game.cpp
+    src/core/diag/guard.cpp src/core/log.cpp)
+target_include_directories(test_lang_check PRIVATE src)
+target_compile_definitions(test_lang_check PRIVATE OUR_TEXTS="games/${ENGINE_GAME}/our_texts.inc")
+target_link_options(test_lang_check PRIVATE -static)
+target_link_libraries(test_lang_check PRIVATE minhook)
+
 # Offline test of core/lang/cjk (a language's own font: the file's checks, the pictures, widths, lines, drawing). stb_truetype
 # is the copy Dear ImGui brings (the header only).
 add_executable(test_cjk proxy/ddraw/test_cjk.cpp src/core/lang/cjk/utf8.cpp src/core/lang/cjk/font_file.cpp
@@ -710,7 +725,7 @@ target_link_options(test_game_options PRIVATE -static)
 add_executable(test_latest_page proxy/ddraw/test_latest_page.cpp src/core/options/updates.cpp src/core/options/window.cpp
     src/core/options/setting_rows.cpp src/core/options/option_text.cpp src/core/options/menu_text.cpp
     src/core/settings/settings.cpp src/core/settings/ini_text.cpp src/core/ui/hotkey.cpp src/core/diag/guard.cpp
-    src/core/log.cpp src/core/platform/files.cpp src/core/platform/shell_open.cpp src/core/game.cpp)
+    src/core/log.cpp src/core/platform/files.cpp src/core/platform/shell_open.cpp src/core/diag/background.cpp src/core/game.cpp)
 target_include_directories(test_latest_page PRIVATE src)
 target_link_options(test_latest_page PRIVATE -static)
 

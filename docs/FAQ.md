@@ -40,6 +40,8 @@ Not for now. Yongle works inside the original Windows `Emperor.exe`, so it runs 
 
 Yongle is made and tested with the **English GOG release**, version 1.0.1.0 (the `Emperor.exe` SHA256 is in the [README](../README.md#requirements)). GOG only sells the English edition. Other languages were only sold on the original retail CDs; those editions, and other releases, have not been tested: Yongle may work with them, but it may have problems, or some of its features may not work.
 
+To play the English edition in another language, you need a language pack. None is included yet, but you can [make one yourself](LANGUAGE_PACKS.md).
+
 With any `Emperor.exe` other than the tested one, Yongle shows "Untested Emperor.exe" at the top of the screen for 20 seconds at the start, and the log says which exe it is. Before changing the game, Yongle also checks that it knows the parts of `Emperor.exe` it is about to change. If it doesn't, it makes none of its game changes: you get the original game at its own 1024×768, shown in Yongle's window, and the log says so at the start. If you have another version, please tell us how it went, with the log.
 
 **Use an unmodified `Emperor.exe`.** An exe changed by another tool, such as a widescreen patch, may stop Yongle from working, or cause problems: Yongle only checks the parts it changes itself, not everything such a tool may have changed. If you have used one, restore the original exe (for example by reinstalling or verifying the game in GOG Galaxy) before installing Yongle.

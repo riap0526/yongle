@@ -357,9 +357,76 @@ void LongerTexts()
 
 } // namespace
 
+// A window to read (Look::okOnly): its lines, one button, and that OK and Escape close it; a button's row without a line
+// under it is as high as the others.
+void Reading()
+{
+    std::vector<co::Page> pages(1);
+    pages[0].categories.resize(1);
+    std::vector<co::Row> &rows = pages[0].categories[0].rows;
+    rows.push_back(Header("Dansk"));
+    for (const char *t : {"The first line", "The second line"}) {
+        co::Row r;
+        r.kind = co::Kind::Text;
+        r.label = t;
+        rows.push_back(r);
+    }
+    co::Look look;
+    look.title = "Credits";
+    look.okOnly = look.plainHeaders = true;
+    co::Window w;
+    w.SetLook(look);
+    w.SetPages(pages);
+    w.Open(0, 0);
+    FakePainter p = Draw(w);
+    const Op *first = p.FindText("The first line"), *second = p.FindText("The second line"), *ok = p.FindText("OK");
+    Check(p.FindText("Credits") && first && second && first->font == co::Font::Label && second->y - first->y == 20,
+          "reading: the title and the lines");
+    Check(first && first->x + co::Window::kTextLineW <= co::kWidth - 16 && AllInside(p), "reading: room for a whole line");
+    Check(ok && p.Count("bar") == 1 && !p.FindText("Cancel") && !p.FindText("Apply") && !p.FindText("Hotkeys"),
+          "reading: only the OK button");
+    if (ok) {
+        w.MouseDown(Cx(ok), Cy(ok), 0);
+        Check(w.MouseUp(Cx(ok), Cy(ok)) == co::Action::Close, "reading: OK closes it");
+        Check(w.Key(0x1b) == co::Action::Close, "reading: Escape closes it"); // VK_ESCAPE
+    }
+    for (int x = 4; x < co::kWidth; x += 8) { // where the other buttons are in the options window
+        if (ok && (x < ok->x - 90 || x > ok->x + 90)) {
+            w.MouseDown(x, co::Window::kButtonY + 5, 0);
+            if (w.MouseUp(x, co::Window::kButtonY + 5) != co::Action::None) {
+                Check(false, "reading: nothing else to press at the bottom");
+            }
+        }
+    }
+
+    co::Row button;
+    button.kind = co::Kind::Button;
+    button.label = "Pericles 1.0";
+    button.button = "Look";
+    rows = {button, CheckRow("After it", 1, 1)};
+    look.okOnly = false;
+    w.SetLook(look);
+    w.SetPages(pages);
+    w.Open(0, 0);
+    p = Draw(w);
+    const int alone = p.FindText("After it")->y - p.FindText("Pericles 1.0")->y;
+    rows[0].note = [] { return std::string(); };
+    w.SetPages(pages);
+    w.Open(0, 0);
+    p = Draw(w);
+    Check(alone == p.FindText("After it")->y - p.FindText("Pericles 1.0")->y, "reading: ... no room for a note it does not have");
+    rows[0].note = &Note;
+    w.SetPages(pages);
+    w.Open(0, 0);
+    p = Draw(w);
+    Check(alone < p.FindText("After it")->y - p.FindText("Pericles 1.0")->y && alone <= 34,
+          "reading: a button's row is higher only with a line under it");
+}
+
 int main()
 {
     Cutting();
+    Reading();
     LongerTexts();
     std::memset(g_values, 0, sizeof(g_values));
     g_values[0] = 80;

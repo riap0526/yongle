@@ -18,8 +18,10 @@
 #include "core/settings/settings.h"
 #include "core/ui/notice.h"
 
+#include "credits_window.h"
 #include "draw_accents.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -212,11 +214,12 @@ inline void *__fastcall KeyedLoad(void *self, void *, const char *file, const vo
 
 // The files of one language; pad: where its strings start, so that the index differs too. skipped: an event message it
 // lacks.
-// Besides group 0: the groups with names of files among their texts (9 the name a new player starts with, 53 the
-// autosaves), the cities' names (21) and the names a player can take (197; Emperor: 342 too, and the last of 341 is the
-// one a new emperor starts with).
-constexpr int kLastOfWindow = 17;
-constexpr DWORD kStrings = 2 + 7 + 2 + 4 + 2 + (kLastOfWindow + 1) + 3;
+// Besides group 0: the groups with names among their texts that stay English (9 the name a new player starts with, 53 the
+// autosaves, 95 the fields of an adventure's or a campaign's text file, 96 the file a new one is copied from), the cities'
+// names (21) and the names a player can take (197, in Emperor with a last one that ends the list; Emperor: 342 too, and the
+// last of 341 is the one a new emperor starts with).
+constexpr int kLastOfWindow = 17, kLastOfNames = 21;
+constexpr DWORD kStrings = 2 + 17 + 2 + 4 + 2 + 2 + (kLastOfNames + 1) + (kLastOfWindow + 1) + 3;
 inline std::string TextFile(const std::string &what, int pad)
 {
     const std::string of = what.substr(what.find(':')); // ":" and the language
@@ -225,12 +228,20 @@ inline std::string TextFile(const std::string &what, int pad)
         window.push_back("line " + std::to_string(i) + of);
     }
     window.push_back("My Name" + of);
+    std::vector<std::string> names = {"Ivan" + of, "Olaf" + of};
+    for (int i = 2; i < kLastOfNames; ++i) {
+        names.push_back("name " + std::to_string(i) + of);
+    }
+    names.push_back("-DONE-" + of);
     const std::map<int, std::vector<std::string>> groups = {
         {0, {what, "second"}},
-        {9, {"title" + of, "", "b" + of, "c" + of, "d" + of, "Your Name Here" + of, "e" + of}},
+        {9, {"title" + of, "", "b" + of, "c" + of, "d" + of, "Your Name Here" + of, "e" + of, "map" + of, "editor" + of,
+             "demo" + of, "web" + of, of == ":fr" ? "no zero" + of : "", "n12" + of, "n13" + of, "n14" + of, "n15" + of, "n16" + of}},
         {21, {"Sparta" + of, "Athens" + of}},
         {53, {"autosave" + of + ".sav", "replay" + of + ".SAV", "window" + of, "last" + of}},
-        {197, {"Ivan" + of, "Olaf" + of}},
+        {95, {"Its_Title" + of, "Its_Introduction" + of}},
+        {96, {"Template" + of, "not found" + of}},
+        {197, names},
         {341, window},
         {342, {"Names" + of, "Olga" + of, "Vera" + of}}};
     std::string s(0x1f5c, '\0'), texts(static_cast<size_t>(pad), ' ');
@@ -245,7 +256,7 @@ inline std::string TextFile(const std::string &what, int pad)
         for (const std::string &t : g.second) {
             texts += t + '\0';
         }
-        if (g.first == 9 && of != ":en") { // more texts than the number says, which the English file has not
+        if ((g.first == 9 || g.first == 53) && of != ":en") { // more texts than the number says, which the English file has not
             texts += std::string("more") + '\0' + "and more" + '\0';
         }
     }
@@ -268,15 +279,24 @@ inline const char *GameText(int group, int index)
     return p;
 }
 
-// The texts that are names of files are the English ones, the others of their groups the language's. What is wrong, or "".
+// The texts that are names to the game are the English ones, the others of their groups the language's. What is wrong, or
+// "". Emperor has more of them.
 inline std::string NamesNotIn(const std::string &lang)
 {
+    const std::string more = std::strstr(g_world.game->text, "Emperor") ? "en" : lang;
     const struct {
         int group, index;
         std::string want;
-    } rows[] = {{9, 0, "title:" + lang}, {9, 2, "b:" + lang}, {9, 4, "d:" + lang}, {9, 5, "Your Name Here:en"}, {9, 6, "e:" + lang},
-                {53, 0, "autosave:en.sav"}, {53, 1, "replay:en.SAV"}, {53, 2, "window:" + lang}, {53, 3, "last:" + lang},
-                {21, 1, "Athens:" + lang}, {197, 0, "Ivan:" + lang}};
+    } rows[] = {{9, 0, "title:en"}, {9, 2, "b:" + lang}, {9, 4, "d:" + lang}, {9, 5, "Your Name Here:en"}, {9, 6, "e:" + lang},
+                {9, 7, "map:en"}, {9, 8, "editor:" + lang}, {9, 9, "demo:" + lang}, {9, 10, "web:en"},
+                {9, 11, "n12:en"}, // empty in English and nl, not in fr: what the game finds for it in the English file
+                {9, 12, "n12:" + more}, {9, 13, "n13:" + more}, {9, 14, "n14:" + more}, {9, 15, "n15:" + more},
+                {9, 16, "n16:" + more},
+                {9, 17, lang == "en" ? "Sparta:en" : "more"}, {53, 4, lang == "en" ? "Its_Title:en" : "more"}, // past their numbers
+                {53, 0, "autosave:en.sav"}, {53, 1, "replay:en.SAV"}, {53, 3, "last:en"},
+                {95, 0, "Its_Title:en"}, {95, 1, "Its_Introduction:en"}, {96, 0, "Template:en"}, {96, 1, "not found:" + lang},
+                {21, 1, "Athens:" + lang}, {197, 0, "Ivan:" + lang}, {197, 20, "name 20:" + lang},
+                {197, kLastOfNames, "-DONE-:" + more}, {341, 0, "line 0:" + lang}};
     for (const auto &r : rows) {
         if (GameText(r.group, r.index) != r.want) {
             return "text " + std::to_string(r.group) + "." + std::to_string(r.index) + ": " + GameText(r.group, r.index);
@@ -456,7 +476,7 @@ inline void Rebuilt()
 // game: the game layer's; its two functions are LangLoad and KeyedLoad above by now. logged: whether text is in the log.
 inline void Run(const Game &real, const Detours &d, Check_fn check, bool (*logged)(const char *text))
 {
-    static const Game game(real.files, real.text, real.messages, real.events, real.memory, &Ready, &Rebuilt);
+    static const Game game(real.files, real.text, real.messages, real.events, real.memory, real.names, &Ready, &Rebuilt);
     g_world.game = &game;
     g_world.base = "test_language_change\\";
     PutLanguage("en", 0, -1);
@@ -544,6 +564,13 @@ inline void Run(const Game &real, const Detours &d, Check_fn check, bool (*logge
         }
     }
 
+    // The game cannot open its text file again, and keeps what it has: the names in it are made already.
+    Start(d, "nl");
+    g_world.fail = Fail::NoText;
+    g_world.failures = 1;
+    check(d.langLoad(game.text, "") == 0 && NotIn("nl").empty() && !logged("its names stay as they are"),
+          "change: a text file the game cannot open: the texts and the names it has stay");
+
     // Every step failing, once (English comes back) and every time (the language before stays).
     const char *const names[] = {"none", "no text file", "no memory for the texts", "no messages file",
                                  "no memory for the messages", "a fault before anything", "a fault in the texts",
@@ -598,7 +625,7 @@ inline void Run(const Game &real, const Detours &d, Check_fn check, bool (*logge
     // An error while the language is read: the same, and no change after it in this run.
     const core::lang::GameFiles bad(real.files.game, real.files.files, real.files.count,
                                     16 - core::site::g_imageShift);
-    const Game unreadable(bad, real.text, real.messages, real.events, real.memory, &Ready, &Rebuilt);
+    const Game unreadable(bad, real.text, real.messages, real.events, real.memory, real.names, &Ready, &Rebuilt);
     Start(d, "nl");
     core::lang::change::AttachForTest(unreadable, g_world.base.c_str());
     Choose("fr");
@@ -745,6 +772,9 @@ inline void RunRow(const Game &real, Check_fn check)
             std::printf("      %s: %s\n", offered[i].folder.c_str(), help.c_str());
         }
     }
+    if (!accents::On()) { // with every letter given an accent the sentences are not the ones looked for
+        credits_window::RunCredits(check);
+    }
 }
 
 // The options window open over the game, as when the player chooses in it: the passes of the loop go on, and the language
@@ -778,7 +808,17 @@ inline void RunWindow(Check_fn check, const core::display::ModalInput *const *mo
         pause, kOurs, [] { return std::vector<core::options::Page>{}; }, oh::kNoHotkeys,
         [](unsigned, unsigned) { return false; }, nullptr, 0, false, [](oh::GameFrame *) { return false; });
     oh::Attach(window);
+    const auto page = [](core::options::Painter &) {
+        std::vector<core::options::Page> pages(1);
+        pages[0].categories.resize(1);
+        return pages;
+    };
+    oh::OpenOver(kOurs, page);
+    check(!oh::WindowOpen(), "reading: no window over the options window without it");
     check(NotIn("nl").empty() && oh::Open(0, 0) && oh::WindowOpen() && *modal, "change: the options window is open");
+    oh::OpenOver(kOurs, page);
+    (*modal)->message(WM_RBUTTONUP, 0, 0, 0, 0);
+    check(oh::WindowOpen() && *modal, "reading: the window over the options window closed: the options window is there again");
     Choose("english");
     pass();
     pass();

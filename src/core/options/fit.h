@@ -48,7 +48,14 @@ template <typename Wide> std::string Cut(const std::string &text, int width, con
 // One of our texts as it is drawn in a width.
 inline std::string Text(Painter &p, const std::string &text, int width, Font f)
 {
-    return On() ? Cut(text, width, [&p, f](const std::string &s) { return p.TextWidth(s.c_str(), f); }) : text;
+    if (!On()) {
+        return text;
+    }
+    std::string shown = Cut(text, width, [&p, f](const std::string &s) { return p.TextWidth(s.c_str(), f); });
+    if (shown != text) {
+        p.WasCut(text, shown, width, f);
+    }
+    return shown;
 }
 
 // A button's width: as it is in English, or wider for its label.

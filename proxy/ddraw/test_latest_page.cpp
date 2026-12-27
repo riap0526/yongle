@@ -1,12 +1,15 @@
-// Offline test of core/options/updates (no DLL, no game): the options window's "Updates" rows in a real Window with a
-// fake painter. What opens the page is a fake: no browser is started and nothing connects.
+// Offline test of core/options/updates (no DLL, no game): the options window's "About" rows in a real Window with a
+// fake painter. What opens the page is a fake: no browser is started and nothing connects. At the end the real one
+// (core/platform/shell_open) is given a file that is not there.
 #include "core/display/common_sizes.h"
 #include "core/display/logical_size.h"
 #include "core/display/virtual_display.h"
+#include "core/diag/background.h"
 #include "core/game.h"
 #include "core/options/setting_rows.h"
 #include "core/options/updates.h"
 #include "core/options/window.h"
+#include "core/platform/shell_open.h"
 #include "draw_record.h"
 
 #include <cstdio>
@@ -132,6 +135,26 @@ bool Click(co::Window &w, const char *text)
     return w.MouseUp(t->x + 4, t->y + 4) == co::Action::None;
 }
 
+int g_answer = -1;
+HANDLE g_answered = nullptr;
+
+// What the real ShellOpen answers for a file that is not there: nothing opens either way.
+int OpenMissing(bool unattended)
+{
+    core::diag::background::SetForTest(unattended, core::diag::background::How::Off, nullptr);
+    g_answer = -1;
+    g_answered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    const bool started = core::platform::ShellOpen(L"test_latest_page_no_such_file.txt", "open file", [](bool ok, unsigned) {
+        g_answer = ok;
+        SetEvent(g_answered);
+    });
+    if (started) {
+        WaitForSingleObject(g_answered, 20000);
+    }
+    CloseHandle(g_answered);
+    return g_answer;
+}
+
 const char *const kButton = "Check for updates", *const kAddress = "example.org/latest",
                   *const kFailed = "Your browser could not be opened. The page is:";
 
@@ -157,7 +180,7 @@ int main()
     w.SetPages(Pages());
     w.Open(0, 0);
     FakePainter p = Draw(w);
-    Check(p.Find("Updates") && p.Find("Tester 1.2.3-x") && p.Find(kButton) && !p.Find(kAddress),
+    Check(p.Find("About") && p.Find("Tester 1.2.3-x") && p.Find(kButton) && !p.Find(kAddress),
           "drawn: the title, product and version, the button; no red line");
     Check(g_opened == 0, "nothing is opened by showing it");
     // The tooltip, on the button and on the version.
@@ -213,6 +236,9 @@ int main()
     Check(!Draw(w).Find(kAddress), "an answer from the last opening says nothing");
     Click(w, kButton);
     Check(g_opened == 5, "opened again: the button works at once");
+
+    Check(OpenMissing(false) == 0, "Windows is asked: it cannot open a file that is not there");
+    Check(OpenMissing(true) == 1, "an unattended run: Windows is not asked, the answer is yes");
 
     std::printf("%s\n", g_failures ? "SOME TESTS FAILED" : "all tests passed");
     return g_failures ? 1 : 0;

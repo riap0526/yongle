@@ -1,4 +1,4 @@
-// The game's texts that are names of files, always in English: see originals.h.
+// The game's texts that are names to it, always in English: see originals.h.
 #include "core/lang/originals.h"
 
 #include "core/diag/guard.h"
@@ -8,6 +8,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -19,14 +20,12 @@ namespace {
 
 using core::site::At;
 
-core::diag::Feature g_feature{"the file names among the game's texts (core/lang/originals)"};
+core::diag::Feature g_feature{"the names among the game's texts (core/lang/originals)"};
 
 // A text file: 28 bytes, each group's offset and number of texts (8 bytes a group), the texts. There can be more texts
 // after a group's than its number says, and not as many in every language.
 constexpr size_t kHead = 28, kGroups = 1000, kTexts = kHead + kGroups * 8;
 constexpr DWORD kLargest = 16u << 20;
-constexpr int kAutosaves = 53;                  // the first ones end in ".sav", the others are words of a window
-constexpr int kNewPlayer = 9, kNewPlayerAt = 5; // "Your Name Here"
 
 std::string g_file, g_base;
 unsigned long g_text = 0, g_index = 0;
@@ -103,44 +102,78 @@ std::vector<std::string> Group(const char *index, const char *text, size_t size,
     return out;
 }
 
-bool IsSave(const std::string &text)
+// The text the game finds for (group, index) in a whole text file: where that text is empty, the next one that is not.
+// nullptr: none up to the end of the file.
+const char *Found(const std::string &file, int group, int index)
 {
-    constexpr char kEnd[] = ".sav"; // with its zero
-    return text.size() > sizeof(kEnd) && _stricmp(text.c_str() + text.size() - sizeof(kEnd), kEnd) == 0;
+    const char *at = file.data() + kTexts + Offset(file.data() + kHead, group);
+    const char *const end = file.data() + file.size(); // its own zero follows
+    for (; at < end && index > 0; ++at) {
+        index -= Ends(at) ? 1 : 0;
+    }
+    while (at < end && static_cast<unsigned char>(*at) < 0x20) {
+        ++at;
+    }
+    return at < end ? at : nullptr;
 }
 
-// The two groups with names of files, and where each was put when it was made again: not one of the file's then.
+// A group with names.
 struct Kept {
-    int group;
-    bool (*isName)(const std::vector<std::string> &all, size_t i);
-    const char *at = nullptr;
+    int group = 0;
+    bool all = false;
+    std::vector<size_t> names = {}; // which ones, when not all
     std::vector<std::string> theirs = {};
+
+    bool IsName(size_t i) const { return all || std::find(names.begin(), names.end(), i) != names.end(); }
 };
-Kept g_kept[] = {{kAutosaves, [](const std::vector<std::string> &all, size_t i) { return IsSave(all[i]); }},
-                 {kNewPlayer, [](const std::vector<std::string> &, size_t i) { return i == kNewPlayerAt; }}};
+std::vector<Kept> g_kept;
+std::vector<const char *> g_made; // where a group was put when it was made again: not one of the file's then
+
+void SetNames(const Names &names)
+{
+    g_kept.clear();
+    for (int i = 0; i < names.count; ++i) {
+        const NameText &n = names.list[i];
+        auto k = std::find_if(g_kept.begin(), g_kept.end(), [&](const Kept &o) { return o.group == n.group; });
+        if (k == g_kept.end()) {
+            k = g_kept.insert(k, Kept{});
+            k->group = n.group;
+        }
+        if (n.index < 0) {
+            k->all = true;
+        }
+        else {
+            k->names.push_back(static_cast<size_t>(n.index));
+        }
+    }
+}
 
 // The group in the game's memory made again, with the English text where one is a name. The game finds a group by its
 // offset from its texts, wherever that leads.
 void KeepIn(Kept &k, const std::string &english)
 {
     char *index = At<char>(g_index);
-    const char *text = *At<const char *>(g_text);
+    const char *const loaded = *At<const char *>(g_text);
     const int group = k.group;
     const std::vector<std::string> ours = Group(english.data() + kHead, english.data() + kTexts,
                                                 english.size() - kTexts, group);
     const std::vector<std::string> theirs = std::move(k.theirs);
     const size_t count = Count(english.data() + kHead, group);
     if (count == 0 || Count(index, group) != count || ours.size() < count || theirs.size() < count) {
-        core_log("language: group %d has %d of %d texts, not %d: its names of files stay as they are", group,
+        core_log("language: group %d has %d of %d texts, not %d: its names stay as they are", group,
                  static_cast<int>(theirs.size()), static_cast<int>(Count(index, group)), static_cast<int>(count));
         return;
     }
     std::string all(1, '\0'); // the game looks at the byte before an empty text
     int changed = 0;
     for (size_t i = 0; i < theirs.size(); ++i) {
-        const bool name = i < count && k.isName(ours, i);
-        all += name ? ours[i] : theirs[i];
-        changed += name && ours[i] != theirs[i] ? 1 : 0;
+        std::string text = theirs[i];
+        if (i < count && k.IsName(i)) {
+            const char *const found = ours[i].size() > 1 ? nullptr : Found(english, group, static_cast<int>(i));
+            text = found ? std::string(found) + '\0' : ours[i];
+        }
+        all += text;
+        changed += text != theirs[i] ? 1 : 0;
     }
     if (changed == 0) {
         return;
@@ -149,10 +182,10 @@ void KeepIn(Kept &k, const std::string &english)
     char *kept = new char[all.size()]; // never freed: the game holds pointers into its texts
     std::memcpy(kept, all.data(), all.size());
     const uint32_t offset = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(kept + 1)) -
-                            static_cast<uint32_t>(reinterpret_cast<uintptr_t>(text));
+                            static_cast<uint32_t>(reinterpret_cast<uintptr_t>(loaded));
     std::memcpy(index + 8 * static_cast<size_t>(group), &offset, sizeof(offset));
-    k.at = kept + 1;
-    core_log("language: %d text(s) of group %d are names of files: the English ones are used", changed, group);
+    g_made.push_back(kept + 1);
+    core_log("language: %d text(s) of group %d are names the game looks for: the English ones are used", changed, group);
 }
 
 void KeepNow(void *p)
@@ -161,11 +194,11 @@ void KeepNow(void *p)
     if (!english || *At<const char *>(g_text) == nullptr) {
         return;
     }
-    // Both read before either is moved: a group ends where the next one starts. One that is moved already (the game kept
+    // All read before one is moved: a group ends where the next one starts. One that is moved already (the game kept
     // its texts, for it could not read the file) stays.
     const char *index = At<char>(g_index), *text = *At<const char *>(g_text);
     for (Kept &k : g_kept) {
-        if (k.at && text + Offset(index, k.group) == k.at) {
+        if (std::find(g_made.begin(), g_made.end(), text + Offset(index, k.group)) != g_made.end()) {
             return;
         }
     }
@@ -201,22 +234,14 @@ void TextNow(void *p)
     if (!file || a.group < 0 || a.group >= static_cast<int>(kGroups) || a.index < 0) {
         return;
     }
-    const char *at = file->data() + kTexts + Offset(file->data() + kHead, a.group);
-    const char *const end = file->data() + file->size(); // its own zero follows
-    int skip = a.index;
-    for (; at < end && skip > 0; ++at) {
-        skip -= Ends(at) ? 1 : 0;
-    }
-    while (at < end && static_cast<unsigned char>(*at) < 0x20) {
-        ++at;
-    }
-    a.text = at < end ? at : nullptr;
+    a.text = Found(*file, a.group, a.index);
 }
 
 } // namespace
 
-void Attach(const char *file, unsigned long text, unsigned long index, const std::string &base)
+void Attach(const char *file, unsigned long text, unsigned long index, const Names &names, const std::string &base)
 {
+    SetNames(names);
     g_file = file;
     g_text = text;
     g_index = index;
@@ -239,7 +264,7 @@ void Keep(const char *english)
         return;
     }
     if (!core::diag::Guarded(g_feature, &KeepNow, const_cast<char *>(english))) {
-        core_log("language: the names of files among the game's texts stay in the language (an error)");
+        core_log("language: the names among the game's texts stay in the language (an error)");
     }
 }
 

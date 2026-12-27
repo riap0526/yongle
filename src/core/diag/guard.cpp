@@ -5,6 +5,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -13,7 +14,7 @@ namespace core::diag {
 
 namespace {
 
-constexpr long kMaxHardware = 40, kMaxCpp = 20; // logged per run
+constexpr long kMaxHardware = 40, kMaxCpp = 20, kMaxLeft = 20; // logged per run
 std::atomic<long> g_loggedHardware{0}, g_loggedCpp{0};
 HMODULE g_self = nullptr;
 constexpr unsigned kWhereSize = 1024; // module+offset, and the function and source line from the symbol table
@@ -29,6 +30,7 @@ struct GuardFrame {
     void *address;
 };
 thread_local GuardFrame *t_guard = nullptr;
+bool g_ownRecord = false; // Guarded puts a record of its own into the SEH chain (RecordAllowed)
 
 bool Hardware(DWORD code)
 {
@@ -423,6 +425,48 @@ LONG CALLBACK Handler(EXCEPTION_POINTERS *ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// Guarded's own record in the SEH chain. It takes no exception; the system also calls it when somebody outside Guarded
+// has taken one (the game's try/catch, its longjmp) and the stack is unwound past it.
+struct UnwindRecord {
+    EXCEPTION_REGISTRATION_RECORD r; // first: the system knows the record by its address
+    GuardFrame *frame;
+};
+
+EXCEPTION_DISPOSITION __cdecl OnUnwind(EXCEPTION_RECORD *er, void *record, CONTEXT *, void *)
+{
+    constexpr DWORD kUnwinding = 2 | 4; // EXCEPTION_UNWINDING, EXCEPTION_EXIT_UNWIND
+    if (er->ExceptionFlags & kUnwinding) {
+        static std::atomic<long> logged{0};
+        GuardFrame *g = static_cast<UnwindRecord *>(record)->frame;
+        t_guard = g->prev; // first: g's frame is gone after this
+        const int restored = g->undo ? g->undo->Undo() : 0;
+        if (logged.fetch_add(1) < kMaxLeft) {
+            core_log("diag: feature \"%s\" left in the middle of a call by an exception (0x%08lx) that the game takes "
+                     "itself; %d changed value(s) put back; it stays on",
+                     g->feature->name, er->ExceptionCode, restored);
+        }
+    }
+    return ExceptionContinueSearch;
+}
+
+// Whether the system accepts a record whose handler is in our module: a module can say that it has no handlers, or list
+// the only ones it has. With a handler that is not accepted the system ends the program at any exception.
+bool RecordAllowed(HMODULE m)
+{
+    auto *base = reinterpret_cast<const BYTE *>(m);
+    auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + reinterpret_cast<const IMAGE_DOS_HEADER *>(m)->e_lfanew);
+    if (nt->OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_NO_SEH) {
+        return false;
+    }
+    const IMAGE_DATA_DIRECTORY &d = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG];
+    if (d.VirtualAddress == 0) {
+        return true;
+    }
+    auto *config = reinterpret_cast<const IMAGE_LOAD_CONFIG_DIRECTORY32 *>(base + d.VirtualAddress);
+    return config->Size < offsetof(IMAGE_LOAD_CONFIG_DIRECTORY32, SEHandlerCount) + sizeof(DWORD) ||
+           (config->SEHandlerTable == 0 && config->SEHandlerCount == 0);
+}
+
 } // namespace
 
 bool LoadSymbols(const wchar_t *path)
@@ -496,6 +540,11 @@ void InstallExceptionLog()
     }
     else {
         core_log("diag: AddVectoredExceptionHandler failed (%lu)", GetLastError());
+    }
+    g_ownRecord = RecordAllowed(g_self);
+    if (!g_ownRecord) {
+        core_log("diag: this module was built without exception handlers of its own: an exception of the game that leaves a "
+                 "feature of ours is not noticed");
     }
 }
 
@@ -572,8 +621,17 @@ bool Guarded(Feature &f, void (*fn)(void *), void *arg, Restore *undo)
         Disable(*self->feature, why);
         return false;
     }
+    UnwindRecord own;
+    own.r.Next = static_cast<EXCEPTION_REGISTRATION_RECORD *>(g.seh);
+    own.r.Handler = reinterpret_cast<PEXCEPTION_ROUTINE>(reinterpret_cast<void *>(&OnUnwind));
+    own.frame = &g;
     t_guard = &g;
+    auto *tib = reinterpret_cast<volatile NT_TIB *>(NtCurrentTeb());
+    if (g_ownRecord) {
+        tib->ExceptionList = &own.r;
+    }
     fn(arg);
+    tib->ExceptionList = own.r.Next;
     t_guard = g.prev;
     return true;
 }

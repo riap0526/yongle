@@ -24,6 +24,10 @@
 // guarded call is taken by the guard even if a game function further down would have caught it (VC6 catch(...)
 // also catches hardware exceptions). Inside our guarded calls that is the intent: the fault comes from the state we
 // set up, and the game's handler would carry on with that state.
+//
+// An exception that is not a hardware one (the game's throw), or a longjmp of the game, may leave a guarded call for a
+// handler outside it. Nothing is wrong with our feature then: it stays on, its Restore list is undone, and the thread no
+// longer counts as inside the call (logged, at most 20 times). Guarded sees it through a record of its own in the SEH chain.
 #pragma once
 
 #include <atomic>

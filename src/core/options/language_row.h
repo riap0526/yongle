@@ -6,9 +6,13 @@
 
 #include "core/options/window.h"
 
+#include <string>
 #include <vector>
 
 namespace core::options::language_row {
+
+// The first of the two that the game's fonts can show, else "".
+std::string Drawable(std::string own, std::string english);
 
 // Whether there is a language to choose: without one the row is left out.
 bool Offered();

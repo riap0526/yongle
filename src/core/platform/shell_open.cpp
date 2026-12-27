@@ -1,5 +1,6 @@
 #include "core/platform/shell_open.h"
 
+#include "core/diag/background.h"
 #include "core/log.h"
 
 #include <cstdint>
@@ -25,6 +26,13 @@ struct Request {
 DWORD WINAPI OpenThread(void *p)
 {
     const std::unique_ptr<Request> r(static_cast<Request *>(p));
+    if (core::diag::background::Autorun()) { // nobody asked for it, and it would come in front of whoever is there
+        core_log("shell: %s %ls: not opened, an unattended run", r->what, r->target.c_str());
+        if (r->done) {
+            r->done(true, r->tag);
+        }
+        return 0;
+    }
     using Exec = HINSTANCE(WINAPI *)(HWND, const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t *, int);
     using Init = HRESULT(WINAPI *)(void *, DWORD);
     HMODULE ole = LoadLibraryW(L"ole32.dll"); // ShellExecute wants COM on its thread

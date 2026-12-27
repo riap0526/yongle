@@ -611,6 +611,7 @@ extern "C" void emperor_attach(void)
     // Before the C runtime's start, which loads the event messages.
     emperor::language::Attach(); // languages\<code>\: the game's texts in another language
     emperor::language_change::Attach(); // ... and the player choosing one while the game runs
+    emperor::language::AttachCheck(); // ... and its check, when its pack.ini asks for it
     if (!Matches(kAfterTick)) {
         core_log("emperor: %s at 0x%lx does not match: the game's own simulation pace", kAfterTick.name,
                  kAfterTick.address);

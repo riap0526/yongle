@@ -6,9 +6,11 @@
 // refuses the change; Guarded puts the list back before the feature is switched off (logged with the count);
 // nested guards each put back only their own list; Forget keeps the changes. Symbol table (test_guard.syms, made at
 // build time): addresses in this exe are logged with the function and the source line (a return address with the
-// line of the call); a table from another build or a missing one is not used (logged); CR LF line breaks load.
+// line of the call); a table from another build or a missing one is not used (logged); CR LF line breaks load. An
+// exception or a longjmp of the game that passes a guarded call: guard_unwind.h.
 #include "core/diag/guard.h"
 #include "core/log.h"
+#include "guard_unwind.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -217,6 +219,8 @@ int main()
                   !core::diag::Enabled(g_innerFeature),
               "nested: the inner call put back its own value, the outer one completed");
     }
+
+    guard_unwind::Test(&Check, &LogContains);
 
     volatile char big[4096];
     big[4095] = 7;

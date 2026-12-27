@@ -4,6 +4,7 @@
 #include "core/display/tile_layout.h"
 #include "core/lang/convert.h"
 #include "core/log.h"
+#include "core/options/credits_page.h"
 #include "core/options/game_options.h"
 #include "core/options/save_minimap.h"
 #include "core/options/hotkeys_page.h"
@@ -17,6 +18,7 @@
 #include "core/ui/hotkey.h"
 #include "games/emperor/options_original.h"
 #include "games/emperor/game_menu.h"
+#include "games/emperor/credits.h"
 #include "games/emperor/options_text.h"
 #include "games/emperor/site.h"
 
@@ -231,6 +233,7 @@ std::vector<co::Page> BuildPages()
         Add(c.rows, "ui", "info_window");
         Add(c.rows, "ui", "minimap_picture_scale");
         core::options::updates::Rows(c.rows);
+        core::options::credits::Rows(c.rows, emperor::kHelpers);
         general.categories.push_back(std::move(c));
     }
     {

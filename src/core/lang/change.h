@@ -15,6 +15,7 @@
 // Threads: the game thread.
 #pragma once
 
+#include "core/lang/originals.h"
 #include "core/lang/pack.h"
 
 namespace core::lang::change {
@@ -38,14 +39,16 @@ struct Game {
     using Rebuilt_fn = void (*)();
 
     Game(const GameFiles &files, const char *text, const char *messages, const char *events, const Memory &memory,
-         Ready_fn ready, Rebuilt_fn rebuilt)
-        : files(files), text(text), messages(messages), events(events), memory(memory), ready(ready), rebuilt(rebuilt)
+         const originals::Names &names, Ready_fn ready, Rebuilt_fn rebuilt)
+        : files(files), text(text), messages(messages), events(events), memory(memory), names(names), ready(ready),
+          rebuilt(rebuilt)
     {
     }
 
     const GameFiles &files;
     const char *text, *messages, *events; // the names of its files; text: when it has not asked for one yet
     Memory memory;
+    originals::Names names; // the texts that stay English in every language
     Ready_fn ready;     // no window of ours open, no box or message of the game that keeps a text while it is open
     Rebuilt_fn rebuilt; // after a change: what the game and the game layer made of the old texts, the screen drawn again
 };

@@ -136,6 +136,12 @@ const core::lang::glyphs::Game kGlyphGame{
     core::lang::glyphs::English{kEnglishFonts, static_cast<int>(sizeof(kEnglishFonts) / sizeof(kEnglishFonts[0])),
                                 kEnglishTable}};
 
+// The texts that are names to the game: 9: its window's title, by which it finds itself already running, the name a new
+// player starts with (a folder's name later), names of files, web addresses; 53: the autosaves; 95: the fields of a
+// campaign's text file (0x438d40); 96: the file a new one is copied from; 197: the end of the list of names.
+constexpr core::lang::originals::NameText kNames[] = {{9, 0},  {9, 5},  {9, 7},  {9, 10},  {9, 11},  {9, 12}, {9, 13},
+                                                      {9, 14}, {9, 15}, {9, 16}, {53, -1}, {95, -1}, {96, 0}, {197, 21}};
+
 } // namespace
 
 void RegisterSettings()
@@ -171,6 +177,11 @@ const Detour *Detours(int *count)
 const core::lang::GameFiles &Files()
 {
     return kGameFiles;
+}
+
+core::lang::originals::Names Names()
+{
+    return {kNames, static_cast<int>(sizeof(kNames) / sizeof(kNames[0]))};
 }
 
 } // namespace emperor::language

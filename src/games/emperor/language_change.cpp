@@ -64,7 +64,7 @@ void Rebuilt()
 // (0x13898) into another, and the texts into two buffers it allocates.
 const core::lang::change::Game kGame{language::Files(), "EmperorText.eng", "EmperorMM.eng", "Model\\EmperorEventmsg.txt",
                                      core::lang::change::Memory(0x10dd8cc, 0x10dd8d0, 0x10db898, 0x10c7600, 0xc7f698, 0x82d020),
-                                     &Ready, &Rebuilt};
+                                     language::Names(), &Ready, &Rebuilt};
 
 // dialog_frame (__thiscall without arguments, here as __fastcall with an edx nobody reads; ret): one pass of the loop in
 // which the game's dialog objects run (0x4fa580, the only caller, until the dialog closes). The main menu is such an

@@ -40,6 +40,9 @@
 #   test_lang  core/lang: the language folder's file checks, pack.ini, the choice of a folder, the redirection; our own
 #              texts and their translations, the conversion to and from the game's bytes (no DLL; writes
 #              test_lang.log, makes and removes test_lang_tmp\)
+#   test_lang_check core/lang/check and core/options/language_check: the check of a language for whoever makes it: the
+#              report, the files to go on with, what does not fit in the windows, where it is written (no DLL; writes
+#              test_lang_check.log, makes and removes test_lang_check_tmp\)
 #   test_cjk   core/lang/cjk: a language's own font, on one made in memory: UTF-8, the file's checks (cut off, damaged,
 #              tables and outlines that do not fit), the pictures and the cache, the line the letters stand on,
 #              widths, line breaks, links, drawing, the language's four fonts and an error (no DLL; writes
@@ -338,6 +341,7 @@ Run 'test_save_minimap' 'emulated' @()
 Run 'test_display_dialog' 'emulated' @()
 Run 'test_ini' 'emulated' @()
 Run 'test_lang' 'emulated' @()
+Run 'test_lang_check' 'emulated' @()
 Run 'test_cjk' 'emulated' @()
 Run 'test_settings' 'emulated' @()
 Run 'test_scroll' 'emulated' @()

@@ -72,6 +72,10 @@ bool Open(int page, int category);
 bool OpenCategory(int page, const core::lang::Str &category);
 bool OpenHotkeys();
 
+// Over the open options window: a window to read, with this title, only an OK button and the page that pages makes (p: to break
+// its lines). Closing it shows the options window again. From a Button row's press.
+void OpenOver(const core::lang::Str &title, std::vector<Page> (*pages)(Painter &p));
+
 bool IsOpen();       // the window, the pause menu or the save window: the game is paused and draws frames only
 bool WindowOpen();   // the window (or the Hotkeys window) itself
 
@@ -79,6 +83,12 @@ bool WindowOpen();   // the window (or the Hotkeys window) itself
 // options window (scrolled through), "keep this setting?", the Hotkeys window (scrolled through), and then closes it; the
 // log says what is shown. False: not available.
 bool NextForRun();
+
+// For the check of a language (core/options/language_check.h). One job, asked for before each frame in which a window could be
+// drawn and none is open: when due says so, run is called (it guards itself) with what the windows are drawn with.
+void WhenIdle(bool (*due)(), void (*run)(Painter &painter, const MenuLook &pauseLook));
+// In such a run: the options window and the Hotkeys window with their texts and pages, neither open; name: the title.
+void EachWindow(void (*use)(void *ctx, Window &w, std::vector<Page> pages, const std::string &name), void *ctx);
 
 // For the pause menu (PauseGame::optionsKey): the options key opens the window over the menu (General).
 bool PauseOptionsKey(unsigned vk, unsigned mods);

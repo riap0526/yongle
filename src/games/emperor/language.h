@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/lang/glyphs.h"
+#include "core/lang/originals.h"
 #include "core/lang/pack.h"
 #include "games/emperor/site.h"
 
@@ -13,6 +14,9 @@ void RegisterSettings();
 // At the exe's entry point, before the C runtime's start (it loads the event messages): chooses the language and,
 // when there is one, hooks lang_load and keyed_text_load.
 void Attach();
+
+// After Attach: the check of a language for whoever makes it (core/options/language_check.h; language_texts.cpp).
+void AttachCheck();
 
 // Late in emperor_attach (after every module that checks the first bytes of text_get_width or text_char_width): each
 // font's own images for the accented letters (core/lang/glyphs.h), with or without a language, when the
@@ -26,5 +30,7 @@ const Detour *GlyphDetours(int *count);
 // The English edition the letters are made for (core/lang/glyphs.h English, CheckEdition).
 const core::lang::glyphs::English &GlyphEnglish();
 const core::lang::GameFiles &Files();
+// The game's texts that stay English in every language (core/lang/originals.h).
+core::lang::originals::Names Names();
 
 } // namespace emperor::language

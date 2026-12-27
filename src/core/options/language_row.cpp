@@ -15,7 +15,13 @@ namespace setting = core::lang::setting;
 
 constexpr size_t kLongestName = 24; // bytes: about the value's box
 
-// The first of the two that the game's fonts can show, else "".
+std::string With(const core::lang::Str &text, const std::string &value)
+{
+    return core::lang::FormatPattern(core::settings::GameNames(core::lang::Tr(text)), value);
+}
+
+} // namespace
+
 std::string Drawable(std::string own, std::string english)
 {
     if (!own.empty() && core::lang::ShowableNow(&own)) {
@@ -23,13 +29,6 @@ std::string Drawable(std::string own, std::string english)
     }
     return !english.empty() && core::lang::ShowableNow(&english) ? english : std::string();
 }
-
-std::string With(const core::lang::Str &text, const std::string &value)
-{
-    return core::lang::FormatPattern(core::settings::GameNames(core::lang::Tr(text)), value);
-}
-
-} // namespace
 
 bool Offered()
 {

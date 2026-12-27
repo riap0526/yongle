@@ -548,7 +548,7 @@ int main(int argc, char **argv)
         std::snprintf(what, sizeof(what), "%s: the city drawn next has the game's own colors", kLeft[g_leave - 1]);
         Check(ground && Same(after, original[0]), what);
         if (g_leave == 3) {
-            Check(left == 1 && after2 == pc::kMaskGreen, "and the mask the game had is put back (ours was left in it)");
+            Check(left == pc::kMaskGreen && after2 == pc::kMaskGreen, "and the mask the game had is put back at once");
         }
         Take(&after, kCases[0], true);
         Check(!Same(after, original[0]) && core::diag::Enabled(g_feature), "and ours again in the next preview");

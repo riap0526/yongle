@@ -15,7 +15,7 @@ bool g_on = false;
 // The preview is being drawn. The game's code below can be left without returning here (a guard of ours around the whole city
 // gives the drawing up, or an exception of the game's own is caught further up), and nothing of ours runs then, no destructor
 // either: so this is also cleared whenever the game starts to draw the city (Ground_detour). The same for a picture that was
-// left half way (g_unfinished): the mask the game had is put back there.
+// left half way (g_unfinished): the mask the game had is put back there, if the guard around our drawing did not do it at once.
 bool g_inPreview = false;
 bool g_unfinished = false;
 WORD g_unfinishedMask = 0;

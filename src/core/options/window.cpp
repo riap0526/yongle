@@ -25,7 +25,7 @@ constexpr int kTipRedLine = 16, kTipRedW = 340; // the restart line's height (th
                                                   // its width: one line in the widest font (Zeus's, 334 px)
 constexpr int kKeyW = 144, kKeyGap = 8; // a key's strip (9 tiles); the first key, then the alternative at the right
 constexpr int kRowButtonW = 192; // a Button row's button (12 tiles), its right end as the arrows'
-constexpr int kNoteLines = 2, kNoteLine = 18; // the room under a Button row for its note
+constexpr int kNoteLines = 2, kNoteLine = 18; // the room under a Button row while it has a note
 constexpr int kNoteH = 22;   // the line under Key rows: the last wait's result
 constexpr unsigned kConfirmMs = 15000;
 constexpr int kConfirmX = 120, kConfirmY = 168, kConfirmW = 400, kConfirmH = 144, kConfirmButtonW = 112;
@@ -46,7 +46,8 @@ Window::Window()
 void Window::MeasureBottom(Painter &p)
 {
     const std::string *const labels[] = {&texts_.defaults, &texts_.cancel, &texts_.ok, &texts_.apply, &texts_.hotkeys};
-    const bool shown[] = {true, true, true, look_.applyButton, look_.hotkeysButton};
+    const bool all = !look_.okOnly;
+    const bool shown[] = {all, all, true, all && look_.applyButton, all && look_.hotkeysButton};
     std::vector<int> widths;
     int room = kWidth - 32 + kBottomGap;
     for (int k = 0; k < 5; ++k) {
@@ -63,7 +64,10 @@ std::vector<Window::Button> Window::BottomButtons() const
     std::vector<Button> b = {{Hit::Defaults, texts_.defaults.c_str(), 0, bottomW_[0]},
                              {Hit::CancelButton, texts_.cancel.c_str(), 0, bottomW_[1]},
                              {Hit::Ok, texts_.ok.c_str(), 0, bottomW_[2]}};
-    if (look_.applyButton) {
+    if (look_.okOnly) {
+        b.erase(b.begin(), b.begin() + 2);
+    }
+    else if (look_.applyButton) {
         b.push_back({Hit::ApplyButton, texts_.apply.c_str(), 0, bottomW_[3]});
     }
     int total = -kBottomGap;
@@ -75,7 +79,7 @@ std::vector<Window::Button> Window::BottomButtons() const
         e.x = x;
         x += e.w + kBottomGap;
     }
-    if (look_.hotkeysButton) {
+    if (look_.hotkeysButton && !look_.okOnly) {
         b.push_back({Hit::Hotkeys, texts_.hotkeys.c_str(), 16, bottomW_[4]});
     }
     return b;
@@ -232,6 +236,18 @@ void Window::AskForRun(unsigned nowMs)
     tipShown_ = false;
 }
 
+void Window::WaitForCheck(const std::string &note, bool error)
+{
+    capture_ = -1;
+    const auto &rows = Current().rows;
+    for (size_t r = 0; r < rows.size() && capture_ < 0; ++r) {
+        capture_ = rows[r].kind == Kind::Key ? static_cast<int>(r) : -1;
+    }
+    captureCol_ = 0;
+    note_ = note;
+    noteError_ = error;
+}
+
 void Window::RestoreDefaults()
 {
     if (pages_.empty()) {
@@ -296,7 +312,8 @@ int Window::Height(const Row &r)
     case Kind::CheckSlider: return 54;
     case Kind::Key: return 32;
     case Kind::Columns: return 30;
-    case Kind::Button: return 32 + kNoteLines * kNoteLine;
+    case Kind::Text: return 20;
+    case Kind::Button: return 32 + (r.note && !r.note().empty() ? kNoteLines * kNoteLine : 0);
     }
     return 28;
 }
@@ -519,6 +536,7 @@ Window::Target Window::HitTest(int x, int y)
         int tw = (labelWidths_.count(pl.row) ? labelWidths_[pl.row] : 0) + kLabelSlack;
         switch (r.kind) {
         case Kind::Header:
+        case Kind::Text:
         case Kind::Columns: break;
         case Kind::Key:
             if (In(x, y, right - kKeyW, pl.y - 6, kKeyW, Height(r))) {
@@ -1028,6 +1046,7 @@ void Window::Rows(Painter &p)
             p.Line(b, y + 7, right - b);
             break;
         }
+        case Kind::Text: p.Text(label, left, y, Font::Label); break;
         case Kind::Check:
             p.Check(left, y, d.value != 0);
             p.Text(label, left + 24, y + 1, Font::Label);
