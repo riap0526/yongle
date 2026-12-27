@@ -14,6 +14,9 @@ namespace emperor::options_entry {
 // the Options part is not installed.
 bool Attach();
 
+// Another language: the drop-downs' widths are measured again the next time one opens.
+void TextsChanged();
+
 // For the offline test (src/games/emperor/test_restore.cpp): the single-player Options items as Attach makes them
 // (returns their count), and an Options menu text as the game is given it (original: the game's lang_get_string).
 int SingleItemsForTest(const core::ui::game_menu_layout::MenuItem **items);

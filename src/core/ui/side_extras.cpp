@@ -6,6 +6,7 @@
 
 #include "core/diag/autorun.h"
 #include "core/diag/perf.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/fit.h"
 #include "core/options/menu_text.h"
@@ -58,6 +59,7 @@ struct Space {
 struct Rows {
     bool read = false;                // data is from g_readAt
     unsigned long long readAt = 0;
+    int texts = 0;                    // core::lang::g_changes then
     side_rows::Data data;
     bool placed = false;              // the rest is of the space as last drawn by the game
     Box area;                         // what they may touch: from under the block to the panel's end
@@ -217,6 +219,12 @@ bool RowsDue(unsigned long long now)
 bool ReadRows()
 {
     const unsigned long long now = Clock();
+    const int texts = core::lang::g_changes.load(std::memory_order_acquire);
+    if (texts != g_rows.texts) { // another language: the same rows have other words
+        g_rows.texts = texts;
+        g_rows.read = false;
+        g_rows.laidOut = false;
+    }
     if (!RowsDue(now)) {
         return false;
     }

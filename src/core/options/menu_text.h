@@ -75,6 +75,10 @@ extern const core::lang::Str kKeyNoteWindow, kKeyNoteResolution;
 // a new line at '\n').
 extern const core::lang::Str kUpdatesTitle, kUpdatesButton, kUpdatesTip, kUpdatesFailed;
 
+// A language's tooltip in the options window (core/options/language_row): who translated it ({0}), the version of ours it
+// was made for ({0}; {product}), and that some of its files are not in use.
+extern const core::lang::Str kLanguageBy, kLanguageMadeFor, kLanguageSomeEnglish;
+
 // The save window (core/options/save_host; its titles and "File does not exist" are the games' own): the buttons, the
 // sort button in its two states, the filter's hint, the right side's lines (kSaved: {0} the date and time)
 // and the lines in place of the title when a delete did not happen.

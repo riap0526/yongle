@@ -3,7 +3,8 @@
 // The game reads its texts by position and never checks them: lang_get_string(group, index) counts strings from the
 // group's offset without looking at the group's string count, and an event message whose name is missing from the
 // file is a null pointer. A file of another edition or version (other groups, other counts) would show the wrong
-// sentence or read past its buffer. So a file is used only when it has the same layout as the player's English one.
+// sentence or read past its buffer. So a file is used only when it has the same layout as the player's English one
+// (an event message that is only missing is taken from the English file: core/lang/hooks.h).
 //
 // Only bytes in, a verdict out: no files, no game (offline tests).
 #pragma once
@@ -16,6 +17,7 @@ namespace core::lang {
 struct Verdict {
     bool ok;
     std::string why; // empty when ok: what does not match, for the log
+    std::vector<std::string> missing; // CheckKeyed, when ok: the names it has no sentence for (the English one is used)
 };
 
 // Interface texts (*Text.eng; both games): a 16-byte title, the group and string counts, 1000 index entries of
@@ -28,12 +30,23 @@ Verdict CheckText(const std::string &lang, const std::string &english);
 // strings with a terminating 0 after it.
 Verdict CheckMessages(const std::string &lang, const std::string &english);
 
-// The names of an event message file, read as the game reads it: ';' starts a comment to the end of the line, "..."
-// is a sentence (a backslash before the line end continues it), any other run of characters above 0x20 is a name.
-std::vector<std::string> KeyedNames(const std::string &text);
+// An event message file (NAME "sentence"), read as the game reads it (Zeus 0x505770, Emperor 0x526430, the same code):
+// everything up to 0x20 is skipped; ';' where a word may start is a comment to the end of the line; a word is every
+// character up to the next one at or below 0x20 (a '"' or ';' inside it belongs to it). A word that is not in the game's
+// table of names is skipped, also one that starts with '"'. After a name of the table the next word has to start with
+// '"': its sentence goes to the next '"'. So a '"' too many after a sentence is harmless, and only a '"' after a name
+// starts a sentence.
 
-// Event messages: every name of the English file is in the language file (the game matches names without regard to
-// case), so the game fills the same entries it fills from the English file.
+// The names of the player's English file, lower case: the words that a sentence follows (all of the game's table; the
+// file has other words between them).
+std::vector<std::string> KeyedNames(const std::string &english);
+
+// Event messages: what the game would make of the language file with these names. Not usable:
+// - a name that something other than a sentence follows: the game stops there before it has kept anything;
+// - a sentence without its closing '"': the game reads on past the end of the file;
+// - a backslash in a sentence: the game then goes on at a place that has nothing to do with it (it counts from the
+//   number of the name, not from the backslash);
+// - none of the names.
 Verdict CheckKeyed(const std::string &lang, const std::string &english);
 
 } // namespace core::lang

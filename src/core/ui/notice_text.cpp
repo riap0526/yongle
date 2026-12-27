@@ -26,6 +26,10 @@ const Str kSaveDamaged{"notice.save_damaged", "Can't open: this save is damaged.
 const Str kSaveDiskFull{"notice.save_disk_full", "Can't open now: the disk may be full."};
 const Str kSaveInUse{"notice.save_in_use", "Can't open: another program may be using it."};
 const Str kSaveRestart{"notice.save_restart", "Can't open now: please restart the game."};
+const Str kLanguageNotUsed{"notice.language_not_used", "This language can't be used. Nothing was changed."};
+const Str kLanguageNotChanged{"notice.language_not_changed", "The language could not be changed."};
+const Str kLanguageBack{"notice.language_back", "The text is back in English."};
+const Str kLanguageRestart{"notice.language_restart", "Please save your city and restart the game."};
 // The pictures' (moved from Yongle's options_text.cpp). The numbers are their widths in Yongle's notice font (px,
 // measured from the font): Yongle's box is 400 pixels wide for a text up to 320 pixels (with its side
 // ornaments), 460 for a longer one. Errors are shown in red.

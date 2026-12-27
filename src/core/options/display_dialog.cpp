@@ -7,6 +7,7 @@
 #include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/fit.h"
+#include "core/options/option_text.h"
 #include "core/settings/settings.h"
 
 #include <cstdio>
@@ -257,12 +258,11 @@ void DrawDialog()
     };
     char scaling[core::settings::kValueSize];
     Value("scaling", scaling);
-    const std::string scalingText =
-        Format(Str{"dialog.display.scaling", "Scaling: {0}"},
-               std::strcmp(scaling, "sharp_bilinear") == 0 ? Tr(Str{"dialog.display.sharp_bilinear", "sharp bilinear"})
-               : std::strcmp(scaling, "linear") == 0       ? Tr(Str{"dialog.display.linear", "linear"})
-               : std::strcmp(scaling, "nearest") == 0      ? Tr(Str{"dialog.display.nearest", "nearest"})
-                                                           : scaling);
+    // The value's name as in the options window.
+    const option_text::Text *names = option_text::Find("video", "scaling");
+    const option_text::ChoiceText *name = names ? option_text::Choice(*names, scaling) : nullptr;
+    const std::string scalingText = Format(Str{"dialog.display.scaling", "Scaling: {0}"},
+                                           name && name->shown ? option_text::ChoiceShown(*names, *name) : scaling);
     const struct {
         Id id;
         const char *s;
@@ -353,13 +353,13 @@ void StatusLines(int screenW, int screenH, bool scaled, int scale, int effective
 {
     *line1 = Format(Str{"dialog.display.resolution", "Resolution: {0} x {1}"}, screenW, screenH);
     if (!scaled) {
-        *line2 = Tr(Str{"dialog.display.scale_off", "Display scale: off"});
+        *line2 = Tr(Str{"dialog.display.scale_off", "Scale: off"});
     }
     else if (scale == 0) {
-        *line2 = Format(Str{"dialog.display.scale_auto", "Display scale: Auto ({0}%)"}, effectiveScale);
+        *line2 = Format(Str{"dialog.display.scale_auto", "Scale: Auto ({0}%)"}, effectiveScale);
     }
     else {
-        *line2 = Format(Str{"dialog.display.scale", "Display scale: {0}%"}, effectiveScale);
+        *line2 = Format(Str{"dialog.display.scale", "Scale: {0}%"}, effectiveScale);
     }
 }
 

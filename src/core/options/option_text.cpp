@@ -15,6 +15,10 @@ namespace {
 // Choice names that fit the options window's value box (144 px in the value's font; Yongle's gold font measured with
 // its own widths: "Scaled with black bars" is 151, so "Scaled + black bars", 130).
 
+CHOICES(kLanguage,
+        {"auto", "The language Windows uses, if there is a pack for it. Otherwise English.", "Auto"},
+        {"english", "The original English texts.", "English"});
+
 CHOICES(kInfoWindow,
         {"original", "Above or below the building, moved with the middle of the city area, as the game does it.",
          "Original"},
@@ -96,6 +100,7 @@ CHOICES(kMessageModes,
 
 // The settings both games have, in both games' words.
 const Text kShared[] = {
+    {"ui", "language", "The language of the game's texts. It changes when you close this window.", kLanguage, N(kLanguage)},
     {"ui", "info_window", "Where the window opens when you right-click a building. Applies to the next window you open.",
      kInfoWindow, N(kInfoWindow)},
     {"ui", "minimap_picture_scale", "How large the minimap screenshot saved with its key is (see Hotkeys), in times "

@@ -173,7 +173,7 @@ struct Texts {
     std::string pressKey = "Press a key";
     std::string notChanged = "Not changed.";
     std::string notUsable = "That key cannot be used here; try another one.";
-    std::string inUse = "{0} is already the key for \"{1}\"; try another one."; // the key, the other row's label
+    std::string inUse = "{0} is taken by \"{1}\"."; // the key, the other row's label
     std::string reserved = "The game keeps this key for itself; choose another one.";
     std::string clearHint = "Backspace: no key."; // shown while a key is awaited
     std::string keyTip = "Click to change; right-click to remove."; // the tooltip of a key box

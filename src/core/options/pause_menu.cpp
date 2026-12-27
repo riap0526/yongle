@@ -115,6 +115,19 @@ bool Open(std::string title, std::vector<std::string> items)
     return true;
 }
 
+void SetTexts(std::string title, std::vector<std::string> items)
+{
+    if (items.size() != g_items.size()) {
+        return; // never opened, or not this menu's
+    }
+    g_title = std::move(title);
+    g_items = std::move(items);
+    if (g_open) {
+        g_menu.Set(g_title, g_items);
+        g_game->redraw();
+    }
+}
+
 bool Reopen()
 {
     return Open(g_title, g_items);

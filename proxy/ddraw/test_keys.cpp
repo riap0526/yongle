@@ -236,16 +236,24 @@ void Run(bool passPosted)
 
 } // namespace
 
-// The pause banner: the English as it always was, whatever its width; a language's text that is wider than the banner
-// with one key only, or cut.
+// The pause banner: a text wider than the banner with one key only; still too wide: the English with none, a language's
+// cut.
 void Banner()
 {
     static const char *s_one, *s_two;
     const auto wide = [](const char *t) { return 7 * static_cast<int>(std::strlen(t)); };
     Bind("pause", "Ctrl+Shift+PageDown, Ctrl+Shift+PageUp");
     const std::string english = core::input::keys::PauseText();
-    Check(english.size() * 7 > static_cast<size_t>(core::input::keys::kBannerRoom) && english == core::input::keys::PauseText(wide),
-          "banner: the English is not measured");
+    Check(english.size() * 7 > static_cast<size_t>(core::input::keys::kBannerRoom) &&
+              english == core::input::keys::PauseText([](const char *) { return core::input::keys::kBannerRoom; }),
+          "banner: the English with both keys where it fits");
+    const std::string englishOne = core::input::keys::PauseText(wide);
+    std::printf("  %s\n  %s\n", english.c_str(), englishOne.c_str());
+    Check(englishOne != english && englishOne.find("Down' key continues)") != std::string::npos,
+          "banner: the English with one key where both are too wide");
+    Check(std::strcmp(core::input::keys::PauseText([](const char *t) { return 9 * static_cast<int>(std::strlen(t)); }),
+                      "Game paused") == 0,
+          "banner: the English without a key where one is too wide");
     core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
         return std::strcmp(s.key, "banner.paused_two_keys") == 0   ? s_two
                : std::strcmp(s.key, "banner.paused_one_key") == 0 ? s_one

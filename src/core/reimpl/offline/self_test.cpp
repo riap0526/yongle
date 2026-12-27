@@ -314,6 +314,110 @@ void __cdecl WAndOld(int a)
     D()[a & 15] = static_cast<u32>(a);
     D()[16 + (a & 15)] = static_cast<u32>(a) | 0x1000u;
 }
+// A hook of a larger layout in front of image_add (offline.h LargerHook). Where the dword kHookFree is 0 it goes another
+// way first: it writes kHookFree and the dword after it, as the hook that hands out a number when the game has none.
+constexpr int kHookFree = 20;
+int(__cdecl *o_hooked)(int, int) = nullptr;
+long g_hookOther = 0, g_hookRuns = 0;
+bool g_hookHolds = true;
+long HookOther()
+{
+    return g_hookOther;
+}
+bool HooksHold(std::string *why)
+{
+    *why = "the test's hook was switched off";
+    return g_hookHolds;
+}
+int __cdecl HookFeeds(int a, int b)
+{
+    if (D()[kHookFree] == 0) {
+        D()[kHookFree] = 0x700u + static_cast<u32>(a & 7);
+        D()[kHookFree + 1] = 1;
+        ++g_hookOther;
+    }
+    return o_hooked(a, b);
+}
+int __cdecl HookFaults(int a, int b) // stops where the state has its dword 0
+{
+    if (D()[kHookFree] == 0) {
+        *reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(8)) = 1;
+    }
+    return o_hooked(a, b);
+}
+int __cdecl HookLooksPast(int a, int b) // reads a record past the game's count itself
+{
+    return o_hooked(a, b) + static_cast<int>(P()[1] & 0);
+}
+int __cdecl HookDrifts(int a, int b) // what it does depends on how often it ran
+{
+    D()[kHookFree] = static_cast<u32>(++g_hookRuns);
+    ++g_hookOther;
+    return o_hooked(a, b);
+}
+int __cdecl HookDriftsInEax(int a, int b)
+{
+    ++g_hookOther;
+    return o_hooked(a, b) + static_cast<int>(++g_hookRuns & 1);
+}
+int __cdecl ViaAdd(int a, int b)
+{
+    return reinterpret_cast<int(__cdecl *)(int, int)>(static_cast<std::uintptr_t>(kCode))(a, b);
+}
+int __cdecl ViaAddOurs(int a, int b)
+{
+    Branch(0);
+    return reinterpret_cast<int(__cdecl *)(int, int)>(static_cast<std::uintptr_t>(kCode))(a, b);
+}
+int __cdecl ViaAddOnItsOwn(int a, int b) // the same result, the hook never reached
+{
+    Branch(0);
+    return a + b;
+}
+// Stops in half the calls by itself, where the state has the hook's dword 0, and never reaches the hook.
+int __cdecl StopsItself(int a, int b)
+{
+    if (D()[kHookFree] == 0) {
+        *reinterpret_cast<volatile u32 *>(static_cast<std::uintptr_t>(8)) = 1;
+    }
+    return a + b;
+}
+int __cdecl StopsItselfOurs(int a, int b)
+{
+    Branch(0);
+    return StopsItself(a, b);
+}
+LargerHook TestHook(int(__cdecl *detour)(int, int), bool needed = true)
+{
+    static const BYTE kBytes[8] = {0x8b, 0x44, 0x24, 0x04, 0x03, 0x44, 0x24, 0x08};
+    return {"image_add", kCode, kBytes, reinterpret_cast<const void *>(detour), reinterpret_cast<void **>(&o_hooked),
+            &HookOther, needed};
+}
+// Arguments 1 .. 9 with the hook's dword 0 in every second call (or never).
+void HookStates(Feed &f, bool empty, bool asItIs)
+{
+    for (int i = 0; i < 60; ++i) {
+        *f.At<u32>(kData + kHookFree * 4) = empty && i % 2 ? 0u : 5u;
+        f.Commit(kData + kHookFree * 4, 4);
+        Input in;
+        in.args[0] = 1 + i % 9;
+        in.args[1] = i;
+        in.asItIs = asItIs;
+        f.Compare(in);
+    }
+}
+void GenHookEmpty(Feed &f)
+{
+    HookStates(f, true, false);
+}
+void GenHookNever(Feed &f)
+{
+    HookStates(f, false, false);
+}
+void GenHookAsItIs(Feed &f)
+{
+    HookStates(f, true, true);
+}
 // Heap objects (offline.h HeapObjects): a pointer at kHeapCell to 16 elements of 8 bytes (the count at kHeapCount),
 // and four pointers from kHeapCells, of which cells 1 and 3 lead to packed objects of 8 bytes.
 constexpr DWORD kHeapCell = kData + 0x6000, kHeapCount = kData + 0x6010, kHeapCells = kData + 0x6020;
@@ -1785,7 +1889,8 @@ const void *V(int(__cdecl *f)(int))
 }
 // The same with declared memory (one mark).
 template <typename F> const Replaced *RegWritesCalls(const char *name, F *original, const void *ours, Kind kind,
-                                                     std::vector<Region> writes, std::vector<Callee> callees)
+                                                     std::vector<Region> writes, std::vector<Callee> callees,
+                                                     Convention cv = Cdecl(1))
 {
     BYTE expect[8];
     std::memcpy(expect, reinterpret_cast<const void *>(original), 8);
@@ -1794,7 +1899,7 @@ template <typename F> const Replaced *RegWritesCalls(const char *name, F *origin
     g_regions.push_back(std::move(writes));
     const std::vector<Region> &w = g_regions.back();
     const Implementation im{kind, ours, w.data(), static_cast<int>(w.size())};
-    g_regs.emplace_back(name, static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(original)), expect, Cdecl(1), im,
+    g_regs.emplace_back(name, static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(original)), expect, cv, im,
                         ReturnCompare{0xffffffffu}, CalleeList{c.data(), static_cast<int>(c.size())}, Branches(1));
     return &g_regs.back();
 }
@@ -3068,6 +3173,145 @@ int SelfTest()
                 &t, reach);
         Row("larger run: ours writes the old place of a moved table too: DIFFERENT, said so",
             v.kind == Verdict::kDifferent && Has(t, "in the old place of a moved table"), t);
+    }
+    {
+        // The larger layout's hooks in front of the game's functions (offline.h LargerHook).
+        const std::vector<Region> fed{Region{kData + kHookFree * 4, 8}};
+        const auto hooked = [&](const char *name, const void *ours, const LargerHook &hook, std::vector<Region> writes,
+                                Generate g, std::vector<Callee> calls) {
+            TestOptions o;
+            o.larger = true;
+            o.largerArgs = {{name, 0, 10, 10}};
+            o.hooks = {hook};
+            o.hooksHold = &HooksHold;
+            g_hookOther = g_hookRuns = 0;
+            const Replaced *reg =
+                calls.empty() ? Reg(name, &ViaAdd, ours, Cdecl(2), Kind::kStateful, std::move(writes), 0xffffffffu, 1)
+                              : RegWritesCalls(name, &ViaAdd, ours, Kind::kStateful, std::move(writes), std::move(calls),
+                                               Cdecl(2));
+            return Run({{reg, g}}, &t, o);
+        };
+        const void *ours = reinterpret_cast<const void *>(&ViaAddOurs);
+        v = hooked("hook_same", ours, TestHook(&HookFeeds), fed, GenHookEmpty, {});
+        Row("larger run: a hook in front of a function reached from the one compared, its other way in half the calls: "
+            "SAME, counted",
+            v.kind == Verdict::kSame && Has(t, "hook_same: through the hook of image_add in 60 compared calls, 30 of them "
+                                               "its other way") &&
+                o_hooked == nullptr,
+            t);
+        v = hooked("hook_callee", ours, TestHook(&HookFeeds), fed, GenHookEmpty, {Twice(SiteAt("image_add", kCode))});
+        Row("... the same with the hooked function a callee of the registration: SAME, both passes",
+            v.kind == Verdict::kSame && Has(t, "30 of them its other way") &&
+                Has(t, "callees entered in compared calls: image_add 60"),
+            t);
+        v = hooked("hook_drifts", ours, TestHook(&HookDrifts), fed, GenHookEmpty, {});
+        Row("a hook whose second run writes one more than its first: DIFFERENT",
+            v.kind == Verdict::kDifferent && Has(t, "the memory written differs"), t);
+        v = hooked("hook_drifts_eax", ours, TestHook(&HookDriftsInEax), fed, GenHookEmpty, {});
+        Row("a hook whose second run gives back one more: DIFFERENT", v.kind == Verdict::kDifferent && Has(t, "eax differs"),
+            t);
+        v = hooked("hook_undeclared", ours, TestHook(&HookFeeds), {Region{kData + kHookFree * 4, 4}}, GenHookEmpty, {});
+        Row("what a hook writes besides the original left out of the declared memory: INVALID (range)",
+            v.kind == Verdict::kInvalid && Has(v.line, "INVALID (range:"), t);
+        v = hooked("hook_never", ours, TestHook(&HookFeeds), fed, GenHookNever, {});
+        Row("a hook reached, its other way never taken: INCOMPLETE",
+            v.kind == Verdict::kIncomplete && Has(v.line, "hook_never through the hook of image_add, never its other way"),
+            t);
+        v = hooked("hook_never_told", ours, TestHook(&HookFeeds, false), fed, GenHookNever, {});
+        Row("... of a hook that does not ask for it: SAME, said", v.kind == Verdict::kSame && Has(t, " 0 of them its other way"),
+            t);
+        g_hookHolds = false;
+        v = hooked("hook_off", ours, TestHook(&HookFeeds), fed, GenHookEmpty, {});
+        g_hookHolds = true;
+        Row("a hook switched off while the run was on: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the test's hook was switched off"), t);
+        v = hooked("hook_not_reached", reinterpret_cast<const void *>(&ViaAddOnItsOwn), TestHook(&HookFeeds, false), fed,
+                   GenHookNever, {});
+        Row("ours never reaches a hook the original goes through: DIFFERENT",
+            v.kind == Verdict::kDifferent && Has(t, "the hook of image_add"), t);
+        LargerHook moved = TestHook(&HookFeeds);
+        static const BYTE kOther[8] = {0x90, 0x44, 0x24, 0x04, 0x03, 0x44, 0x24, 0x08};
+        moved.expect = kOther;
+        v = hooked("hook_other_bytes", ours, moved, fed, GenHookEmpty, {});
+        Row("a hook whose function does not start with its bytes: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "the first bytes at"), t);
+        {
+            TestOptions o;
+            o.larger = true;
+            o.largerArgs = {{"hook_replaced", 0, 10, 10}};
+            o.hooks = {TestHook(&HookFeeds)};
+            const Replaced *add = RegAt("image_add", kCode, reinterpret_cast<const void *>(&PAddOurs), Cdecl(2),
+                                        Kind::kPure, 2);
+            o.alsoRegistered = {add};
+            v = Run({{Reg("hook_replaced", &ViaAdd, ours, Cdecl(2), Kind::kStateful, fed, 0xffffffffu, 1), GenHookEmpty}},
+                    &t, o);
+            Row("a hook on a function the build replaces: INVALID",
+                v.kind == Verdict::kInvalid && Has(v.line, "a hook of the larger layout is on image_add"), t);
+        }
+        v = hooked("hook_faults", ours, TestHook(&HookFaults, false), fed, GenHookEmpty, {});
+        Row("a hook that stops with an exception in some calls, in both sides alike: INVALID",
+            v.kind == Verdict::kInvalid && Has(v.line, "an exception inside a hook of the larger layout"), t);
+        {
+            // An exception in this program that is no hook's: the calls that stop went through none.
+            TestOptions o;
+            o.larger = true;
+            o.largerArgs = {{"hook_not_in_it", 0, 10, 10}};
+            o.hooks = {TestHook(&HookFeeds, false)};
+            v = Run({{Reg("hook_not_in_it", &StopsItself, reinterpret_cast<const void *>(&StopsItselfOurs), Cdecl(2),
+                          Kind::kStateful, fed, 0xffffffffu, 1),
+                      GenHookEmpty}},
+                    &t, o);
+            Row("... an exception in calls that went through no hook, in both sides alike: SAME, counted as faults",
+                v.kind == Verdict::kSame && Column(t, "hook_not_in_it", 7) == 30, t);
+        }
+        {
+            // The records past the count are reached by the hook alone; no argument is ever one of them.
+            TestOptions o;
+            o.larger = true;
+            o.largerPast = {{kLargerPast, kLargerPastEnd}};
+            o.largerArgs = {{"hook_looks_past", 0, 10, 10}};
+            o.hooks = {TestHook(&HookLooksPast, false)};
+            const Replaced *reg = Reg("hook_looks_past", &ViaAdd, ours, Cdecl(2), Kind::kStateful, fed, 0xffffffffu, 1);
+            v = Run({{reg, GenHookAsItIs}}, &t, o);
+            Row("only the hook reaches the records past the count, no argument is one: INCOMPLETE",
+                v.kind == Verdict::kIncomplete && Has(v.line, "with a record number past the game's count") &&
+                    !Has(t, "hook_looks_past: 0 of"),
+                t);
+        }
+        {
+            // A function that declares what the hook writes, its inputs never leading to the hook (and one that does
+            // not declare it).
+            static const Region kMark[] = {Region{kData + kHookFree * 4, 8}};
+            LargerHook marked = TestHook(&HookFeeds);
+            marked.marks = kMark;
+            marked.markCount = 1;
+            const auto apart = [&](const char *name, std::vector<Region> writes) {
+                TestOptions o;
+                o.larger = true;
+                o.largerArgs = {{name, 0, 10, 10}};
+                o.hooks = {marked};
+                return Run({{Reg(name, &W, reinterpret_cast<const void *>(&WOurs), Cdecl(1), Kind::kStateful,
+                                 std::move(writes), 0u, 1),
+                             GenAB}},
+                           &t, o);
+            };
+            std::vector<Region> both = Declared();
+            both.push_back(kMark[0]);
+            v = apart("hook_never_reached", both);
+            Row("what a hook writes declared, the hook never reached: INCOMPLETE",
+                v.kind == Verdict::kIncomplete && Has(v.line, "through a hook whose memory it declares") &&
+                    !Has(v.line, "never its other way") &&
+                    Has(t, "hook_never_reached: through the hook of image_add in 0 compared calls"),
+                t);
+            v = apart("hook_not_its", Declared());
+            Row("... not declared: SAME, the hook not named",
+                v.kind == Verdict::kSame && !Has(t, "through the hook of image_add"), t);
+            v = hooked("hook_marked", ours, marked, fed, GenHookEmpty, {});
+            Row("... declared and reached: SAME", v.kind == Verdict::kSame, t);
+        }
+        v = hooked("hook_as_it_is", ours, TestHook(&HookFeeds), fed, GenHookAsItIs, {});
+        Row("larger run: inputs given as they are: the record numbers among the arguments not moved",
+            v.kind == Verdict::kIncomplete && Has(t, "hook_as_it_is: 0 of 60") && Has(t, "30 of them its other way"), t);
     }
     {
         // Heap objects: made for the function given them, in its phase, watched and read-only.

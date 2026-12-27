@@ -162,6 +162,24 @@ void Post(const core::lang::Str &text, bool red)
     PostText(core::lang::Tr(text), text.english, red);
 }
 
+void PostAnywhere(const core::lang::Str &text, const core::lang::Str *then)
+{
+    if (g_attached.load() && core::diag::Enabled(g_feature) && g_game.showsBoxes()) {
+        Post(text, true);
+        if (then) {
+            Post(*then, true);
+        }
+        return;
+    }
+    std::string all = core::lang::Tr(text), english = text.english;
+    if (then) {
+        all += std::string(" ") + core::lang::Tr(*then);
+        english += std::string(" ") + then->english;
+    }
+    core_log("%s (red): %s", g_game.logPrefix, english.c_str());
+    core::output::SetNotice(all.c_str(), 10000);
+}
+
 std::string ZoomText(int percent)
 {
     return InGameBytes(core::lang::Format(kZoomFormat, percent));

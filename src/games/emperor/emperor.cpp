@@ -42,6 +42,7 @@
 #include "core/diag/stall.h"
 #include "core/display/virtual_display.h"
 #include "core/display/window_key.h"
+#include "core/lang/change.h"
 #include "core/log.h"
 #include "core/output/sdl_output.h"
 #include "core/platform/timing.h"
@@ -67,6 +68,7 @@
 #include "core/sound/sound.h"
 #include "games/emperor/keys.h"
 #include "games/emperor/language.h"
+#include "games/emperor/language_change.h"
 #include "games/emperor/larger_tables.h"
 #include "games/emperor/autosave.h"
 #include "games/emperor/message_list.h"
@@ -279,6 +281,7 @@ const core::sim::panel_pause::PauseGame kPause("emperor", &emperor::options_wind
 
 int __cdecl LoopStep_detour()
 {
+    core::lang::change::OnLoop(); // a language the player chose, once the windows are closed
     int paused = 0;
     if (core::sim::panel_pause::Loop(kPause, &paused)) {
         core::sound::layer1::Refresh(); // the game's volumes changed in the options window: heard at once
@@ -457,9 +460,9 @@ void __cdecl ScreenPresent_detour(int param)
         param = 1; // present the frame just drawn: the output thread is ready for it
     }
     o_ScreenPresent(param);
-    // The smoke test's steps, once per frame shown. Not in game_loop_step: on the main menu with no input the game
-    // does not call it at all (game_main skips it on every pass that dispatched a message, and WM_PAINT keeps
-    // coming), and the menu is drawn only by WM_PAINT's screen_present(1) (seen in the smoke test).
+    // The smoke test's steps, once per frame shown. Not in game_loop_step: the main menu runs in a loop of its own
+    // (language_change.cpp, dialog_frame), and game_loop_step is not called again until one of its buttons is
+    // clicked; its frames are shown through here all the same.
     core::diag::autorun::Frame();
 }
 
@@ -565,6 +568,7 @@ extern "C" void emperor_register_settings(void)
     emperor::city_picture::RegisterSettings();
     core::options::save_host::RegisterSettings(); // [ui] save_window_sort
     core::ui::side_extras::RegisterSettings(); // [ui] side_extras
+    emperor::language::RegisterSettings(); // [ui] language
     emperor::keys::RegisterSettings(); // 0.2.0 item 7: [keys], one setting per action
     // The settings file this version ships: an older file gets its descriptions (CMake embeds the file).
     core::settings::SetTemplate(emperor::kIniTemplate);
@@ -605,6 +609,7 @@ extern "C" void emperor_attach(void)
     Install(kSimDue, &SimDue_detour, o_SimDue);
     // Before the C runtime's start, which loads the event messages.
     emperor::language::Attach(); // languages\<code>\: the game's texts in another language
+    emperor::language_change::Attach(); // ... and the player choosing one while the game runs
     if (!Matches(kAfterTick)) {
         core_log("emperor: %s at 0x%lx does not match: the game's own simulation pace", kAfterTick.name,
                  kAfterTick.address);

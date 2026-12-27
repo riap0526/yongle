@@ -306,12 +306,17 @@ const char *PauseText(int (*width)(const char *text))
         std::string shown = !k1[0] && !k2[0] ? core::lang::Tr(kPausedNoKey)
                                   : k1[0] && k2[0] ? core::lang::Format(kPausedTwoKeys, k1, k2)
                                                    : core::lang::Format(kPausedOneKey, k1[0] ? k1 : k2);
-        if (width && core::options::fit::On()) {
+        if (width) {
             const auto wide = [width](const std::string &s) { return width(s.c_str()); };
             if (k1[0] && k2[0] && wide(shown) > kBannerRoom) {
                 shown = core::lang::Format(kPausedOneKey, k1);
             }
-            shown = core::options::fit::Cut(shown, kBannerRoom, wide);
+            if (core::options::fit::On()) {
+                shown = core::options::fit::Cut(shown, kBannerRoom, wide);
+            }
+            else if (wide(shown) > kBannerRoom) { // only with a key of three long names
+                shown = core::lang::Tr(kPausedNoKey);
+            }
         }
         std::snprintf(text, sizeof(text), "%s", core::lang::ForGame(shown.c_str()).Get());
         return text;

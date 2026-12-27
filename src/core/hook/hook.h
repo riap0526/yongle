@@ -30,6 +30,11 @@ int core_hook_log_shimmed_imports(void);
 /* Nonzero when target was hooked through core_hook_install (and not removed since). */
 int core_hook_is_installed(const void *target);
 
+/* What stands at target: nonzero when it was hooked through core_hook_install (and not removed since) and its first
+   bytes are still the ones that left there. *detour: the function its calls go to; before: its first 8 bytes as they
+   were just before the hook. */
+int core_hook_find(const void *target, const void **detour, unsigned char before[8]);
+
 /* Disables and removes one hook installed through core_hook_install: a feature that installs a set of hooks as a whole
    takes back the ones already in when a later one fails. Nonzero when it was removed. */
 int core_hook_remove(void *target);

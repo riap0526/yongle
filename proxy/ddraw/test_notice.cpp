@@ -98,6 +98,11 @@ int main()
               g_zooms.empty(),
           "not installed: the text on the caption line, no box, the zoom dropped");
     Clear();
+    notice::PostAnywhere(notice::kLanguageNotChanged, &notice::kLanguageBack);
+    Check(g_caption.size() == 1 && g_caption[0] == std::string(notice::kLanguageNotChanged.english) + " " +
+                                                       notice::kLanguageBack.english,
+          "not installed: two texts of one matter on one line");
+    Clear();
 
     notice::Install(notice::Game{"test: notice", notice::Game::Red::kNone, &NewBox, &ZoomBox, &ShowsBoxes});
     Check(notice::Attached(), "installed");
@@ -112,6 +117,25 @@ int main()
           "the frame: both boxes in order, the second red");
     notice::OnFrame();
     Check(g_boxes.size() == 2, "the next frame: nothing again");
+    Clear();
+
+    // On every screen: two boxes, or one line of ours while the game shows none.
+    notice::PostAnywhere(notice::kLanguageNotChanged, &notice::kLanguageBack);
+    notice::PostAnywhere(notice::kLanguageNotUsed);
+    notice::OnFrame();
+    Check(g_boxes.size() == 3 && g_boxes[1].red && g_boxes[1].text == notice::kLanguageBack.english && g_caption.empty(),
+          "on every screen: the boxes, where the game shows them");
+    Clear();
+    g_shows = false;
+    notice::PostAnywhere(notice::kLanguageNotChanged, &notice::kLanguageBack);
+    Check(g_caption.size() == 1 && g_caption[0] == std::string(notice::kLanguageNotChanged.english) + " " +
+                                                       notice::kLanguageBack.english,
+          "on every screen: our line at once, where it shows none");
+    g_shows = true;
+    notice::OnFrame();
+    notice::OnFrame();
+    notice::OnFrame();
+    Check(g_boxes.empty(), "... and not again in a box");
     Clear();
 
     // At most 4 per frame; the rest are dropped (they are in the log).

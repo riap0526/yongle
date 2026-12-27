@@ -166,12 +166,12 @@ int main()
     Check(o::StepScale(250, -1, 2560, 1440, 1024, 768) == 180, "- from a scale too large: from the one in effect");
     std::string a, b;
     o::StatusLines(2048, 1152, true, 125, 125, &a, &b);
-    Check(a == "Resolution: 2048 x 1152" && b == "Display scale: 125%",
+    Check(a == "Resolution: 2048 x 1152" && b == "Scale: 125%",
           "status: scaled 125%");
     o::StatusLines(1896, 1066, true, 0, 135, &a, &b);
-    Check(b == "Display scale: Auto (135%)", "status: auto");
+    Check(b == "Scale: Auto (135%)", "status: auto");
     o::StatusLines(1024, 768, false, 125, 125, &a, &b);
-    Check(a == "Resolution: 1024 x 768" && b == "Display scale: off",
+    Check(a == "Resolution: 1024 x 768" && b == "Scale: off",
           "status: a fixed size");
 
     // The layout: nine buttons inside the panel, none overlapping.
@@ -209,8 +209,8 @@ int main()
           "drawn: the panel, seven text buttons, two arrows, the end");
     Check(Has("#0") && Has("#2") && Has("#4") && Has("#5") && !Has("#1"),
           "drawn: the game's title, Windowed screen (in full screen), the game's own size, Cancel");
-    Check(Has("100%") && Has("Auto") && Has("Scaling: nearest") && Has("OK") &&
-              Has("Resolution: 1896 x 1066") && Has("Display scale: 125%"),
+    Check(Has("100%") && Has("Auto") && Has("Scaling: Nearest") && Has("OK") &&
+              Has("Resolution: 1896 x 1066") && Has("Scale: 125%"),
           "drawn: our buttons' text and the two status lines");
     g_hover = o::kOk;
     DrawOnce();
@@ -222,9 +222,9 @@ int main()
     Check(Value("resolution") == "1024x768", "1024 x 768: the game's own size");
     const auto inDutch = [](const char *shown) {
         core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
-            return std::strcmp(s.key, "dialog.display.nearest") == 0          ? "scherp"
-                   : std::strcmp(s.key, "dialog.display.linear") == 0         ? "zacht"
-                   : std::strcmp(s.key, "dialog.display.sharp_bilinear") == 0 ? "beide"
+            return std::strcmp(s.key, "setting.video.scaling.choice.nearest.short") == 0          ? "scherp"
+                   : std::strcmp(s.key, "setting.video.scaling.choice.linear.short") == 0         ? "zacht"
+                   : std::strcmp(s.key, "setting.video.scaling.choice.sharp_bilinear.short") == 0 ? "beide"
                                                                               : s.english;
         });
         DrawOnce();

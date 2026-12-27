@@ -143,6 +143,7 @@ set(CORE_SOURCES
     src/core/options/replay.cpp
     src/core/options/menu_text.cpp
     src/core/options/option_text.cpp
+    src/core/options/language_row.cpp
     src/core/options/game_options.cpp
     src/core/options/display_dialog.cpp
     src/core/options/setting_rows.cpp
@@ -175,6 +176,8 @@ set(CORE_SOURCES
     src/core/lang/strings.cpp
     src/core/lang/convert.cpp
     src/core/lang/hooks.cpp
+    src/core/lang/change.cpp
+    src/core/lang/setting.cpp
     src/core/lang/glyphs.cpp
     src/core/lang/cjk/utf8.cpp
     src/core/lang/cjk/font_file.cpp
@@ -726,6 +729,7 @@ target_link_options(test_save_minimap PRIVATE -static)
 # Offline test of core/options/display_dialog: the Display options dialog's scale steps and status lines, and on
 # a fake game layer what it draws, what its buttons set and what Cancel or closing it puts back.
 add_executable(test_display_dialog proxy/ddraw/test_display_dialog.cpp src/core/options/display_dialog.cpp
+    src/core/options/option_text.cpp
     src/core/display/logical_size.cpp src/core/config.cpp src/core/log.cpp src/core/diag/guard.cpp
     src/core/platform/files.cpp src/core/settings/settings.cpp src/core/settings/ini_text.cpp src/core/ui/hotkey.cpp
     src/core/game.cpp)

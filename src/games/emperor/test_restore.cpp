@@ -32,6 +32,8 @@
 #include "games/emperor/china_map.h"
 #include "games/emperor/keys.h"
 #include "games/emperor/language.h"
+#include "games/emperor/language_change.h"
+#include "../proxy/ddraw/language_change.h"
 #include "games/emperor/message_box.h"
 #include "games/emperor/mp_entry.h"
 #include "games/emperor/emperor.h"
@@ -134,7 +136,8 @@ void SetWindowClient(int, int) {}
 struct ActionKey;
 void AddActionKey(ActionKey *) {}
 struct ModalInput;
-void SetModalInput(const ModalInput *) {}
+const ModalInput *g_modalInput = nullptr; // whose window is open
+void SetModalInput(const ModalInput *input) { g_modalInput = input; }
 } // namespace core::display
 
 namespace core::output {
@@ -328,9 +331,10 @@ constexpr DWORD aViewX = 0x101d0ac, aViewY = 0x101d0b0, aOriginX = 0xadf8f0, aOr
 constexpr DWORD aMapOriginX = 0x82b7b0, aMapOriginY = 0x82b7b4, aMapScrollX = 0xc05900, aMapScrollY = 0xc058fc,
                 aMapW = 0x82b7a8, aMapH = 0x82b7ac, aMapNumber = 0xc058d4;
 
+WORD g_mapOther = 0; // other names on the map (another language): its pixels differ
 WORD MapPattern(int x, int y) // the map's pixel (x, y): never the sentinel, never 0
 {
-    return static_cast<WORD>(0x4000 + ((x * 7 + y * 13) & 0x3fff));
+    return static_cast<WORD>((static_cast<WORD>(0x4000 + ((x * 7 + y * 13) & 0x3fff))) ^ g_mapOther);
 }
 
 struct MapCalls {
@@ -2183,6 +2187,18 @@ void ChinaMap()
     input();
     Check(g_map.mouseX == 300 && g_map.mouseY == 240, "native: the mouse in the game's map coordinates");
 
+    // The names on the map are part of the backdrop: it is kept while the language is the same, made again after a change.
+    const WORD before = Screen(20, 700);
+    g_mapOther = 0x7bcf;
+    draw();
+    Check(Screen(20, 700) == before && Screen(nx + 300, ny + 200) == MapPattern(300, 200),
+          "the same language: the backdrop is kept");
+    ++core::lang::g_changes;
+    draw();
+    Check(Screen(20, 700) != before && Screen(20, 700) != kSentinel16, "another language: the backdrop is made again");
+    g_mapOther = 0;
+    ++core::lang::g_changes;
+
     // At 1364x768 (sidebar 1138): the map (848 x 746) is taller than the area (728 rows): drawn whole with
     // the game's height and clip raised to 786 for the call, shown as large as the map fits (728 / 746), the border
     // cut at the top and bottom, the input with the same height.
@@ -3152,10 +3168,11 @@ int __cdecl FaultyBannerWidth(const char *, int)
 void BannerFault()
 {
     Thunk(0x408170, reinterpret_cast<void *>(&FakeImageGetId));
-    Thunk(0x527a80, reinterpret_cast<void *>(&FaultyBannerWidth));
+    Thunk(0x527a80, reinterpret_cast<void *>(&FakeBannerWidth));
     core_config_load(nullptr);
     emperor::keys::RegisterSettings();
     Check(std::strstr(emperor::options_entry::BannerForTest(&FakeLangE), "Game paused ('") != nullptr, "the banner: our text");
+    Thunk(0x527a80, reinterpret_cast<void *>(&FaultyBannerWidth));
     core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * { return s.english; });
     const std::string first = emperor::options_entry::BannerForTest(&FakeLangE);
     Thunk(0x527a80, reinterpret_cast<void *>(&FakeBannerWidth));
@@ -3190,7 +3207,12 @@ void SettingTexts()
     g_bannerLetter = 12;
     const char *const wide = emperor::options_entry::BannerForTest(&FakeLangE);
     accents::Must(g_bannerFont == 0x1e14 && std::strstr(wide, "'Space' key"), "the pause banner wider than its panel: one key");
-    Check(g_bannerFont == 0 && std::strstr(wide, "'Space' or 'P' key"), "the pause banner: the English is not measured");
+    Check(g_bannerFont == 0x1e14 && std::strcmp(wide, "Game paused ('Space' key continues)") == 0,
+          "the pause banner wider than its panel: one key, in English too");
+    g_bannerLetter = 14;
+    Check(std::strcmp(emperor::options_entry::BannerForTest(&FakeLangE), "Game paused") == 0,
+          "... and none when that is too wide as well");
+    g_bannerLetter = 7;
 }
 
 void OptionsPages()
@@ -5317,6 +5339,9 @@ void *__fastcall FakeKeyedLoad(void *self, void *, const char *file, const void 
 {
     g_keyedSelf = self;
     g_keyedFile = file;
+    DWORD *object = static_cast<DWORD *>(self); // something was loaded, for no names
+    object[1] = object[2] = 1;
+    object[3] = 0;
     return self;
 }
 
@@ -5353,7 +5378,7 @@ void LanguageFolder()
     PutFile(de + "pack.ini", "[pack]\nformat = 1\nname = Deutsch\n");
     PutFile(de + "EmperorMM.eng", LangMessagesFile("Feuer \xe4"));
     PutFile(de + "Model\\EmperorEventmsg.txt", "PHRASE_fire \"Feuer!\"\r\n"); // PHRASE_flood missing
-    core::lang::Setup(emperor::language::Files(), base, "de-DE", nullptr);
+    core::lang::Setup(emperor::language::Files(), base, core::lang::kAuto, "de-DE", nullptr);
     Check(core::lang::Current() == "de", "language: the test folder chosen");
 
     int n = 0;
@@ -5367,11 +5392,12 @@ void LanguageFolder()
     const char notAName[] = "\xc0\x07";
     Check(langLoad("EmperorText.eng", notAName) == 1 && g_langMessages == notAName,
           "language: a reload's second argument that is not a file name: as it is");
-    int object = 0;
+    DWORD object[5] = {};
     Check(keyedLoad(&object, nullptr, "Model\\EmperorEventmsg.txt", nullptr) == &object && g_keyedSelf == &object &&
-              std::strcmp(g_keyedFile, "Model\\EmperorEventmsg.txt") == 0,
-          "language: event messages without one of the English names: the game's file");
-    Check(LogContains("1 names of the English file are missing, the first: PHRASE_flood"), "language: ... logged");
+              std::string(g_keyedFile) == de + "Model\\EmperorEventmsg.txt",
+          "language: event messages without one of the English ones: the language's");
+    Check(LogContains("1 sentences are not in it (the first: phrase_flood); the English ones are used"),
+          "language: ... logged");
 
     for (const std::string &f : {de + "pack.ini", de + "EmperorMM.eng", de + "Model\\EmperorEventmsg.txt",
                                  base + "EmperorMM.eng", base + "Model\\EmperorEventmsg.txt"}) {
@@ -5380,6 +5406,107 @@ void LanguageFolder()
     for (const std::string &dir : {de + "Model", de, base + "languages", base + "Model", base}) {
         RemoveDirectoryA(dir.c_str());
     }
+}
+
+// --- The language changed while the game runs (core/lang/change, games/emperor/language_change).
+int g_widthsMade = 0, g_buildWidthMade = 0, g_boxesClosed = 0;
+void __cdecl FakeMenuWidths()
+{
+    ++g_widthsMade;
+}
+std::string g_buildWidthIn; // the language the build submenus' width was measured in
+void __cdecl FakeBuildWidth()
+{
+    ++g_buildWidthMade;
+    g_buildWidthIn = core::lang::Current();
+}
+void __cdecl FakeBoxesReset()
+{
+    ++g_boxesClosed;
+}
+
+// One pass of a dialog's own loop (dialog_frame): which language it was drawn in, and for which dialog.
+std::string g_frameIn = "?";
+void *g_frameOf = nullptr;
+int g_frames = 0;
+void __fastcall FakeDialogFrame(void *dialog, void *)
+{
+    ++g_frames;
+    g_frameOf = dialog;
+    g_frameIn = core::lang::Current();
+}
+
+void LanguageRow()
+{
+    core_config_load(nullptr);
+    language_change::RunRow(emperor::language_change::TheGame(), &Check);
+    language_change::End();
+}
+
+void LanguageChange()
+{
+    Thunk(0x52a930, reinterpret_cast<const void *>(&language_change::LangLoad));
+    Thunk(0x526430, reinterpret_cast<const void *>(&language_change::KeyedLoad));
+    int n = 0;
+    const emperor::Detour *detours = emperor::language::Detours(&n);
+    language_change::Detours d;
+    d.langLoad = reinterpret_cast<decltype(d.langLoad)>(detours[0].detour);
+    d.keyedLoad = reinterpret_cast<decltype(d.keyedLoad)>(detours[1].detour);
+    const core::lang::change::Game &game = emperor::language_change::TheGame();
+    language_change::Run(game, d, &Check, &LogContains);
+
+    // The game layer's own part: not while a question or a message is open; then the menus' widths, the boxes and the
+    // whole screen again.
+    Thunk(0x535bc0, reinterpret_cast<const void *>(&FakeMenuWidths));
+    Thunk(0x535bf0, reinterpret_cast<const void *>(&FakeBuildWidth));
+    Thunk(0x548000, reinterpret_cast<const void *>(&FakeBoxesReset));
+    language_change::Start(d, "english");
+    core::lang::change::AttachForTest(game, "test_language_change\\");
+    language_change::Choose("nl");
+    for (int screen : {0x54, 0x05}) {
+        At<unsigned char>(0x10de045) = static_cast<unsigned char>(screen);
+        language_change::Loop();
+        Check(language_change::NotIn("en").empty() && g_widthsMade == 0 && g_buildWidthMade == 0,
+              screen == 0x54 ? "change: a question of the game is open: not yet" : "change: a message is open: not yet");
+    }
+    At<unsigned char>(0x10de045) = 1;
+    At<char>(0x10de036) = 0;
+    language_change::Loop();
+    Check(language_change::NotIn("nl").empty(), "change: closed: changed");
+    Check(g_widthsMade == 1 && g_boxesClosed == 1 && At<char>(0x10de036) == 1,
+          "change: ... the menus' widths, the notice boxes, the whole screen");
+    Check(g_buildWidthMade == 1 && g_buildWidthIn == "nl", "change: ... the build submenus' width, in the new language");
+
+    // The main menu runs in a loop of its own, and the game's loop does not turn until one of its buttons is clicked: only
+    // the dialog's passes from here on. Another dialog's loop does not change the language.
+    int count = 0;
+    using Frame_fn = void(__fastcall *)(void *, void *);
+    const emperor::Detour *mine = emperor::language_change::Detours(&count);
+    const Frame_fn frame = DetourOf<Frame_fn>(mine, count, "dialog_frame");
+    Thunk(0x4fa4b0, reinterpret_cast<const void *>(&FakeDialogFrame));
+    DWORD menu[16] = {0x7b2aa0 + emperor::g_imageShift}, other[16] = {0x7b41e4 + emperor::g_imageShift};
+    language_change::Choose("english");
+    At<unsigned char>(0x10de045) = 0;
+    frame(other, nullptr);
+    Check(language_change::NotIn("nl").empty() && g_frames == 1 && g_frameOf == other,
+          "change: another dialog's loop: not yet, and its pass is run");
+    At<unsigned char>(0x10de045) = 0x54;
+    frame(menu, nullptr);
+    Check(language_change::NotIn("nl").empty() && g_frames == 2, "change: a question over the main menu: not yet");
+    At<unsigned char>(0x10de045) = 0;
+    At<char>(0x10de036) = 0;
+    frame(menu, nullptr);
+    Check(language_change::NotIn("en").empty() && At<char>(0x10de036) == 1,
+          "change: the main menu, with no pass of the game's loop: changed, the screen drawn again");
+    Check(g_frames == 3 && g_frameOf == menu && g_frameIn.empty(), "change: ... before the menu's pass is run");
+    language_change::Choose("nl");
+    frame(menu, nullptr);
+    language_change::RunWindow(&Check, &core::display::g_modalInput, [] {
+        static DWORD own[16] = {0x7b2aa0 + emperor::g_imageShift};
+        int n = 0;
+        DetourOf<Frame_fn>(emperor::language_change::Detours(&n), 1, "dialog_frame")(own, nullptr);
+    });
+    language_change::End();
 }
 
 // --- The edition check of the accented letters (core/lang/glyphs CheckEdition with this game's English edition): the
@@ -5526,6 +5653,8 @@ void AccentedLetters()
 
 const Scenario kScenarios[] = {
     {"language_folder", &LanguageFolder},
+    {"language_change", &LanguageChange},
+    {"language_row", &LanguageRow},
     {"accented_letters", &AccentedLetters},
     {"letters_edition", &LettersEdition},
     {"save_window_confirm", &SaveWindowConfirm}, {"save_window_ask", &SaveWindowAsk},
@@ -5620,7 +5749,7 @@ int main(int argc, char **argv)
     }
     failed += accents::RunAgain({"options_pages", "our_boxes", "setting_texts", "save_window_ask", "save_refused",
                                  "save_refused_start_box_fault", "mission_no_city", "city_not_kept", "multiplayer_entry",
-                                 "side_extras", "side_info", "difficulty_options", "key_page"}, run);
+                                 "side_extras", "side_info", "difficulty_options", "key_page", "language_row"}, run);
     std::printf("RESULT: %s (%d scenario(s) failed)\n", failed ? "FAIL" : "PASS", failed);
     return failed ? 1 : 0;
 }

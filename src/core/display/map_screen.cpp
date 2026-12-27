@@ -5,6 +5,7 @@
 #include "core/diag/perf.h"
 #include "core/display/framed_screens.h"
 #include "core/display/scaled_rect.h"
+#include "core/lang/strings.h"
 #include "core/log.h"
 
 #include <algorithm>
@@ -50,7 +51,7 @@ std::vector<WORD> g_canvas; // border + map, (map + 2 border) pixels square
 int g_canvasW = 0, g_canvasH = 0, g_border = 0;
 std::vector<WORD> g_backdrop; // the map area's background
 std::vector<WORD> g_shrunk;   // border + map shrunk (a map taller than the area)
-int g_backdropKey[5] = {};
+int g_backdropKey[6] = {};
 std::vector<WORD> g_cityBackdrop; // the map area of the draw buffer when the map opened
 int g_cityW = 0, g_cityH = 0;
 int g_cityFrames = -1;            // framed::CityFramesDrawn() when it was kept
@@ -179,7 +180,9 @@ void Canvas(const Layout &l)
 
 void Backdrop(const Layout &l, int areaW, int areaH)
 {
-    const int key[5] = {*Game().mapNumber, l.mapW, l.mapH, areaW, areaH};
+    // The names on the map are part of its pixels: made again after a change of the language.
+    const int key[6] = {*Game().mapNumber, l.mapW, l.mapH, areaW, areaH,
+                        core::lang::g_changes.load(std::memory_order_acquire)};
     if (std::memcmp(key, g_backdropKey, sizeof(key)) == 0 && g_backdrop.size() == static_cast<size_t>(areaW) * areaH) {
         return;
     }

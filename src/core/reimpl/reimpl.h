@@ -365,6 +365,14 @@ template <typename F> F Function(const Replaced &r)
     return reinterpret_cast<F>(r.address + core::site::g_imageShift);
 }
 
+// A hook of the game layer's own on one of the game's functions, which may stay in when that function is a callee
+// that runs in both sides of a comparison (Twice): it was read, and what it does depends on the game's memory and the
+// arguments alone, so it does the same in both. Accepted only while exactly this function stands there.
+struct KnownHook {
+    unsigned long address;
+    const void *detour;
+};
+
 // What the game layer gives. Every field must be given (the constructor takes them all).
 struct Game {
     const char *name;            // e.g. "zeus"
@@ -380,11 +388,15 @@ struct Game {
     // nothing is installed there.
     const Replaced *const *larger;
     int largerCount;
+    // The hooks a callee may have (KnownHook); any other hook on a callee refuses the registration that calls it.
+    const KnownHook *hooks;
+    int hookCount;
     Game(const char *name_, const Replaced *const *list_, int count_, unsigned long dataLow_,
          unsigned long dataSize_, long (*gameTicks_)(), void (*notify_)(const char *), std::wstring settings_,
-         const Replaced *const *larger_, int largerCount_)
+         const Replaced *const *larger_, int largerCount_, const KnownHook *hooks_, int hookCount_)
         : name(name_), list(list_), count(count_), dataLow(dataLow_), dataSize(dataSize_), gameTicks(gameTicks_),
-          notify(notify_), settings(std::move(settings_)), larger(larger_), largerCount(largerCount_)
+          notify(notify_), settings(std::move(settings_)), larger(larger_), largerCount(largerCount_),
+          hooks(hooks_), hookCount(hookCount_)
     {
     }
 };

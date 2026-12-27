@@ -20,11 +20,16 @@ struct Entry {
     mutable std::atomic<int> verdict{0};
 };
 using Texts = std::map<std::string, Entry, std::less<>>;
+
+} // namespace
+
 // One loaded language: what was judged and logged goes with it when another is loaded.
 struct Table {
     Texts texts;
     mutable std::atomic<int> logged{0};
 };
+
+namespace {
 
 // Never freed: texts of an earlier table may still be on a screen or in another thread's hands.
 std::atomic<const Table *> g_table{nullptr};
@@ -334,19 +339,37 @@ bool Showable(std::string *text, const unsigned char *letters, char32_t *missing
     return true;
 }
 
-void UseStrings(const std::vector<StringFile> &files, const unsigned char *letters)
+const Table *ReadStrings(const std::vector<StringFile> &files, const unsigned char *letters)
 {
     Table *table = new Table;
     for (const StringFile &file : files) {
         Read(file, letters, &table->texts);
     }
-    g_table.store(table, std::memory_order_release);
-    g_lookup.store(&Translation, std::memory_order_release);
+    return table;
+}
+
+int Count(const Table *table)
+{
+    return table ? static_cast<int>(table->texts.size()) : 0;
+}
+
+void UseTable(const Table *table)
+{
+    if (table) {
+        g_table.store(table, std::memory_order_release);
+    }
+    g_lookup.store(table ? &Translation : nullptr, std::memory_order_release);
+    g_changes.fetch_add(1, std::memory_order_release);
+}
+
+void UseStrings(const std::vector<StringFile> &files, const unsigned char *letters)
+{
+    UseTable(ReadStrings(files, letters));
 }
 
 void UseEnglish()
 {
-    g_lookup.store(nullptr, std::memory_order_release);
+    UseTable(nullptr);
 }
 
 void UsePretended(int longer)

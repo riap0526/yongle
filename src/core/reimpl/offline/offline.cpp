@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -220,6 +221,14 @@ struct Patch {
     int bufferCount[kMaxArgs] = {};   // ... and which argument is its number of entries, from 1 (0: none)
     DWORD bufferEach[kMaxArgs] = {};  // ... of how many bytes
     DWORD thisBuffer = 0;             // this is a caller buffer (always one it may read first): its size, or 0
+    int hook = -1;                    // the larger layout's hook in front of the function (LargerHook), by number
+    const void *detour = nullptr;     // ... and where it is
+    // Where the entry leads when it does not lead to ours: the original past the patch, through the hook when there is
+    // one (the hook goes on to the trampoline itself).
+    void *Onward() const
+    {
+        return detour ? const_cast<void *>(detour) : trampoline;
+    }
     u8 patched[8] = {};  // the entry's bytes with the patch in
 };
 
@@ -283,6 +292,8 @@ Fx g_fx;
 void (*g_fxStretch)(bool effect) = nullptr; // the run's: the stretch that just ended, judged or counted
 u8 *g_fxReturnStub = nullptr;
 std::vector<Patch> g_patches;
+constexpr int kMaxHooks = 8;
+long g_hookEntered[kMaxHooks] = {}; // entries of the running side that led through each hook
 long g_ledToOurs = 0; // entries that went on into our implementation (the pass where everything is ours)
 void *g_patchTarget[kMaxPatches]; // where each stub goes on: the trampoline (the original), or ours
 u8 *g_patchCode = nullptr;
@@ -417,6 +428,30 @@ bool ArmPast()
     return ok;
 }
 
+// Whether an address of code lies in this program itself (the hooks, ours), not in the game's image.
+bool InThisProgram(DWORD eip)
+{
+    HMODULE module = nullptr;
+    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              reinterpret_cast<LPCWSTR>(static_cast<std::uintptr_t>(eip)), &module) &&
+           module == GetModuleHandleW(nullptr);
+}
+
+// Whether the declared memory holds all of a region.
+bool Declares(const core::reimpl::Implementation &impl, const Region &all)
+{
+    for (int i = 0; i < impl.writeCount; ++i) {
+        const Region &r = impl.writes[i];
+        const DWORD at = all.address - r.address, record = r.stride ? at / r.stride : 0;
+        const DWORD in = r.stride ? at % r.stride : at;
+        if (all.address >= r.address && record < r.count &&
+            (r.stride == r.size ? all.size <= r.size * r.count - at : in <= r.size && all.size <= r.size - in)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 LONG CALLBACK Handler(EXCEPTION_POINTERS *e)
 {
     if (!g_offlineInCall || GetCurrentThreadId() != g_workerThread) {
@@ -467,6 +502,9 @@ __attribute__((force_align_arg_pointer)) void __cdecl CalleeEntered(u32 i, const
     EventLog *l = g_log;
     if (p.ours && g_patchTarget[i] == p.ours) {
         ++g_ledToOurs;
+    }
+    else if (p.hook >= 0) {
+        ++g_hookEntered[p.hook];
     }
     if (p.effect && g_fxStretch && g_fxReturnStub) {
         if (g_fx.depth >= kFxMaxDepth) {
@@ -1060,6 +1098,7 @@ struct Side {
     LeftAddress fxLeft[kMaxStackAddresses];
     u32 fxOuterEntry = 0;
     DWORD pastHit = 0; // a larger run, the original's side: its first access past the game's records (0: none)
+    long hookEntered[kMaxHooks] = {}, hookOther[kMaxHooks] = {}; // through each hook; of those, its other way
 };
 
 struct Diff {
@@ -1099,6 +1138,8 @@ struct Stats {
     // A larger run (--larger): the compared calls that went past the game's own counts, and of them, how many by a
     // listed argument and how many (without one) by the original reaching the memory past the game's records.
     long pastCount = 0, pastByArg = 0, pastByReach = 0;
+    // The compared calls that went through each hook of the larger layout, and in which it went its other way.
+    long hookCalls[kMaxHooks] = {}, hookOther[kMaxHooks] = {};
     u32 tailSentinel = kSentinel;
 };
 
@@ -1411,6 +1452,7 @@ public:
     // Init (extra 0: none); larger: the run compares in the larger layout (the state renumbered, the arguments moved).
     DWORD largerSize = 0, extra = 0, extraSize = 0;
     bool larger = false;
+    std::vector<LargerHook> hooks; // of the larger layout, in front of the game's functions
     // The heap objects' memory (offline.h HeapObjects): asked for with heapAsked before Init (heapAt: elsewhere than
     // kHeapBase, for the self-test), found by Init (heapBase 0: none; heapProblem: why). Its blocks committed for the
     // function being compared (each the pages of an object or of a packed row, a page nobody may read after each),
@@ -2417,6 +2459,11 @@ public:
         g_log = &side->log;
         g_coverHits.clear();
         g_ledToOurs = 0;
+        long otherBefore[kMaxHooks] = {};
+        for (size_t i = 0; i < hooks.size(); ++i) {
+            g_hookEntered[i] = 0;
+            otherBefore[i] = hooks[i].otherWay();
+        }
         if (ours && allOurs && !noLeadToOurs) {
             for (size_t i = 0; i < g_patches.size(); ++i) {
                 if (g_patches[i].ours) {
@@ -2448,7 +2495,11 @@ public:
         t_branches = nullptr;
         g_log = nullptr;
         for (size_t i = 0; i < g_patches.size(); ++i) {
-            g_patchTarget[i] = g_patches[i].trampoline;
+            g_patchTarget[i] = g_patches[i].Onward();
+        }
+        for (size_t i = 0; i < hooks.size(); ++i) {
+            side->hookEntered[i] = g_hookEntered[i];
+            side->hookOther[i] = hooks[i].otherWay() - otherBefore[i];
         }
         side->call = c;
         side->fault = g_fault;
@@ -3039,8 +3090,11 @@ public:
                  "): a generator wrote it");
             return false;
         }
-        Input moved = in;
         curPast = false;
+        if (in.asItIs) {
+            return CompareOne(in);
+        }
+        Input moved = in;
         for (const LargerArg &l : cur->largerArgs) {
             if (l.arg < 0) {
                 continue; // (a row without an argument: the function reaches the records through the state)
@@ -3137,10 +3191,10 @@ public:
         long oor = 0;
         curInput = &in;
         // The original: at its address; when its entry is patched (for the other functions' calls of it), past the
-        // patch, so that nothing of ours runs on the stack the original is about to use.
-        const DWORD original =
-            cur->ownPatch >= 0 ? reinterpret_cast<DWORD>(g_patches[static_cast<size_t>(cur->ownPatch)].trampoline)
-                               : cur->reg->address;
+        // patch, so that nothing of ours runs on the stack the original is about to use. A hooked function compared
+        // with itself is entered at its address by both sides alike (and so counted as led through its hook).
+        const Patch *own = cur->ownPatch >= 0 ? &g_patches[static_cast<size_t>(cur->ownPatch)] : nullptr;
+        const DWORD original = own && own->hook < 0 ? reinterpret_cast<DWORD>(own->trampoline) : cur->reg->address;
         RunSide(original, in, &so, false, nullptr, nullptr);
         for (size_t i = 0; i < so.log.n; ++i) {
             if (so.log.e[i].kind == 1 && so.log.e[i].id < importReached.size()) {
@@ -3404,6 +3458,17 @@ public:
         // The outcome.
         const DWORD oo = so.call.outcome, on = sn.call.outcome;
         bool differs = false;
+        // In the game an exception inside a hook switches it off and the call goes on; here it ends the call in both
+        // sides alike, which would pass for a fault of the game's own. (A call that went through no hook can still end
+        // in this program, e.g. out of stack where its entry is recorded: that is no hook's.)
+        bool throughHook = false;
+        for (size_t i = 0; i < hooks.size(); ++i) {
+            throughHook = throughHook || so.hookEntered[i] > 0;
+        }
+        if (oo == kFault && throughHook && InThisProgram(so.fault.eip)) {
+            Fail(std::string(cur->reg->name) + ": an exception inside a hook of the larger layout, at " +
+                 Hex(so.fault.eip) + " (" + phase + ", input " + std::to_string(mySeq) + ")");
+        }
         if (oo == kTimeout) {
             ++st.voided;
         }
@@ -3462,6 +3527,18 @@ public:
             ++st.callsOnlyDifferences;
             differs = true;
         }
+        for (size_t i = 0; oo == kNormal && i < hooks.size() && !differs; ++i) {
+            if (so.hookEntered[i] != sn.hookEntered[i] || so.hookOther[i] != sn.hookOther[i]) {
+                Record(in,
+                       ("the original went through the hook of " + std::string(hooks[i].name) + " " +
+                        std::to_string(so.hookEntered[i]) + " time(s) (" + std::to_string(so.hookOther[i]) +
+                        " its other way), ours " + std::to_string(sn.hookEntered[i]) + " (" +
+                        std::to_string(sn.hookOther[i]) + "), the result is the same")
+                           .c_str(),
+                       so, sn, 0);
+                differs = true;
+            }
+        }
         if (oo != kTimeout && oldN && !differs) {
             Record(in, "ours wrote the old place of a moved table", so, sn, oldN);
             differs = true;
@@ -3506,6 +3583,10 @@ public:
             st.pastCount += larger && (curPast || so.pastHit);
             st.pastByArg += larger && curPast;
             st.pastByReach += larger && !curPast && so.pastHit;
+            for (size_t i = 0; i < hooks.size(); ++i) {
+                st.hookCalls[i] += so.hookEntered[i] > 0;
+                st.hookOther[i] += so.hookOther[i] > 0;
+            }
             st.ledToOurs += g_ledToOurs; // (of ours' side, which ran last; also when the call differs)
             const int na = std::min(cur->slots, kSlots);
             for (int i = 0; i < na; ++i) {
@@ -4018,6 +4099,9 @@ struct RunConfig {
     std::vector<const Replaced *> registrations; // every registration of the build (also those not compared now)
     bool kindRules = true; // the registrations' kinds judged as the game's install judges them
     std::vector<LargerArg> largerArgs; // a larger run (Session::larger): the arguments that are record numbers
+    std::vector<LargerHook> hooks;     // ... the hooks in front of the game's functions
+    bool (*hooksHold)(std::string *why) = nullptr;
+    bool probes = false; // the functions compared are hooked ones, each with itself (--larger-hooks)
     std::vector<HeapObjects> heapObjects;
     std::vector<HeapUse> heapUses;
 };
@@ -4640,8 +4724,49 @@ Verdict Decide(Session &s, const RunConfig &cfg, std::string *text, std::string 
                           " compared calls with a record number past the game's count (the larger tables: " +
                           std::to_string(f.st.pastByArg) + " by an argument, " + std::to_string(f.st.pastByReach) +
                           " by the original reaching a page past the game's records)");
-        if (f.st.pastCount == 0) {
+        if (f.st.pastCount == 0 && !cfg.probes) {
             incomplete.push_back(std::string(f.reg->name) + " past the game's count");
+        }
+        // A hook looks at the records past the game's counts by itself: with a record number among the arguments, only
+        // such a number past the count shows that the function takes one.
+        const bool byNumber = std::any_of(f.largerArgs.begin(), f.largerArgs.end(),
+                                          [](const LargerArg &l) { return l.arg >= 0; });
+        if (!s.hooks.empty() && byNumber && f.st.pastCount != 0 && f.st.pastByArg == 0 && !cfg.probes) {
+            incomplete.push_back(std::string(f.reg->name) + " with a record number past the game's count");
+        }
+        const auto declares = [&](size_t i) {
+            bool all = s.hooks[i].markCount > 0;
+            for (int m = 0; m < s.hooks[i].markCount; ++m) {
+                all = all && Declares(f.reg->impl, s.hooks[i].marks[m]);
+            }
+            return all;
+        };
+        bool marked = false, reached = false;
+        for (size_t i = 0; i < s.hooks.size() && !cfg.probes; ++i) {
+            marked = marked || declares(i);
+            reached = reached || (declares(i) && f.st.hookCalls[i] > 0);
+        }
+        if (marked && !reached) {
+            details.push_back(std::string("  ") + f.reg->name + ": it declares what the hooks of the larger layout "
+                              "write, and no compared call went through one of them");
+            incomplete.push_back(std::string(f.reg->name) + " through a hook whose memory it declares");
+        }
+        for (size_t i = 0; i < s.hooks.size(); ++i) {
+            // (Never through it: said when the function declares what the hook writes. Another hook with the same
+            // memory may be the one it goes through, so that alone decides nothing.)
+            if (!f.st.hookCalls[i] && !cfg.probes && !declares(i)) {
+                continue;
+            }
+            if (cfg.probes && f.reg->address != s.hooks[i].address) {
+                continue;
+            }
+            details.push_back(std::string("  ") + f.reg->name + ": through the hook of " + s.hooks[i].name + " in " +
+                              std::to_string(f.st.hookCalls[i]) + " compared calls, " +
+                              std::to_string(f.st.hookOther[i]) + " of them its other way");
+            if (f.st.hookOther[i] == 0 && ((s.hooks[i].needed && f.st.hookCalls[i]) || cfg.probes)) {
+                incomplete.push_back(std::string(f.reg->name) + " through the hook of " + s.hooks[i].name +
+                                     ", never its other way");
+            }
         }
     }
     for (const std::string &d : details) {
@@ -4940,6 +5065,7 @@ void InstallPatches(Session &s, const RunConfig &cfg)
     for (const Fn &f : s.fns) {
         any = any || f.reg->calls.count > 0;
     }
+    any = any || !cfg.hooks.empty();
     if (!any || s.coverage) {
         return;
     }
@@ -5044,6 +5170,24 @@ void InstallPatches(Session &s, const RunConfig &cfg)
     for (const Replaced *r : cfg.registrations) {
         bytesMatch(r->name, r->address, r->expect);
         add(r->address, r->name, -1, false, r->impl.fn);
+    }
+    // The larger layout's hooks. The game refuses a replacement on a hooked function, so a build that has one is not
+    // what this run would compare; nor can an Effect callee be hooked (its entry is watched here).
+    s.hooks.clear();
+    for (const LargerHook &h : cfg.hooks) {
+        bytesMatch(h.name, h.address, h.expect);
+        const int i = add(h.address, h.name, -1, false, nullptr);
+        Patch &p = g_patches[static_cast<size_t>(i)];
+        if ((p.ours && !cfg.probes) || p.effect || p.hook >= 0 || !h.detour || !h.original || !h.otherWay ||
+            s.hooks.size() >= static_cast<size_t>(kMaxHooks)) {
+            s.Fail(std::string("a hook of the larger layout is on ") + p.name +
+                   (p.ours ? ", which is a registration of the build"
+                    : p.effect ? ", which is an Effect callee"
+                               : ", which has one already, or it is not complete, or there are too many"));
+            continue;
+        }
+        p.hook = static_cast<int>(s.hooks.size());
+        s.hooks.push_back(h);
     }
     // The callees' caller buffers. (Declare checks the rows of the functions being compared; a run of every function
     // checks them all.)
@@ -5198,7 +5342,12 @@ void InstallPatches(Session &s, const RunConfig &cfg)
             s.Fail("the entry of " + p.name + " at " + Hex(p.address) + " could not be patched");
             break;
         }
-        g_patchTarget[i] = p.trampoline;
+        if (p.hook >= 0) {
+            const LargerHook &h = s.hooks[static_cast<size_t>(p.hook)];
+            *h.original = p.trampoline;
+            p.detour = h.detour;
+        }
+        g_patchTarget[i] = p.Onward();
     }
     // All of them in one go: MinHook lists every thread of the machine once for each time it is told to write, and
     // one entry at a time that list took nearly all of a short run's time. Each entry is looked at afterwards.
@@ -5235,6 +5384,9 @@ void RemovePatches(Session &s)
     MH_ApplyQueued();
     for (const Patch &p : g_patches) {
         MH_RemoveHook(target(p));
+        if (p.detour) {
+            *s.hooks[static_cast<size_t>(p.hook)].original = nullptr;
+        }
     }
     g_patches.clear();
     g_fx.on = false;
@@ -6355,6 +6507,10 @@ void RunFunctions(Session &s, const RunConfig &cfg)
         }
     }
     RemovePatches(s);
+    std::string offWhy;
+    if (!s.hooks.empty() && cfg.hooksHold && !cfg.hooksHold(&offWhy)) {
+        s.Fail("the hooks of the larger layout did not hold to the end: " + offWhy);
+    }
     s.snapshot = false;
     s.Reset();
     CheckNoThisRange(s);
@@ -6560,6 +6716,8 @@ Verdict RunForTest(DWORD base, DWORD size, const TestOptions &o, std::string *te
     cfg.unreachedMarks = o.unreachedMarks;
     cfg.kindRules = o.kindRules;
     cfg.largerArgs = o.largerArgs;
+    cfg.hooks = o.hooks;
+    cfg.hooksHold = o.hooksHold;
     cfg.heapObjects = o.heapObjects;
     cfg.heapUses = o.heapUses;
     if (!s.heapProblem.empty()) {
@@ -6655,6 +6813,8 @@ void Usage()
         "their ends). Its last line is TRY-OUT: ..., the exit code 10 more than the verdict's: it is no evidence.\n"
         "--larger compares the game layer's list for it with the tables moved into the larger layout and record\n"
         "numbers past the game's counts (no --snapshot, --game-report, --coverage, --far, --inputs, --trial).\n"
+        "--larger --larger-hooks compares the functions the larger layout hooks, each with itself: the hook run twice\n"
+        "from the same state must do the same.\n"
         "--larger-break run|counts tests its checks: the move given no memory, or the tables moved with the\n"
         "game's own counts (each must end INVALID).\n"
         "       offline_compare --exe <the game's exe> --trial <address>:<cdecl|stdcall|thiscall>:<n>\n"
@@ -6981,6 +7141,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
     int reproPhase = -1;
     long reproSeq = -1;
     bool coverage = false, farInputs = false, noAllOurs = false, listRegistrations = false, largerRun = false;
+    bool probes = false; // --larger-hooks (with --larger): the hooked functions, each with itself
     // --larger-break: a test of the checks before a larger run (run: the move is given too little memory and fails;
     // counts: the tables moved with the game's own counts). Either must end the run INVALID.
     int largerBreak = 0;
@@ -7128,6 +7289,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         else if (a == L"--coverage") coverage = true;
         else if (a == L"--list-registrations") listRegistrations = true;
         else if (a == L"--larger") largerRun = true;
+        else if (a == L"--larger-hooks") probes = true;
         else if (a == L"--larger-break") {
             const std::wstring b = next();
             largerBreak = b == L"run" ? 1 : b == L"counts" ? 2 : -1;
@@ -7206,6 +7368,9 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         }
         else if (coverage || farInputs || inputMode || g_trial.on || !save.empty()) {
             refuse = "--larger takes no --coverage, --far, --inputs, --trial or --save";
+        }
+        else if (probes && (!only.empty() || !tryOut.empty() || !game.larger->probeCount)) {
+            refuse = "--larger-hooks compares the game's list of hooked functions, all of it: no --only, no --try-out";
         }
         else if (largerBreak < 0) {
             refuse = "--larger-break takes run or counts";
@@ -7340,7 +7505,17 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         s.larger = true;
         s.SetPast(largerOld, largerPast);
         s.renumber = game.larger->renumber;
-        cfg.largerArgs.assign(game.larger->args, game.larger->args + game.larger->argCount);
+        cfg.hooks.assign(game.larger->hooks, game.larger->hooks + game.larger->hookCount);
+        cfg.hooksHold = game.larger->hooksHold;
+        cfg.probes = probes;
+        if (probes) {
+            for (int i = 0; i < game.larger->probeCount; ++i) {
+                cfg.largerArgs.push_back(game.larger->probes[i].arg);
+            }
+        }
+        else {
+            cfg.largerArgs.assign(game.larger->args, game.larger->args + game.larger->argCount);
+        }
     }
     s.seed = seed;
     s.scale = scale;
@@ -7359,36 +7534,36 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         std::printf("OFFLINE: INVALID (the range after the image is not reserved)\n");
         return 3;
     }
-    for (int i = 0; i < game.stackAddressCount; ++i) {
+    for (int i = 0; i < game.stackAddressCount && !probes; ++i) {
         cfg.stackAddresses.push_back(game.stackAddresses[i]);
     }
-    for (int i = 0; i < game.calleeArgCount; ++i) {
+    for (int i = 0; i < game.calleeArgCount && !probes; ++i) {
         cfg.calleeArgs.push_back(game.calleeArgs[i]);
     }
     // What the game layer declares for its registrations is not for a trial (whose one registration is made here):
     // each of them names a registration the trial's run does not have, which would make it invalid.
-    for (int i = 0; i < game.objectCount && !g_trial.on; ++i) {
+    for (int i = 0; i < game.objectCount && !g_trial.on && !probes; ++i) {
         cfg.objects.push_back(game.objects[i]);
     }
-    for (int i = 0; i < game.bufferArgCount && !g_trial.on; ++i) {
+    for (int i = 0; i < game.bufferArgCount && !g_trial.on && !probes; ++i) {
         cfg.bufferArgs.push_back(game.bufferArgs[i]);
     }
-    for (int i = 0; i < game.endsDomainCount && !g_trial.on; ++i) {
+    for (int i = 0; i < game.endsDomainCount && !g_trial.on && !probes; ++i) {
         cfg.endsDomain.push_back(game.endsDomain[i]);
     }
-    for (int i = 0; i < game.pairedArgCount && !g_trial.on; ++i) {
+    for (int i = 0; i < game.pairedArgCount && !g_trial.on && !probes; ++i) {
         cfg.pairedArgs.push_back(game.pairedArgs[i]);
     }
-    for (int i = 0; i < game.argEntryCount && !g_trial.on; ++i) {
+    for (int i = 0; i < game.argEntryCount && !g_trial.on && !probes; ++i) {
         cfg.argEntries.push_back(game.argEntries[i]);
     }
-    for (int i = 0; i < game.argRangeCount && !g_trial.on; ++i) {
+    for (int i = 0; i < game.argRangeCount && !g_trial.on && !probes; ++i) {
         cfg.argRanges.push_back(game.argRanges[i]);
     }
-    for (int i = 0; i < game.unreachedMarkCount && !g_trial.on; ++i) {
+    for (int i = 0; i < game.unreachedMarkCount && !g_trial.on && !probes; ++i) {
         cfg.unreachedMarks.push_back(game.unreachedMarks[i]);
     }
-    for (int i = 0; i < game.heapUseCount && !g_trial.on; ++i) {
+    for (int i = 0; i < game.heapUseCount && !g_trial.on && !probes; ++i) {
         cfg.heapUses.push_back(game.heapUses[i]);
     }
     for (int i = 0; i < game.heapObjectCount; ++i) {
@@ -7454,8 +7629,30 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         }
         return 0;
     }
+    // The hooked functions as registrations of this run alone: "ours" is the function's own address, which leads
+    // through the hook as the original's side does.
+    std::deque<Replaced> probeRegs;
+    for (int i = 0; probes && i < game.larger->probeCount; ++i) {
+        const HookProbe &p = game.larger->probes[i];
+        const LargerHook *h = nullptr;
+        for (int k = 0; k < game.larger->hookCount; ++k) {
+            h = std::strcmp(game.larger->hooks[k].name, p.name) == 0 ? &game.larger->hooks[k] : h;
+        }
+        if (!h) {
+            std::printf("OFFLINE: INVALID (--larger-hooks: %s is no hook of the game's list)\n", p.name);
+            return 3;
+        }
+        const Implementation im{Kind::kStateful,
+                                reinterpret_cast<const void *>(static_cast<std::uintptr_t>(h->address)), p.writes,
+                                p.writeCount};
+        BYTE expect[8];
+        std::memcpy(expect, h->expect, sizeof expect);
+        probeRegs.emplace_back(p.name, h->address, expect, p.convention, im, Branches(0));
+        cfg.registrations.push_back(&probeRegs.back());
+        s.fns.push_back(Fn{&probeRegs.back(), p.synthetic, nullptr, Stats{}, Stats{}, {}});
+    }
     const std::string onlyList = "," + Narrow(only) + ",";
-    for (int i = 0; i < game.count && !g_trial.on; ++i) {
+    for (int i = 0; i < game.count && !g_trial.on && !probes; ++i) {
         const Replaced *r = game.list[i];
         cfg.registrations.push_back(r);
         if (!only.empty() && onlyList.find(std::string(",") + r->name + ",") == std::string::npos) {
@@ -7478,7 +7675,7 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
         }
         s.fns.push_back(Fn{r, syn, real, Stats{}, Stats{}, {}});
     }
-    for (int k = 0; largerRun && k < game.larger->argCount; ++k) {
+    for (int k = 0; largerRun && !probes && k < game.larger->argCount; ++k) {
         bool known = false;
         for (int i = 0; i < game.count; ++i) {
             known = known || std::strcmp(game.list[i]->name, game.larger->args[k].name) == 0;
@@ -7552,6 +7749,10 @@ int RunReal(const Game &game, const std::vector<std::wstring> &args)
             std::printf("this run: a try-out, NOT EVIDENCE: the inputs of a named function end once it is caught\n");
         }
         if (largerRun) {
+            if (probes) {
+                std::printf("this run: the hooked functions of the larger layout, each with itself (the hook and the "
+                            "function behind it, twice from the same state)\n");
+            }
             std::printf("this run: the tables in the larger layout, %d moved ranges at 0x%lx .. 0x%lx (0x%lx bytes "
                         "watched from 0x%lx); before each call the state renumbered and the record numbers among the "
                         "arguments moved past the game's counts\n",

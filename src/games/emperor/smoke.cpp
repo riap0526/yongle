@@ -1,5 +1,6 @@
 #include "games/emperor/smoke.h"
 
+#include "core/lang/setting.h"
 #include "core/log.h"
 #include "core/options/options_host.h"
 #include "core/ui/side_extras.h"
@@ -139,7 +140,7 @@ bool Preview(const char *name)
 const char kActions[] =
     "win lose side_pause message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
     "colorblind_on colorblind_off save_load save_save save_delete save_export_check save_export_check_once "
-    "leave_city box_ok box_yes_no replay replay_menu display_options options_next pause_menu";
+    "leave_city box_ok box_yes_no replay replay_menu display_options options_next pause_menu language_next";
 
 bool Action(const char *name, char *why, int size)
 {
@@ -150,6 +151,14 @@ bool Action(const char *name, char *why, int size)
     if (std::strcmp(name, "side_pause") == 0) {
         if (!core::ui::side_extras::PauseForRun()) {
             std::snprintf(why, size, "side_pause: side_extras is not attached, or no city in progress");
+            return false;
+        }
+        return true;
+    }
+    // The next language (core/lang/setting.h), as chosen in the options window; the windows open now stay open.
+    if (std::strcmp(name, "language_next") == 0) {
+        if (!core::lang::setting::NextForRun()) {
+            std::snprintf(why, size, "language_next: no language in the languages folder");
             return false;
         }
         return true;

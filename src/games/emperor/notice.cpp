@@ -16,6 +16,8 @@ namespace {
 
 // city_warnings_draw 0x547a20 (__cdecl, no arguments): every game frame (game_frame 0x536e55) draws the boxes and
 // clears those shown more than 15000 ms ago.
+// No arguments, ret: all five boxes empty, their places for this screen.
+const Site kReset{"city_warnings_layout", 0x548000, {0xa1, 0x1c, 0xe0, 0x0d, 0x01, 0x56, 0x05, 0x4c}};
 const Site kDraw{"city_warnings_draw", 0x547a20, {0x83, 0xec, 0x18, 0xe8, 0xa8, 0xd4, 0xf2, 0xff}};
 // city_warning_show_text(text, flag) 0x547d30 (__cdecl; ret): a box with this text (99 characters at most); flag 0:
 // a plain notice (id -1, the game's notice font); 1 would also send it as a multiplayer chat line.
@@ -71,6 +73,7 @@ Slot *SlotAt(int k)
     return reinterpret_cast<Slot *>(kSlots + g_imageShift + k * kSlotSize);
 }
 
+bool g_resetKnown = true;   // kReset is the function we know
 int g_zoomSlot = -1;          // the box we made for the zoom (game thread)
 char g_zoomText[kTextSize];   // what that box holds (to tell it is still ours)
 
@@ -194,6 +197,7 @@ void __cdecl Draw_detour()
 
 bool Attach()
 {
+    g_resetKnown = Matches(kReset);
     const Site *sites[] = {&kDraw, &kShowText, &kTextWidth, &kTextLines, &kTextCopy};
     for (const Site *s : sites) {
         if (!Matches(*s)) {
@@ -208,6 +212,15 @@ bool Attach()
     }
     InstallForTest();
     return true;
+}
+
+void CloseBoxes()
+{
+    using Void_fn = void(__cdecl *)();
+    if (g_resetKnown) {
+        Function<Void_fn>(kReset)();
+        g_zoomSlot = -1;
+    }
 }
 
 bool ShownOn(unsigned char s)

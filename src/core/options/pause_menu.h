@@ -61,6 +61,8 @@ bool Available(); // attached and not switched off after an error
 // Opens the menu with this title and items (the game is paused while it is open). true: open (or already open);
 // false: not available.
 bool Open(std::string title, std::vector<std::string> items);
+// Another language: the same items, their texts new; open or not.
+void SetTexts(std::string title, std::vector<std::string> items);
 bool Reopen(); // again with the last title and items (a confirmation answered No)
 bool IsOpen();
 void Close(const char *why); // logged as "pause menu: closed (why)"; the screen is drawn again

@@ -4,6 +4,7 @@
 
 #include "core/lang/glyphs.h"
 #include "core/lang/hooks.h"
+#include "core/lang/setting.h"
 
 namespace emperor::language {
 namespace {
@@ -136,6 +137,11 @@ const core::lang::glyphs::Game kGlyphGame{
                                 kEnglishTable}};
 
 } // namespace
+
+void RegisterSettings()
+{
+    core::lang::setting::Register(kGameFiles);
+}
 
 void Attach()
 {

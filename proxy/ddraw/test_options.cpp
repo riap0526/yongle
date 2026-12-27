@@ -731,7 +731,7 @@ int main()
         Check(kw.WaitingForKey(), "a modifier alone: still waiting");
         kw.Key(0x7a, 0); // F11: the other row's
         q = Draw(kw);
-        Check(kw.WaitingForKey() && q.FindText("F11 is already the key for \"Screenshot\"; try another one."),
+        Check(kw.WaitingForKey() && q.FindText("F11 is taken by \"Screenshot\"."),
               "a key in use: refused, still waiting");
         kw.Key(0x1b, 0);
         Check(!kw.WaitingForKey() && kw.Draft(0, 0, 1) == co::KeyCode(0x2d, 0) && kw.EndedWaitVk() == 0x1b,
@@ -791,7 +791,7 @@ int main()
               "the alternative waits for a key; the note says Backspace leaves it empty");
         kw.Key(0x7a, 0); // F11: the other row's first key
         q = Draw(kw);
-        Check(kw.WaitingForKey() && q.FindText("F11 is already the key for \"Shot\"; try another one."),
+        Check(kw.WaitingForKey() && q.FindText("F11 is taken by \"Shot\"."),
               "a key in use in the other row: refused");
         kw.Key(0x79, 0); // F10: this row's first key
         Check(kw.WaitingForKey(), "this row's other key: refused too");

@@ -14,7 +14,12 @@ namespace {
 bool g_ready = false;
 int g_installed = 0;
 // Every target hooked so far (installs happen at start-up or on the game thread, never concurrently).
-void *g_targets[512];
+struct Target {
+    void *address;
+    const void *detour;
+    unsigned char before[8], after[8]; // its first bytes just before the hook, and as the hook left them
+};
+Target g_targets[2048];
 int g_targetCount = 0;
 
 bool Ready()
@@ -41,8 +46,10 @@ extern "C" int core_hook_install(const char *name, void *target, void *detour, v
         core_log("hook %s at %s: not installed (MinHook unavailable)", name, where);
         return 0;
     }
+    Target t{target, detour, {}, {}};
     MH_STATUS st = MH_CreateHook(target, detour, original);
     if (st == MH_OK) {
+        std::memcpy(t.before, target, sizeof(t.before)); // (nothing is written before MH_EnableHook)
         st = MH_EnableHook(target);
         if (st != MH_OK) {
             MH_RemoveHook(target);
@@ -54,7 +61,8 @@ extern "C" int core_hook_install(const char *name, void *target, void *detour, v
     }
     ++g_installed;
     if (g_targetCount < static_cast<int>(sizeof(g_targets) / sizeof(g_targets[0]))) {
-        g_targets[g_targetCount++] = target;
+        std::memcpy(t.after, target, sizeof(t.after));
+        g_targets[g_targetCount++] = t;
     }
     core_log("hook %s at %s -> detour %p, original via trampoline %p", name, where, detour, *original);
     return 1;
@@ -163,8 +171,21 @@ extern "C" int core_hook_log_shimmed_imports(void)
 extern "C" int core_hook_is_installed(const void *target)
 {
     for (int i = 0; i < g_targetCount; ++i) {
-        if (g_targets[i] == target) {
+        if (g_targets[i].address == target) {
             return 1;
+        }
+    }
+    return 0;
+}
+
+extern "C" int core_hook_find(const void *target, const void **detour, unsigned char before[8])
+{
+    for (int i = 0; i < g_targetCount; ++i) {
+        const Target &t = g_targets[i];
+        if (t.address == target) {
+            *detour = t.detour;
+            std::memcpy(before, t.before, sizeof(t.before));
+            return std::memcmp(target, t.after, sizeof(t.after)) == 0;
         }
     }
     return 0;
@@ -184,7 +205,7 @@ extern "C" int core_hook_remove(void *target)
         return 0;
     }
     for (int i = 0; i < g_targetCount; ++i) {
-        if (g_targets[i] == target) {
+        if (g_targets[i].address == target) {
             g_targets[i] = g_targets[--g_targetCount];
             break;
         }

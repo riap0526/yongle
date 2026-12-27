@@ -96,6 +96,9 @@ struct Input {
     bool inDomain = true;
     Buffer buffers[kMaxBuffers] = {};
     int bufferCount = 0;
+    // A larger run: the state and the arguments are what the game has with the larger tables (its own records at their
+    // own numbers, records past them where the state has some), so nothing is renumbered for this input.
+    bool asItIs = false;
 };
 
 class Session;
@@ -370,6 +373,37 @@ struct LargerArg {
     int arg; // the stack argument (from 0) that is a record number; -1: none (the records reached through the state)
     std::int32_t count, shift; // (with arg -1: not read)
 };
+// A hook of the game layer's that the larger layout installs in front of one of the game's functions. In a larger run
+// the function's entry leads through it, for both sides and for whatever calls the function: what runs is what the
+// game runs. The hook is the game layer's own; its pointer to the function behind it (original) is set while the run's
+// entries are patched, null before and after.
+struct LargerHook {
+    const char *name;
+    DWORD address;
+    const BYTE *expect; // the function's first 8 bytes
+    const void *detour;
+    void **original;
+    // How many times so far it did something else than hand the call on (a number past the game's count handed out).
+    long (*otherWay)();
+    // A function whose calls go through the hook must have had a compared call in which it went its other way, else the
+    // run is INCOMPLETE. False: only told.
+    bool needed;
+    // Memory of the game's that a call through the hook may write and that few other functions do. A function that
+    // declares all of it and never went through a hook that names it is INCOMPLETE: its inputs did not get there.
+    const Region *marks = nullptr;
+    int markCount = 0;
+};
+// A hooked function compared with itself (--larger-hooks): the hook and the function behind it run twice from the same
+// state, and all of the game's memory and what they return must be the same. writes: what the function writes, with
+// what the hook writes besides.
+struct HookProbe {
+    const char *name; // the hook's
+    Convention convention;
+    const Region *writes;
+    int writeCount;
+    Generate synthetic;
+    LargerArg arg; // as a row of the list below (name: the hook's)
+};
 struct Larger {
     DWORD (*bytes)(); // the memory the moved tables take, all of it
     // Moves the tables (into the memory core::relocate is given) and checks the counts. gameCounts: a test of that
@@ -380,6 +414,12 @@ struct Larger {
     void (*renumber)(unsigned char *(*at)(DWORD gameAddress));
     const LargerArg *args;
     int argCount;
+    const LargerHook *hooks = nullptr;
+    int hookCount = 0;
+    // After the run: false when a hook was switched off while it was on (what ran then was not the game's).
+    bool (*hooksHold)(std::string *why) = nullptr;
+    const HookProbe *probes = nullptr;
+    int probeCount = 0;
 };
 
 // Objects of the game's outside the image: memory the game allocates while it runs (a table a loader filled, a small
@@ -575,6 +615,9 @@ struct TestOptions {
     // (nobody may write them); largerPast: memory past the records the game has (its whole pages guarded while the
     // original runs).
     std::vector<std::pair<DWORD, DWORD>> largerOld, largerPast;
+    // With largerArgs: the hooks in front of functions (LargerHook), and the question whether they held.
+    std::vector<LargerHook> hooks;
+    bool (*hooksHold)(std::string *why) = nullptr;
     // Heap objects (HeapObjects): the kinds, and which functions are given which.
     std::vector<HeapObjects> heapObjects;
     std::vector<HeapUse> heapUses;

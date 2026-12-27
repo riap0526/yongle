@@ -22,7 +22,8 @@ constexpr int kButtonTile = 16; // a button's width is whole tiles
 
 inline bool On()
 {
-    return core::lang::g_lookup.load(std::memory_order_acquire) != nullptr;
+    return core::lang::g_lookup.load(std::memory_order_acquire) != nullptr ||
+           core::lang::g_folder.load(std::memory_order_acquire);
 }
 
 // The text cut to a width with "...", measured by wide(text). oneByte: a file's name, one byte a letter; else UTF-8.

@@ -13,7 +13,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - **Copy and paste text in the load and save window's name and filter boxes.** Ctrl+A selects everything; Ctrl+C, Ctrl+X and Ctrl+V (or Ctrl+Insert, Shift+Delete and Shift+Insert) use the Windows clipboard.
 - **Autosave settings: how often and how many.** Options > General has two new autosave settings: save the city every 1, 2, 3, 6 or 12 months, and keep 2 to 10 autosaves. They are numbered, and _1 is always the newest. The save at the start of a mission keeps older copies too, as -old1 and -old2.
 - **Replay map tells you when a mission can't be replayed.** Saved games from other players often need a campaign or city map you don't have. The game now says what is missing and leaves your city open, instead of starting an empty city.
-- **A language folder for the game's own texts.** Put the game's text files for another language in `languages\<code>\` next to the game, with a small `pack.ini`, and the game shows them instead of the English ones. A file that doesn't match your game's English file stays English.
+- **Language packs: play in another language and switch without restarting the game.** Put a pack in the `languages` folder next to the game and choose the language in Options > General > General. When you close the window, all text changes, including Yongle's own. Text that a pack doesn't translate stays in English. No language pack is included yet.
 
 ### Changed
 
@@ -39,6 +39,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - Your `.sav` files still open. When you save under the name of one, the old file goes to the Recycle Bin. An automatic save deletes the old `.sav` of the same name without using the Recycle Bin.
 - A shortcut that starts the game with one of your saves (`Emperor.exe /sg=Save\...\name.sav`) still works. When you save under that name, the old `.sav` goes to the Recycle Bin, and the shortcut then opens the new `.svx` instead. If the shortcut names the `.sav` and both files are there, Yongle opens the newer one. A shortcut can also name the `.svx` file itself.
 - New setting: `save_window_sort` in `[ui]`. It takes its default when it is missing; no setting was renamed.
+- New setting: `language` in `[ui]`. It takes its default when it is missing; no setting was renamed.
 - New settings: `autosave_interval` and `autosave_count` in `[gameplay]`. They take their defaults when they are missing; no setting was renamed.
 - The regular autosaves now have numbered names (`autosave_history_1.svx`, `_2` and so on, the newest first) instead of one file for each half of the year. Without Yongle, the game writes its own names again.
 

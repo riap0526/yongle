@@ -96,8 +96,8 @@ bool Held(unsigned vk);
 bool IsOptionsKey(unsigned vk, unsigned mods);
 // The game's pause banner ("Game paused ('P' key continues)", the same words in both games) with the player's pause
 // keys (one, two, or none), in the game's bytes; nullptr before the settings are registered or without a "pause"
-// action. width measures a text (UTF-8) in the banner's font: a language's text wider than the banner names one key only,
-// or is cut.
+// action. width measures a text (UTF-8) in the banner's font: a text wider than the banner names one key only,
+// then none (in a language it is cut).
 constexpr int kBannerRoom = 420; // inside the edge of the banner's panel, 448 wide in both games
 constexpr std::size_t kBannerBytes = 127; // the most that the game is given, whatever the width
 const char *PauseText(int (*width)(const char *text) = nullptr);

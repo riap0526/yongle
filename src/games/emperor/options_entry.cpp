@@ -482,6 +482,11 @@ const char *MenuTextForTest(int index, const char *(__cdecl *original)(int group
     return t;
 }
 
+void TextsChanged()
+{
+    g_ourWidth = g_fileWidth = 0;
+}
+
 bool Attach()
 {
     // The game's own fault, fixed whether our menus are in or not.

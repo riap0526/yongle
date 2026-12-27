@@ -37,6 +37,10 @@ struct Str {
 // Set while a language's strings are in use (UseStrings); nullptr: English.
 using Lookup = const char *(*)(const Str &);
 inline std::atomic<Lookup> g_lookup{nullptr};
+// How often the strings were changed (UseTable): who keeps a text compares it with the count from when it was made.
+inline std::atomic<int> g_changes{0};
+// A language folder is in use (pack.h Use), also one without texts of ours: the game's own texts are of any length then.
+inline std::atomic<bool> g_folder{false};
 
 // The text to show, UTF-8. Any thread. Without a usable translation it is s.english itself, the same pointer; a
 // translation's text stays valid until the program ends, also after another language was chosen.
@@ -139,9 +143,14 @@ struct StringFile {
     std::string text;
 };
 
-// The strings of these files from now on (a later file's line replaces an earlier one's); logs how many of each file are
-// used and why others are not. Texts handed out before stay valid.
-void UseStrings(const std::vector<StringFile> &files, const unsigned char *letters);
+// The strings of these files (a later file's line replaces an earlier one's), not in use yet; logs how many of each file
+// are usable and why others are not. Never freed.
+struct Table;
+const Table *ReadStrings(const std::vector<StringFile> &files, const unsigned char *letters);
+int Count(const Table *table); // how many texts it has
+// The strings from now on (nullptr: English). Texts handed out before stay valid.
+void UseTable(const Table *table);
+void UseStrings(const std::vector<StringFile> &files, const unsigned char *letters); // both
 void UseEnglish();
 
 // For looking at the windows without a translation (kPretendVariable, core/lang/pack.h): every text of ours as "\u00bf",

@@ -7,6 +7,9 @@
 
 namespace emperor::language {
 
+// [ui] language (core/lang/setting.h): from DllMain, before the settings file is read.
+void RegisterSettings();
+
 // At the exe's entry point, before the C runtime's start (it loads the event messages): chooses the language and,
 // when there is one, hooks lang_load and keyed_text_load.
 void Attach();

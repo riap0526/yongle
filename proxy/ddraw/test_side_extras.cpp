@@ -853,6 +853,15 @@ void RowsInAnotherLanguage()
     }
     Check(log.find("rows: Unemployed=12 (3%); Enemy army=7 months; [Gods]; Ares=will help; [Own]; A=b") != std::string::npos,
           "another language: the log in English");
+    // The language changes while the rows are not due yet: read again at the next drawing, once.
+    const int reads = g_reads;
+    SpaceDrawn();
+    Check(g_reads == reads, "another language: rows just read are kept");
+    ++core::lang::g_changes;
+    SpaceDrawn();
+    Check(g_reads == reads + 1, "another language: read again as soon as it changed");
+    SpaceDrawn();
+    Check(g_reads == reads + 1, "another language: ... once");
 }
 
 // Pause's word wider than the panel: without a language nothing is there; in one the word is cut.

@@ -314,8 +314,8 @@ void UpdatePreviewNow(void *)
             v.state = SavePreview::State::NoPreview;
             break;
         }
-        if (!d->wordsMade) {
-            d->wordsMade = true;
+        if (const int texts = core::lang::g_changes.load(std::memory_order_acquire); d->wordsMade != texts) {
+            d->wordsMade = texts;
             const save_preview::Preview &p = d->preview;
             std::string campaign = p.campaign; // the game layer makes UTF-8 of it
             g_preview->words(p, &d->city, &d->date, &campaign);

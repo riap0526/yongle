@@ -32,19 +32,22 @@ Verdict Bad(const char *fmt, long a = 0, long b = 0, long c = 0)
 {
     char text[200];
     std::snprintf(text, sizeof(text), fmt, a, b, c);
-    return Verdict{false, text};
+    return Verdict{false, text, {}};
 }
 
 // A 0 at or after offset, inside the strings that start at base.
 bool Terminated(const std::string &file, size_t base, uint32_t offset)
 {
-    const size_t at = base + offset;
-    return at < file.size() && std::memchr(file.data() + at, 0, file.size() - at) != nullptr;
+    const size_t at = base + offset; // offset first: a sum past 32 bits would point into the file again
+    return offset < file.size() && at < file.size() && std::memchr(file.data() + at, 0, file.size() - at) != nullptr;
 }
 
 // The strings of a group: count strings from offset, each ending with a 0 inside the file.
 bool GroupFits(const std::string &file, uint32_t offset, uint32_t count)
 {
+    if (offset >= file.size()) { // the sum below cannot go past 32 bits
+        return count == 0;
+    }
     size_t at = kTextIndexEnd + offset;
     for (uint32_t i = 0; i < count; ++i) {
         if (at >= file.size()) {
@@ -97,7 +100,7 @@ Verdict CheckText(const std::string &lang, const std::string &english)
             return Bad("group %ld runs past the end of the file", g);
         }
     }
-    return Verdict{true, {}};
+    return Verdict{true, {}, {}};
 }
 
 Verdict CheckMessages(const std::string &lang, const std::string &english)
@@ -123,37 +126,62 @@ Verdict CheckMessages(const std::string &lang, const std::string &english)
             }
         }
     }
-    return Verdict{true, {}};
+    return Verdict{true, {}, {}};
 }
 
-std::vector<std::string> KeyedNames(const std::string &text)
+namespace {
+
+bool Blank(char c)
 {
-    std::vector<std::string> names;
-    size_t i = 0;
-    const size_t n = text.size();
-    while (i < n) {
-        const unsigned char c = static_cast<unsigned char>(text[i]);
-        if (c <= 0x20) {
-            ++i;
-        }
-        else if (c == ';') {
-            while (i < n && text[i] != '\n') {
-                ++i;
+    return static_cast<unsigned char>(c) <= 0x20;
+}
+
+// The next word's start, past blanks and comments (text.size(): none).
+size_t NextWord(const std::string &text, size_t at)
+{
+    while (at < text.size()) {
+        if (text[at] == ';') {
+            while (at < text.size() && text[at] != '\r' && text[at] != '\n') {
+                ++at;
             }
         }
-        else if (c == '"') {
-            ++i;
-            while (i < n && text[i] != '"') {
-                ++i;
-            }
-            ++i;
+        else if (Blank(text[at])) {
+            ++at;
         }
         else {
-            const size_t start = i;
-            while (i < n && static_cast<unsigned char>(text[i]) > 0x20 && text[i] != '"' && text[i] != ';') {
-                ++i;
-            }
-            names.push_back(text.substr(start, i - start));
+            break;
+        }
+    }
+    return at;
+}
+
+size_t WordEnd(const std::string &text, size_t at)
+{
+    while (at < text.size() && !Blank(text[at])) {
+        ++at;
+    }
+    return at;
+}
+
+long LineOf(const std::string &text, size_t at)
+{
+    return 1 + static_cast<long>(std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(at), '\n'));
+}
+
+} // namespace
+
+std::vector<std::string> KeyedNames(const std::string &english)
+{
+    std::vector<std::string> names;
+    for (size_t at = NextWord(english, 0); at < english.size();) {
+        const size_t end = WordEnd(english, at), next = NextWord(english, end);
+        if (english[at] != '"' && next < english.size() && english[next] == '"') {
+            names.push_back(Lower(english.substr(at, end - at)));
+            const size_t close = english.find('"', next + 1);
+            at = close == std::string::npos ? english.size() : NextWord(english, close + 1);
+        }
+        else {
+            at = next;
         }
     }
     return names;
@@ -165,26 +193,42 @@ Verdict CheckKeyed(const std::string &lang, const std::string &english)
     if (want.empty()) {
         return Bad("the English file has no names");
     }
+    const std::set<std::string> names(want.begin(), want.end());
     std::set<std::string> have;
-    for (const std::string &name : KeyedNames(lang)) {
-        have.insert(Lower(name));
+    for (size_t at = NextWord(lang, 0); at < lang.size();) {
+        const size_t end = WordEnd(lang, at);
+        std::string word = Lower(lang.substr(at, end - at));
+        const size_t next = NextWord(lang, end);
+        if (!names.count(word)) {
+            at = next;
+            continue;
+        }
+        if (next < lang.size() && lang[next] != '"') {
+            return Bad("line %ld: no sentence after a name; the game would read none of the file", LineOf(lang, at));
+        }
+        if (next == lang.size()) {
+            break; // the last name without a sentence: only that one is missing
+        }
+        const size_t close = lang.find('"', next + 1);
+        if (close == std::string::npos) {
+            return Bad("line %ld: a sentence without its closing \"", LineOf(lang, next));
+        }
+        if (lang.find('\\', next) < close) {
+            return Bad("line %ld: a sentence with a \\ in it", LineOf(lang, next));
+        }
+        have.insert(std::move(word));
+        at = NextWord(lang, close + 1);
     }
-    long missing = 0;
-    const std::string *first = nullptr;
+    if (have.empty()) {
+        return Bad("it has none of the English file's names");
+    }
+    Verdict v{true, {}, {}};
     for (const std::string &name : want) {
-        if (!have.count(Lower(name))) {
-            if (!first) {
-                first = &name;
-            }
-            ++missing;
+        if (!have.count(name)) {
+            v.missing.push_back(name);
         }
     }
-    if (missing) {
-        Verdict v = Bad("%ld names of the English file are missing, the first: ", missing);
-        v.why += first->size() > 60 ? first->substr(0, 60) : *first;
-        return v;
-    }
-    return Verdict{true, {}};
+    return v;
 }
 
 } // namespace core::lang

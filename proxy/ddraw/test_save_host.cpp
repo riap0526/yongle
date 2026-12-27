@@ -157,9 +157,10 @@ bool PreviewRead(const unsigned char *, size_t, co::save_preview::Preview *out, 
     out->population = 1234;
     return true;
 }
+const char *g_previewCity = "Preview City";
 void PreviewWords(const co::save_preview::Preview &, std::string *city, std::string *date, std::string *)
 {
-    *city = "Preview City";
+    *city = g_previewCity;
     *date = "Nov 584 BC";
 }
 
@@ -463,6 +464,15 @@ int main()
     Draw();
     Check(g_painter.Has("Preview City") && g_painter.Has("Population:") && g_painter.Has("1,234"),
           "preview: the selected file's words with the window");
+    g_previewCity = "Een Stad";
+    Draw();
+    Check(g_painter.Has("Preview City"), "preview: the words are made once");
+    ++core::lang::g_changes; // another language
+    Draw();
+    Check(g_painter.Has("Een Stad") && !g_painter.Has("Preview City"), "preview: ... for a language");
+    g_previewCity = "Preview City";
+    ++core::lang::g_changes;
+    Draw();
     g_confirmDone = false;
     Send(WM_KEYDOWN, VK_RETURN);
     sh::RunPending();

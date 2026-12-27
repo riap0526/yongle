@@ -8,7 +8,7 @@
 //   Windowed screen / Full screen   our window mode (as F5), saved at once; the dialog stays open
 //   1024 x 768 resolution           video.resolution = the game's own size
 //   Resolution: W x H               the size the game draws now
-//   Display scale: 125%  [v][^]     (or Auto (135%) / off) video.resolution = scaled with the scale one step (5 %)
+//   Scale: 125%  [v][^]     (or Auto (135%) / off) video.resolution = scaled with the scale one step (5 %)
 //                                   smaller / larger
 //   [ 100% ] [ Auto ]               scaled, scale 100 / auto
 //   [ Scaling: ... ]                nearest -> linear -> sharp bilinear, saved at once
@@ -118,8 +118,8 @@ int MaxScale(int nativeW, int nativeH, int minW, int minH);
 // next 5 % step: 133 % -> 135 % / 130 %), kept within 100..MaxScale. Returns current's effective value when there is
 // no step to take.
 int StepScale(int current, int dir, int nativeW, int nativeH, int minW, int minH);
-// The two status lines ("Resolution: 2048 x 1152", "Display scale: 125%" / "Display scale: Auto (135%)" /
-// "Display scale: off"), UTF-8.
+// The two status lines ("Resolution: 2048 x 1152", "Scale: 125%" / "Scale: Auto (135%)" /
+// "Scale: off"), UTF-8.
 void StatusLines(int screenW, int screenH, bool scaled, int scale, int effectiveScale, std::string *line1,
                  std::string *line2);
 

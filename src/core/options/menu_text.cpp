@@ -89,7 +89,7 @@ const Str kColumnAlternative{"hotkeys.column_alternative", "Alternative"};
 const Str kPressKey{"hotkeys.press_key", "Press a key"};
 const Str kKeyNotChanged{"hotkeys.key_not_changed", "Not changed."};
 const Str kKeyNotUsable{"hotkeys.key_not_usable", "That key cannot be used here; try another one."};
-const Str kKeyInUse{"hotkeys.key_in_use", "{0} is already the key for \"{1}\"; try another one."};
+const Str kKeyInUse{"hotkeys.key_in_use", "{0} is taken by \"{1}\"."};
 const Str kKeyReserved{"hotkeys.key_reserved", "The game keeps this key for itself; choose another one."};
 const Str kKeyClearHint{"hotkeys.key_clear_hint", "Backspace: no key."};
 const Str kKeyTip{"hotkeys.key_tip", "Click to change; right-click to remove."};
@@ -146,7 +146,10 @@ const Str kSaved{"save.saved", "Saved {0}"};
 // One line in the right side (340 pixels wide in either game's font).
 const Str kSaveNotOpenable{"save.not_openable", "The game can't open this file name."};
 // In place of the window's title (800 pixels).
-const Str kSaveNoRecycleBin{"save.no_recycle_bin", "Not deleted: Windows would not keep it in the Recycle Bin."};
+const Str kLanguageBy{"language.by", "The translation is by {0}."};
+const Str kLanguageMadeFor{"language.made_for", "Made for {product} {0}."};
+const Str kLanguageSomeEnglish{"language.some_english", "Some of the game's texts stay in English. {product}'s log says why."};
+const Str kSaveNoRecycleBin{"save.no_recycle_bin", "Not deleted: it can't go to the Recycle Bin."};
 const Str kSaveNotDeleted{"save.not_deleted", "The file could not be deleted."};
 // The preview of the selected save (core/options/save_host): while it is still read, when there is none, the labels
 // before the numbers, a mission's number after the adventure's name ({0} the name, {1} the number) and the

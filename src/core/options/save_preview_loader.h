@@ -32,8 +32,9 @@ struct Done {
     std::vector<uint16_t> map;    // mapW x mapH, RGB565, save_minimap::kTransparent outside the map
     int mapW = 0, mapH = 0;
     unsigned ms = 0;              // how long reading and drawing took
-    // The game layer's words for it, made once on the game thread (Get's caller fills them; wordsMade says so).
-    bool wordsMade = false;
+    // The game layer's words for it, made on the game thread, once for a language (Get's caller fills them;
+    // wordsMade: core::lang::g_changes then, -1 not yet).
+    int wordsMade = -1;
     std::string city, level, date, population, funds;
 };
 

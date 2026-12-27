@@ -302,6 +302,20 @@ int main()
     Check(oh::WindowOpen() && pm::IsOpen(), "pause menu: the options key opens the window over it");
     Send(WM_KEYDOWN, VK_ESCAPE);
     Check(!oh::WindowOpen() && pm::IsOpen(), "... Esc closes the window: the pause menu again");
+    // Another language chosen in the window: the menu under it, and the one that a declined question brings back.
+    pm::SetTexts("Pauze", {"Verder", "Opties", "Einde"});
+    Present();
+    Check(g_painter.Find("Pauze") && g_painter.Find("Opties") && !g_painter.Find("Continue"),
+          "pause menu: open while the language changes: the new texts");
+    pm::Close("test");
+    pm::SetTexts("Pause", {"Go on", "Options", "Exit"});
+    Check(!pm::IsOpen(), "pause menu: closed while the language changes: stays closed");
+    pm::Reopen();
+    Present();
+    Check(g_painter.Find("Go on") && !g_painter.Find("Verder"), "pause menu: ... opened again: the new texts");
+    pm::SetTexts("Other", {"One"});
+    Present();
+    Check(g_painter.Find("Go on") && !g_painter.Find("One"), "pause menu: the texts of another menu: not taken");
 
     // The picture under the window: kept at its first drawing, put back when it closes (the game draws only its
     // dialog again on some screens), only into the same picture; the bytes beyond a row's pixels are not touched.

@@ -38,6 +38,10 @@ extern const core::lang::Str kGameNotSaved, kParentNotSaved, kParentStayHere, kP
     kSaveNeedsLargerLimits, kSaveFromNewerVersion, kSaveDamaged, kSaveDiskFull,
     kSaveInUse, kSaveRestart;
 
+// The language the player chose (core/lang/change): it cannot be used; its texts could not all be loaded and English is
+// back; or neither could be loaded. The last two are two notices each, kLanguageNotChanged first.
+extern const core::lang::Str kLanguageNotUsed, kLanguageNotChanged, kLanguageBack, kLanguageRestart;
+
 // What the game layer does on the game thread. Every field is given; there are no defaults.
 struct Game {
     // Whether the game has a red font for notices (Red::kNone: errors are shown in its plain notice font; the log says
@@ -89,6 +93,9 @@ void OnFrame();
 // longer texts cut to 99 of the game's characters), in the language now; the log has it in English. A text that is waiting
 // already is not added again. red: as the game shows errors and what needs attention, where it has such a font.
 void Post(const core::lang::Str &text, bool red = false);
+// Game thread: at once and on every screen, with then after it: in the boxes, or both on our caption line while the
+// game shows none (its main menu) or there are none. As errors.
+void PostAnywhere(const core::lang::Str &text, const core::lang::Str *then = nullptr);
 // The same for a text (UTF-8) that has no translation: a test run's. It is logged as it is, so never give it what Tr
 // returned.
 void Post(const char *text, bool red = false);

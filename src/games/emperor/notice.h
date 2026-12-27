@@ -16,6 +16,10 @@ bool Attach();
 // Whether the game keeps its boxes (and so ours) on this screen (game_screen).
 bool ShownOn(unsigned char screen);
 
+// Another language: the boxes on the screen, whose texts are in the old one, are closed (the game's own function, which
+// it calls when it leaves the city's screen).
+void CloseBoxes();
+
 // For the offline test: installs core/ui/notice with Emperor's boxes without the hook (core::ui::notice::OnFrame then
 // stands for the detour's first half).
 void InstallForTest();

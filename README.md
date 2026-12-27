@@ -43,6 +43,7 @@ See **[CHANGELOG.md](CHANGELOG.md)** for what changed in each release.
 - **City zoom** with the mouse wheel (50–150 %, less on small maps), toward the cursor. The middle mouse button goes back to 100 %.
 - **Drag scrolling** with the middle mouse button.
 - **Options window** (F6) with the game's settings and Yongle's together.
+- **Language packs:** put a translation in the `languages` folder and choose the language in the Options window. You can switch while you play. No language pack is included yet.
 - **Key rebinding** for almost every key, with two keys per action.
 - **Esc closes windows** and opens a **Pause menu** in the city.
 - **Larger cities:** room for far more than 4,000 buildings, and for about four times as many people and animals out on the map at once.

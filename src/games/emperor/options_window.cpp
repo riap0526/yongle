@@ -10,6 +10,7 @@
 #include "core/options/menu.h"
 #include "core/options/options_host.h"
 #include "core/options/pause_menu.h"
+#include "core/options/language_row.h"
 #include "core/options/setting_rows.h"
 #include "core/options/updates.h"
 #include "core/options/window.h"
@@ -222,6 +223,10 @@ std::vector<co::Page> BuildPages()
     co::Page general = NewPage(Str{"options.page.general", "General"});
     {
         co::Category c = NewCategory(Str{"options.category.general", "General"});
+        if (core::options::language_row::Offered()) {
+            Add(c.rows, "ui", "language");
+            core::options::language_row::Names(c.rows);
+        }
         Add(c.rows, "ui", "intro_movie");
         Add(c.rows, "ui", "info_window");
         Add(c.rows, "ui", "minimap_picture_scale");
@@ -459,6 +464,22 @@ bool OpenHotkeys()
     return oh::OpenHotkeys();
 }
 
+namespace {
+
+std::vector<std::string> PauseItems()
+{
+    using core::lang::Tr;
+    return {Tr(ot::kPauseContinue), Tr(ot::kMenuReplayMap), Lang(1, 3), Lang(1, 4),
+            Lang(1, 5), Tr(ot::kPauseOptions), Tr(ot::kMenuExitToMainMenu), Lang(1, 6)};
+}
+
+} // namespace
+
+void TextsChanged()
+{
+    pm::SetTexts(core::lang::Tr(ot::kPauseTitle), PauseItems());
+}
+
 bool OpenPause()
 {
     // The pause menu's own state: it stays after an error switches the options window off (its Options item then
@@ -469,9 +490,7 @@ bool OpenPause()
     if (oh::IsOpen()) {
         return true;
     }
-    using core::lang::Tr;
-    return pm::Open(Tr(ot::kPauseTitle), {Tr(ot::kPauseContinue), Tr(ot::kMenuReplayMap), Lang(1, 3), Lang(1, 4),
-                                          Lang(1, 5), Tr(ot::kPauseOptions), Tr(ot::kMenuExitToMainMenu), Lang(1, 6)});
+    return pm::Open(core::lang::Tr(ot::kPauseTitle), PauseItems());
 }
 
 bool IsOpen()

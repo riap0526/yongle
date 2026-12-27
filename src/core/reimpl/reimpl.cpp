@@ -1847,6 +1847,26 @@ bool EffectSiteRules(const Replaced *const *list, int count, std::string *why)
     return true;
 }
 
+// The hooks of the game layer's own a callee that runs twice may have (core::reimpl::Game::hooks).
+const KnownHook *g_knownHooks = nullptr;
+int g_knownHookCount = 0;
+
+// Whether what stands at a hooked function is the hook the game layer names for it, untouched since; before: the
+// function's first bytes from before it.
+bool KnownHookAt(DWORD address, BYTE (&before)[8])
+{
+    const void *detour = nullptr;
+    if (!core_hook_find(GamePtr(address), &detour, before)) {
+        return false;
+    }
+    for (int i = 0; i < g_knownHookCount; ++i) {
+        if (g_knownHooks[i].address == address && g_knownHooks[i].detour && g_knownHooks[i].detour == detour) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // A registration's callees (Calls): every one usable, and what it implies of the caller.
 bool CheckCalls(const Replaced &r, const Replaced *const *list, int count, std::string *why)
 {
@@ -1878,16 +1898,29 @@ bool CheckCalls(const Replaced &r, const Replaced *const *list, int count, std::
                 *why = std::string("\"") + r.name + "\" names itself as a callee";
                 return false;
             }
-            if (!Committed(GamePtr(s->address), 8, false) || !SameBytes(s->address, s->expect)) {
-                std::snprintf(buf, sizeof(buf), "\"%s\": its callee %s at 0x%lx: the first bytes are not the known "
-                              "ones (or hooked)", r.name, s->name, static_cast<unsigned long>(s->address));
-                *why = buf;
-                return false;
-            }
             if (core_hook_is_installed(GamePtr(s->address))) {
-                std::snprintf(buf, sizeof(buf), "\"%s\": its callee %s at 0x%lx is hooked: our detour would run in "
-                              "both sides, outside what is compared", r.name, s->name,
-                              static_cast<unsigned long>(s->address));
+                BYTE before[8];
+                if (!KnownHookAt(s->address, before)) {
+                    std::snprintf(buf, sizeof(buf), "\"%s\": its callee %s at 0x%lx is hooked: our detour would run in "
+                                  "both sides, outside what is compared", r.name, s->name,
+                                  static_cast<unsigned long>(s->address));
+                    *why = buf;
+                    return false;
+                }
+                BYTE expect[8];
+                core::site::Expected(s->address, s->expect, expect, sizeof(expect));
+                if (std::memcmp(before, expect, sizeof(expect)) != 0) {
+                    std::snprintf(buf, sizeof(buf), "\"%s\": its callee %s at 0x%lx: the first bytes before the hook "
+                                  "were not the known ones", r.name, s->name, static_cast<unsigned long>(s->address));
+                    *why = buf;
+                    return false;
+                }
+                core_log("reimpl: %s: its callee %s at 0x%lx has a hook of the game layer's own, which runs in both "
+                         "sides", r.name, s->name, static_cast<unsigned long>(s->address));
+            }
+            else if (!Committed(GamePtr(s->address), 8, false) || !SameBytes(s->address, s->expect)) {
+                std::snprintf(buf, sizeof(buf), "\"%s\": its callee %s at 0x%lx: the first bytes are not the known "
+                              "ones", r.name, s->name, static_cast<unsigned long>(s->address));
                 *why = buf;
                 return false;
             }
@@ -3383,6 +3416,8 @@ bool AttachWith(const core::reimpl::Game &game, const char *reimpl, const wchar_
     g_settings = game.settings;
     g_largerList = game.larger;
     g_largerListCount = game.larger ? game.largerCount : 0;
+    g_knownHooks = game.hooks;
+    g_knownHookCount = game.hooks ? game.hookCount : 0;
     g_mainThread = GetCurrentThreadId();
     g_envReimplSet = reimpl != nullptr;
     g_envReimpl = reimpl ? reimpl : "";

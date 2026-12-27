@@ -534,10 +534,14 @@ const ri::Region kARegion[] = {{Addr(kA), 1}, {Addr(kB), 1}};
 // The list for the larger layout the next MakeGame gives (the larger layout's tests set it; none otherwise).
 const ri::Replaced *const *g_larger = nullptr;
 int g_largerCount = 0;
+// The hooks a callee may have the next MakeGame gives (none otherwise).
+const ri::KnownHook *g_hooks = nullptr;
+int g_hookCount = 0;
 
 ri::Game MakeGame(const ri::Replaced *const *list, int n)
 {
-    return ri::Game{"test", list, n, Addr(g_data), sizeof(g_data), &Ticks, &Note, L"", g_larger, g_largerCount};
+    return ri::Game{"test", list, n, Addr(g_data), sizeof(g_data), &Ticks, &Note, L"", g_larger, g_largerCount, g_hooks,
+                    g_hookCount};
 }
 
 ri::Replaced PureReg(const char *name, const void *fn, ri::Implementation impl,
@@ -1596,6 +1600,21 @@ int __cdecl OursOuterSwap()
     GameC()(1);
     return 5;
 }
+// A hook in front of OrigD that does more than hand the call on, from the game's memory alone.
+CallC o_HookD = nullptr;
+int g_hookDRuns = 0;
+int __cdecl HookD(int k)
+{
+    ++g_hookDRuns;
+    if (kD[k] == 0) {
+        kD[k] = 10;
+    }
+    return o_HookD(k);
+}
+int __cdecl HookDToo(int k)
+{
+    return o_HookD(k);
+}
 __attribute__((noinline, optnone)) int __cdecl OrigOuterD()
 {
     OrigD(1);
@@ -1956,6 +1975,79 @@ void Twice()
         Check(!on && ri::InvalidWhy().find("callee_d") != std::string::npos,
               "a callee hooked already (a detour of ours would run in both sides): refused");
         core_hook_remove(reinterpret_cast<void *>(&OrigD));
+    }
+    {
+        // a hook of the game layer's own on a callee (Game::hooks)
+        void *const d = reinterpret_cast<void *>(&OrigD);
+        const core::site::Site siteD = SiteOf("callee_d", d);
+        core::site::Site otherBytes = siteD;
+        otherBytes.expect[0] ^= 0xff;
+        const ri::Callee callsD[] = {ri::Twice(siteD)}, callsOther[] = {ri::Twice(otherBytes)};
+        const ri::Replaced r = CallingReg("outer_d", &OrigOuterD, &OursOuterDSwap, kOuterDWrites, callsD);
+        const ri::Replaced ro = CallingReg("outer_d", &OrigOuterD, &OursOuterDSwap, kOuterDWrites, callsOther);
+        const ri::Replaced *list[] = {&r}, *listOther[] = {&ro};
+        const void *hook = reinterpret_cast<const void *>(&HookD);
+        const ri::KnownHook known[] = {{Addr(d), hook}},
+                            otherFunction[] = {{Addr(d), reinterpret_cast<const void *>(&HookDToo)}},
+                            otherPlace[] = {{Addr(reinterpret_cast<const void *>(&OrigC)), hook}};
+        const auto attach = [&](const ri::Replaced *const *l, const ri::KnownHook *h) {
+            Reset();
+            g_hookDRuns = 0;
+            g_hooks = h;
+            g_hookCount = h ? 1 : 0;
+            const bool on = ri::AttachForTest(MakeGame(l, 1), "compare:outer_d", nullptr, nullptr);
+            g_hooks = nullptr;
+            g_hookCount = 0;
+            return on;
+        };
+        const auto refused = [&](const char *part) {
+            return ri::InvalidWhy().find("callee_d") != std::string::npos &&
+                   ri::InvalidWhy().find(part) != std::string::npos &&
+                   !core_hook_is_installed(reinterpret_cast<const void *>(&OrigOuterD));
+        };
+        core_hook_install("test callee", d, reinterpret_cast<void *>(&HookD), reinterpret_cast<void **>(&o_HookD));
+        const void *found = nullptr;
+        BYTE before[8];
+        Check(core_hook_find(d, &found, before) && found == hook && std::memcmp(before, siteD.expect, 8) == 0,
+              "what stands at a hooked function: the detour, and its first bytes from before the hook");
+        const bool on = attach(list, known);
+        CallState(reinterpret_cast<const void *>(&OrigOuterD));
+        const ri::Counts c = CountsOf("outer_d");
+        Check(on && c.compared == 1 && c.differences == 0 && g_hookDRuns == 4 && kD[1] == 11 && kD[2] == 11,
+              "a callee with the hook the game layer names: accepted; the hook runs in both sides, the same");
+        Check(!attach(list, otherFunction) && refused("is hooked"),
+              "... the game layer names another function for it: refused");
+        Check(!attach(list, otherPlace) && refused("is hooked"), "... names the hook at another place: refused");
+        Check(!attach(list, nullptr) && refused("is hooked"), "... names none: refused");
+        Check(!attach(listOther, known) && refused("before the hook"),
+              "... its first bytes before the hook are not the known ones: refused");
+        {
+            ri::Replaced self("callee_d", Addr(d), siteD.expect, ri::Cdecl(1), ri::Stateful(&OrigD, kOuterDWrites),
+                              ri::Branches(0));
+            const ri::Replaced *own[] = {&self};
+            Reset();
+            g_hooks = known;
+            g_hookCount = 1;
+            Check(!ri::AttachForTest(MakeGame(own, 1), "compare:callee_d", nullptr, nullptr) &&
+                      ri::InvalidWhy().find("callee_d") != std::string::npos,
+                  "... the hooked function itself replaced: refused as before");
+            g_hooks = nullptr;
+            g_hookCount = 0;
+        }
+        DWORD was = 0;
+        VirtualProtect(d, 8, PAGE_EXECUTE_READWRITE, &was);
+        BYTE *const code = static_cast<BYTE *>(d);
+        const BYTE kept = code[7];
+        code[7] ^= 0xff; // (nothing calls it meanwhile)
+        Check(!core_hook_find(d, &found, before) && !attach(list, known) && refused("is hooked"),
+              "... something else wrote over its first bytes after the hook: refused");
+        code[7] = kept;
+        VirtualProtect(d, 8, was, &was);
+        Reset();
+        core_hook_remove(d);
+        Check(!core_hook_find(d, &found, before) && attach(list, known) && ri::InvalidWhy().empty(),
+              "... the hook not installed (the original's own limits): accepted as before");
+        Reset();
     }
     {
         ri::Replaced rb = StateReg("inner", &OrigB, &OursB, kBRegion);
@@ -2538,6 +2630,15 @@ void OnceOnly()
         const bool on = ri::AttachForTest(MakeGame(onlyOnce, 1), "ours:all", nullptr, nullptr);
         Check(!on && !core_hook_is_installed(warn) && ri::InvalidWhy().find("post") != std::string::npos,
               "an Effect callee whose entry is hooked already: refused, nothing installed");
+        const ri::KnownHook known[] = {{Addr(postFn), reinterpret_cast<const void *>(&FakeQuiet)}};
+        ResetOnce();
+        g_hooks = known;
+        g_hookCount = 1;
+        const bool named = ri::AttachForTest(MakeGame(onlyOnce, 1), "ours:all", nullptr, nullptr);
+        g_hooks = nullptr;
+        g_hookCount = 0;
+        Check(!named && !core_hook_is_installed(warn) && ri::InvalidWhy().find("post") != std::string::npos,
+              "... the game layer names that hook: still refused (its calls are recorded at its entry)");
         core_hook_remove(const_cast<void *>(postFn));
     }
 

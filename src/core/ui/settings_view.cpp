@@ -727,7 +727,7 @@ void CaptureKey(unsigned vk, bool ctrl, bool shift, bool alt)
         for (int k = j == i ? 1 : 0; k < n; ++k) {
             if (keys[k].vk == key.vk && keys[k].mods == key.mods) {
                 char why[200];
-                std::snprintf(why, sizeof(why), "%s is already the key for \"%s\"; try another one.", text,
+                std::snprintf(why, sizeof(why), "%s is taken by \"%s\".", text,
                               cs::Get(j).label);
                 Note(i, true, why);
                 return;
