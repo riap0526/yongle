@@ -5716,6 +5716,22 @@ void LanguageRow()
     language_change::End();
 }
 
+void SetPlayersCity(int number, const char *own) // the third of the empire's, the only one marked as the player's
+{
+    for (DWORD i = 0; i < 22; ++i) {
+        At<unsigned char>(0xc07b80 + i * 0x3c00 + 6) = i == 3 ? 0 : 1;
+    }
+    unsigned char *city = reinterpret_cast<unsigned char *>(0xc07b80 + 3 * 0x3c00 + emperor::g_imageShift);
+    city[7] = own ? 0xfe : static_cast<unsigned char>(number);
+    if (own) {
+        std::memcpy(city + 8, own, std::strlen(own) + 1);
+    }
+}
+const char *__fastcall CityNameOf(const unsigned char *city, void *)
+{
+    return city[7] == 0xfe ? reinterpret_cast<const char *>(city + 8) : language_change::GameText(21, city[7]);
+}
+
 void LanguageChange()
 {
     Thunk(0x52a930, reinterpret_cast<const void *>(&language_change::LangLoad));
@@ -5779,6 +5795,14 @@ void LanguageChange()
         int n = 0;
         DetourOf<Frame_fn>(emperor::language_change::Detours(&n), 1, "dialog_frame")(own, nullptr);
     });
+    Thunk(0x4451c0, reinterpret_cast<const void *>(&CityNameOf));
+    language_change::RunNames(game, d,
+                              {emperor::save_window::GameForTest().cityName, &SetPlayersCity,
+                               {{0x58f546, {0xe8, 0x35, 0x87, 0xf9, 0xff, 0x8b, 0x3d, 0xc8}, 341, 17, "My Name"},
+                                {0x5822e9, {0xe8, 0x92, 0x59, 0xfa, 0xff, 0x8b, 0x3d, 0xc8}, 342, 1, "Olga"},
+                                {0x40796d, {0xe8, 0x0e, 0x03, 0x12, 0x00, 0x8b, 0x3d, 0xc8}, 197, 1, "Olaf"}},
+                               0x527c80, 0x10c73c8, &emperor::language_change::Attach},
+                              &Check);
     language_change::End();
 }
 

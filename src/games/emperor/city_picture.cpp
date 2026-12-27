@@ -6,6 +6,7 @@
 #include "core/capture/city_picture.h"
 #include "core/diag/guard.h"
 #include "core/display/city_strips.h"
+#include "core/lang/originals.h"
 #include "core/log.h"
 #include "core/settings/settings.h"
 #include "games/emperor/scroll.h"
@@ -64,6 +65,7 @@ constexpr DWORD kPlayerCity = 0x130f960 + 0x2b38;
 constexpr DWORD kCities = 0xc07b80;
 constexpr int kCityStride = 0x3c00, kCityCount = 0x16;
 constexpr int kCityTextAt = 7, kCityNameAt = 8, kCityNameSize = 0x20;
+constexpr int kCityNameGroup = 21;
 const Site kCityNameGet{"city_name_get", 0x4451c0, {0x8a, 0x41, 0x07, 0x3c, 0xfe, 0x75, 0x04, 0x8d}};
 using CityNameGet_fn = const char *(__fastcall *)(const void *city); // ecx = city; edx unused
 bool g_cityNameOk = false; // kCityNameGet matched at Attach
@@ -111,6 +113,9 @@ const unsigned char *CityName()
         return nullptr; // logged by the guard
     }
     const unsigned char *name = call.name;
+    if (const char *english = text == 0xfe ? nullptr : core::lang::originals::Text(kCityNameGroup, text)) {
+        name = reinterpret_cast<const unsigned char *>(english);
+    }
     if (!name) {
         core_log("picture: the game gave no name for the player's city %d: file names start with \"city\"", index);
         return nullptr;

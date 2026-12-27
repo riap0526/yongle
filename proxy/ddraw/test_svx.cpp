@@ -6,6 +6,7 @@
 #include "core/save/replace.h"
 #include "core/save/svx.h"
 #include "core/save/svx_files.h"
+#include "core/save/file_names.h"
 
 #include <windows.h>
 
@@ -234,18 +235,21 @@ void SetTime(const std::string &path, int seconds, int hundredths)
 }
 
 // Stand-ins for the game's own functions.
+// The game's own functions: Windows' of the ANSI code page, which know nothing of a name that stands for a file.
 int __cdecl GameExists(const char *path)
 {
-    return path && rp::Exists(path) ? 1 : 0;
+    return path && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES ? 1 : 0;
 }
 
 std::string g_opened;
 
 void *__cdecl GameOpen(const char *path, const char *)
 {
-    if (!path || !rp::Exists(path)) {
+    FILE *f = path ? std::fopen(path, "rb") : nullptr;
+    if (!f) {
         return nullptr;
     }
+    std::fclose(f);
     g_opened = path;
     return &g_opened;
 }
@@ -285,6 +289,26 @@ void WhichFile()
     Check(files::Pick(sav, g_dir + "A.svx", save) == g_dir + "A.svx", "ours older, but the player's choice: ours");
     Check(files::Pick(sav, g_dir + "b.svx", save) == sav, "... a choice of another name does not count");
     Check(files::OpenEither(sav.c_str(), "rb", &GameOpen, save) && g_opened == sav, "the game's own is opened first");
+    {
+        namespace fn = core::save::file_names;
+        const std::wstring own = L"\u0e01\U0001f3db", at = fn::FromAnsi(g_dir) + own;
+        const std::string name = g_dir + fn::StandIn(g_dir, own) + ".sav";
+        Check(files::ExistsEither(name.c_str(), &GameExists, save) == 0 && !files::OpenEither(name.c_str(), "rb", &GameOpen, save),
+              "a name that stands for a file: none there");
+        for (const char *ext : {".sav", ".svx"}) {
+            const std::string path = g_dir + files::Stem(name.substr(g_dir.size()), save) + ext;
+            std::string why;
+            rp::Write(path, Sample(), false, &why);
+            const std::wstring real = at + fn::FromAnsi(ext);
+            Check(GetFileAttributesW(real.c_str()) != INVALID_FILE_ATTRIBUTES && files::Pick(name, "", save) == path,
+                  "... written: the file itself, and the one that is read");
+            Check(files::ExistsEither(name.c_str(), &GameExists, save) == 1, "... the game's look finds it");
+            Check(files::OpenEither(name.c_str(), "rb", &GameOpen, save) && g_opened == "NUL",
+                  "... and opens no file, only to know that there is one");
+            Check(files::ExistsEither(name.c_str(), &GameExists, city) == 0, "... not for the other kind of file");
+            DeleteFileW(real.c_str());
+        }
+    }
     Check(files::CompareEither(".sav", ".sav", save) == 0 && files::CompareEither(".SAV", ".sav", save) == 0 &&
               files::CompareEither(".svx", ".sav", save) == 0 && files::CompareEither(".SVX", ".sav", save) == 0,
           "the game's look at an extension takes its own and ours, in any case");

@@ -1,6 +1,7 @@
 // The files of our own save format beside the game's own: see svx_files.h.
 #include "core/save/svx_files.h"
 
+#include "core/save/file_names.h"
 #include "core/save/replace.h"
 
 #include <windows.h>
@@ -13,27 +14,33 @@ namespace {
 uint64_t WriteTime(const std::string &path)
 {
     WIN32_FILE_ATTRIBUTE_DATA a{};
-    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &a)) {
+    if (!GetFileAttributesExW(file_names::Real(path).c_str(), GetFileExInfoStandard, &a)) {
         return 0;
     }
     return (static_cast<uint64_t>(a.ftLastWriteTime.dwHighDateTime) << 32 | a.ftLastWriteTime.dwLowDateTime) /
            10000000u; // whole seconds
 }
 
-// Calls each(name) for the folder's files that match the pattern, until it returns false.
-template <typename F> void ForFiles(const std::string &folder, const std::string &pattern, F each)
+// Calls each(name) for the folder's files, by their own names, until it returns false.
+template <typename F> void ForFiles(const std::wstring &folder, F each)
 {
-    WIN32_FIND_DATAA d{};
-    const HANDLE h = FindFirstFileA((folder + pattern).c_str(), &d);
+    WIN32_FIND_DATAW d{};
+    const HANDLE h = FindFirstFileW((folder + L"*").c_str(), &d);
     if (h == INVALID_HANDLE_VALUE) {
         return;
     }
     do {
-        if (!(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !each(std::string(d.cFileName))) {
+        if (!(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !each(std::wstring(d.cFileName))) {
             break;
         }
-    } while (FindNextFileA(h, &d));
+    } while (FindNextFileW(h, &d));
     FindClose(h);
+}
+
+bool NameEndsWith(const std::wstring &name, const char *tail)
+{
+    const std::wstring end(tail, tail + std::strlen(tail)); // ASCII
+    return name.size() >= end.size() && _wcsicmp(name.c_str() + name.size() - end.size(), end.c_str()) == 0;
 }
 
 } // namespace
@@ -84,7 +91,10 @@ int ExistsEither(const char *path, Exists_fn exists, const Pair &ext)
     if (exists(path)) {
         return 1;
     }
-    return path && EndsWith(path, ext.game) && replace::Exists(OursName(path, ext)) ? 1 : 0;
+    return path && EndsWith(path, ext.game) &&
+                   (replace::Exists(OursName(path, ext)) || (file_names::IsStandIn(path) && replace::Exists(path)))
+               ? 1
+               : 0;
 }
 
 void *OpenEither(const char *path, const char *mode, Open_fn open, const Pair &ext)
@@ -92,7 +102,10 @@ void *OpenEither(const char *path, const char *mode, Open_fn open, const Pair &e
     void *f = open(path, mode);
     if (!f && path && EndsWith(path, ext.game)) {
         const std::string ours = OursName(path, ext);
-        if (replace::Exists(ours)) {
+        if (file_names::IsStandIn(path)) {
+            f = replace::Exists(ours) || replace::Exists(path) ? open("NUL", mode) : nullptr;
+        }
+        else if (replace::Exists(ours)) {
             f = open(ours.c_str(), mode);
         }
     }
@@ -108,8 +121,8 @@ int CompareEither(const char *extension, const char *wanted, const Pair &ext)
 bool AnyWith(const std::string &folder, const char *extension)
 {
     bool found = false;
-    ForFiles(folder, std::string("*") + extension, [&](const std::string &name) {
-        found = EndsWith(name, extension); // Windows' pattern also matches a longer extension by its short name
+    ForFiles(file_names::Real(folder), [&](const std::wstring &name) {
+        found = NameEndsWith(name, extension);
         return !found;
     });
     return found;
@@ -118,10 +131,11 @@ bool AnyWith(const std::string &folder, const char *extension)
 Removed RemoveOurs(const std::string &folder, const std::vector<const char *> &endings)
 {
     Removed r;
-    ForFiles(folder, "*", [&](const std::string &name) {
+    const std::wstring in = file_names::Real(folder);
+    ForFiles(in, [&](const std::wstring &name) {
         for (const char *e : endings) {
-            if (EndsWith(name, e)) {
-                (DeleteFileA((folder + name).c_str()) ? r.deleted : r.kept) += 1;
+            if (NameEndsWith(name, e)) {
+                (DeleteFileW((in + name).c_str()) ? r.deleted : r.kept) += 1;
                 break;
             }
         }

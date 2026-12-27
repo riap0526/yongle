@@ -6,6 +6,7 @@
 
 #include "core/diag/guard.h"
 #include "core/display/resolution_switch.h"
+#include "core/lang/originals.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/menu_text.h"
@@ -82,7 +83,8 @@ const Var<int> kButton{0x10c6f60};     // button_param
 // player_city_index_get 0x592360) is logged beside it, to compare. Not exactly one marked city: no city's name.
 const Var<int> kPlayerCity{0x1312498};
 constexpr DWORD kCities = 0xc07b80;
-constexpr int kCitySize = 0x3c00, kCityCount = 22, kCityPlayerAt = 6;
+constexpr int kCitySize = 0x3c00, kCityCount = 22, kCityPlayerAt = 6, kCityNameNumber = 7, kCityOwnName = 8,
+              kOwnNameSize = 32;
 constexpr size_t kNameBuffer = 65;
 
 // The letters the game's text box takes beyond ASCII (text_input_char 0x527d60), in the western code page.
@@ -124,8 +126,16 @@ std::string CityName()
     if (count != 1) {
         return "";
     }
-    const char *name =
-        Function<CityName_fn>(kCityName)(At<unsigned char>(kCities + static_cast<DWORD>(marked) * kCitySize));
+    // As city_name_get does: the number of a text of group 21, or the city's own name.
+    unsigned char *city = At<unsigned char>(kCities + static_cast<DWORD>(marked) * kCitySize);
+    if (city[kCityNameNumber] == 0xfe) {
+        const char *own = reinterpret_cast<const char *>(city + kCityOwnName);
+        return std::string(own, strnlen(own, kOwnNameSize));
+    }
+    const char *name = core::lang::originals::Text(21, city[kCityNameNumber]);
+    if (!name) {
+        name = Function<CityName_fn>(kCityName)(city);
+    }
     return name ? name : "";
 }
 
@@ -418,6 +428,7 @@ const sh::SaveGame &TheGame()
                                     ours ? core::save::svx_files::kSave : nullptr,
                                     ours ? &emperor::save_svx::Classify : nullptr,
                                     ours ? &emperor::save_svx::ChooseFile : nullptr, asks ? &kExport : nullptr,
+                                    &emperor::save_svx::StandIns,
                                     ours ? &Refused : nullptr);
     return kGame;
 }

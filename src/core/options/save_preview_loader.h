@@ -24,7 +24,7 @@ using Read_fn = bool (*)(const unsigned char *data, size_t size, save_preview::P
 
 // A file read: its preview and its minimap, the part the window shows with a line around it.
 struct Done {
-    std::string path;
+    std::wstring path;
     uint64_t written = 0, size = 0;
     bool ok = false;              // false: no preview (why says, for the log)
     std::string why;
@@ -62,7 +62,7 @@ bool Available(); // attached and not switched off
 
 // The selected file (path "" for none) with its time and size as listed. Waits kSettleMs after a change before the
 // file is read; a file kept from before is ready at once.
-void Want(const std::string &path, uint64_t written, uint64_t size, unsigned nowMs);
+void Want(const std::wstring &path, uint64_t written, uint64_t size, unsigned nowMs);
 // What there is for the file wanted last; done is set when Ready (valid until the next Want or Get).
 State Get(unsigned nowMs, std::shared_ptr<Done> *done);
 

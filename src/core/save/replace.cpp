@@ -2,6 +2,7 @@
 #include "core/save/replace.h"
 
 #include "core/options/save_files.h"
+#include "core/save/file_names.h"
 
 #include <windows.h>
 
@@ -10,6 +11,9 @@
 
 namespace core::save::replace {
 namespace {
+
+using file_names::Real;
+using file_names::Shown;
 
 Step g_fail = Step::None;
 
@@ -116,24 +120,24 @@ bool Failing(Step s)
 
 bool Exists(const std::string &path)
 {
-    const DWORD a = GetFileAttributesA(path.c_str());
+    const DWORD a = GetFileAttributesW(Real(path).c_str());
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *out, std::string *why)
 {
-    Handle h(CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-                         nullptr));
+    Handle h(CreateFileW(Real(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!h.Ok()) {
         if (why) {
-            *why = "cannot open " + path + " (" + Error() + ")";
+            *why = "cannot open " + Shown(path) + " (" + Error() + ")";
         }
         return false;
     }
     LARGE_INTEGER size{};
     if (!GetFileSizeEx(h.Get(), &size) || size.QuadPart < 0 || static_cast<unsigned long long>(size.QuadPart) > most) {
         if (why) {
-            *why = path + " is too large or its size cannot be read";
+            *why = Shown(path) + " is too large or its size cannot be read";
         }
         return false;
     }
@@ -145,7 +149,7 @@ bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *o
         DWORD got = 0;
         if (!ReadFile(h.Get(), out->data() + at, chunk, &got, nullptr) || got != chunk) {
             if (why) {
-                *why = "cannot read " + path + " (" + Error() + ")";
+                *why = "cannot read " + Shown(path) + " (" + Error() + ")";
             }
             return false;
         }
@@ -156,8 +160,8 @@ bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *o
 
 bool ReadStart(const std::string &path, size_t count, std::vector<unsigned char> *out)
 {
-    Handle h(CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-                         nullptr));
+    Handle h(CreateFileW(Real(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!h.Ok()) {
         return false;
     }
@@ -187,22 +191,23 @@ bool Write(const std::string &path, const std::vector<unsigned char> &bytes, boo
     Times local;
     Times &t = times ? *times : local;
     const std::string tmp = path + ".tmp";
+    const std::wstring file = Real(path), tmpFile = Real(tmp);
     bool ok = false;
     double at = Now();
     {
-        Handle h(CreateFileA(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+        Handle h(CreateFileW(tmpFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (Failing(Step::Create) || !h.Ok()) {
-            ok = Fail(why, Step::Create, "cannot create " + tmp + " (" + Error() + ")");
+            ok = Fail(why, Step::Create, "cannot create " + Shown(tmp) + " (" + Error() + ")");
         }
         else if (Failing(Step::Write) || !WriteBytes(h.Get(), bytes.data(), bytes.size())) {
-            ok = Fail(why, Step::Write, "cannot write " + tmp + " (" + Error() + ")");
+            ok = Fail(why, Step::Write, "cannot write " + Shown(tmp) + " (" + Error() + ")");
         }
         else {
             const double written = Now();
             t.write = written - at;
             at = written;
             if (!FlushFileBuffers(h.Get()) || !h.Close() || Failing(Step::Flush)) {
-                ok = Fail(why, Step::Flush, "cannot flush or close " + tmp + " (" + Error() + ")");
+                ok = Fail(why, Step::Flush, "cannot flush or close " + Shown(tmp) + " (" + Error() + ")");
             }
             else {
                 ok = true;
@@ -215,26 +220,33 @@ bool Write(const std::string &path, const std::vector<unsigned char> &bytes, boo
         std::vector<unsigned char> back;
         std::string readWhy;
         if (!ReadAll(tmp, bytes.size(), &back, &readWhy) || back != bytes || Failing(Step::ReadBack)) {
-            ok = Fail(why, Step::ReadBack, readWhy.empty() ? tmp + " does not read back as written" : readWhy);
+            ok = Fail(why, Step::ReadBack, readWhy.empty() ? Shown(tmp) + " does not read back as written" : readWhy);
         }
         t.readBack = Now() - at;
     }
     at = Now();
     if (ok && backup && Exists(path) &&
-        (Failing(Step::Backup) || !CopyFileA(path.c_str(), (path + ".bak").c_str(), FALSE))) {
-        ok = Fail(why, Step::Backup, "cannot copy " + path + " to .bak (" + Error() + ")");
+        (Failing(Step::Backup) || !CopyFileW(file.c_str(), Real(path + ".bak").c_str(), FALSE))) {
+        ok = Fail(why, Step::Backup, "cannot copy " + Shown(path) + " to .bak (" + Error() + ")");
     }
     if (ok && (Failing(Step::Replace) ||
-               !MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))) {
-        ok = Fail(why, Step::Replace, "cannot put " + tmp + " in place of " + path + " (" + Error() + ")");
+               !MoveFileExW(tmpFile.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))) {
+        ok = Fail(why, Step::Replace, "cannot put " + Shown(tmp) + " in place of " + Shown(path) + " (" + Error() + ")");
     }
     if (ok) {
         t.replace = Now() - at;
     }
     if (!ok) {
-        DeleteFileA(tmp.c_str());
+        DeleteFileW(tmpFile.c_str());
     }
     return ok;
+}
+
+bool Copy(const std::string &from, const std::string &to, size_t most, bool *read, std::string *why)
+{
+    std::vector<unsigned char> bytes;
+    *read = ReadAll(from, most, &bytes, why);
+    return *read && Write(to, bytes, false, why);
 }
 
 std::string RemoveOther(const std::string &path, bool recycle)
@@ -243,9 +255,9 @@ std::string RemoveOther(const std::string &path, bool recycle)
         return "none";
     }
     if (!recycle) {
-        return DeleteFileA(path.c_str()) ? "deleted" : "not deleted (" + Error() + ")";
+        return DeleteFileW(Real(path).c_str()) ? "deleted" : "not deleted (" + Error() + ")";
     }
-    switch (core::options::save_files::ToRecycleBin(path)) {
+    switch (core::options::save_files::ToRecycleBin(Real(path))) {
     case core::options::save_files::Removed::Recycled: return "moved to the Recycle Bin";
     case core::options::save_files::Removed::NoRecycleBin: return "kept (the drive has no Recycle Bin)";
     default: return "kept (the delete failed)";

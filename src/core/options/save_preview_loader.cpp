@@ -3,6 +3,7 @@
 #include "core/log.h"
 #include "core/options/save_minimap.h"
 #include "core/platform/affinity.h"
+#include "core/save/file_names.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -17,7 +18,7 @@ namespace sm = core::options::save_minimap;
 constexpr uint64_t kLargest = 64u << 20; // a save is far smaller; anything larger is not one
 
 struct Job {
-    std::string path;
+    std::wstring path;
     uint64_t written = 0, size = 0;
 };
 
@@ -46,9 +47,9 @@ bool Same(const Done &d, const Job &j)
     return d.path == j.path && d.written == j.written && d.size == j.size;
 }
 
-bool ReadShared(const std::string &path, const Job &job, std::vector<unsigned char> *out, std::string *why)
+bool ReadShared(const std::wstring &path, const Job &job, std::vector<unsigned char> *out, std::string *why)
 {
-    HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (f == INVALID_HANDLE_VALUE) {
         *why = "cannot open (error " + std::to_string(GetLastError()) + ")";
@@ -136,18 +137,19 @@ std::shared_ptr<Done> Process(const Job &job)
     d->path = job.path;
     d->written = job.written;
     d->size = job.size;
+    const std::string shown = core::save::file_names::Utf8(job.path);
     Work w{&job, d.get()};
     if (!core::diag::Enabled(g_feature) || !core::diag::Guarded(g_feature, &ReadAndDraw, &w)) {
         core_log("save preview: switched off after an error reading %s; the window goes on without previews",
-                 job.path.c_str());
+                 shown.c_str());
         return nullptr;
     }
     if (d->ok) {
-        core_log("save preview: %s: %dx%d map, %s%s%u ms", job.path.c_str(), d->preview.mapWidth, d->preview.mapHeight,
+        core_log("save preview: %s: %dx%d map, %s%s%u ms", shown.c_str(), d->preview.mapWidth, d->preview.mapHeight,
                  d->why.empty() ? "" : d->why.c_str(), d->why.empty() ? "" : ", ", d->ms);
     }
     else {
-        core_log("save preview: %s: no preview (%s)", job.path.c_str(), d->why.c_str());
+        core_log("save preview: %s: no preview (%s)", shown.c_str(), d->why.c_str());
     }
     return d;
 }
@@ -221,7 +223,7 @@ bool Available()
     return g_game && core::diag::Enabled(g_feature);
 }
 
-void Want(const std::string &path, uint64_t written, uint64_t size, unsigned nowMs)
+void Want(const std::wstring &path, uint64_t written, uint64_t size, unsigned nowMs)
 {
     if (path == g_want.path && written == g_want.written && size == g_want.size) {
         return;

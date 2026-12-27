@@ -4,6 +4,8 @@
 #include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/menu_text.h"
+#include "core/save/file_names.h"
+#include "core/save/plain_name.h"
 #include "core/save/replace.h"
 #include "core/settings/settings.h"
 #include "core/ui/settings_view.h"
@@ -24,6 +26,7 @@ namespace {
 namespace mt = core::options::menu_text;
 namespace sf = core::options::save_files;
 namespace cs = core::settings;
+namespace fn = core::save::file_names;
 using core::lang::Tr;
 
 const SaveGame *g_game = nullptr;
@@ -41,8 +44,10 @@ struct Pending {
     bool due = false;
     bool exporting = false; // the file to export (Load), not to read
     SaveMode mode = SaveMode::Load;
-    std::string name;
-    std::string file; // Load: the chosen file
+    std::string name;  // for the game
+    std::string shown; // Save: the one the player sees (UTF-8)
+    std::string file;  // Load: the chosen file, for the game
+    std::wstring real; // ... its own name
     int first = 0;    // the list's first row shown, for the window opened again (after an export, a refused load)
 };
 Pending g_pending;
@@ -52,13 +57,13 @@ Pending g_pending;
 core::diag::Feature g_exportFeature{"save window's export (core/options/save_host)"};
 struct ExportSeen {
     bool valid = false;
-    std::string path;
+    std::wstring real;
     uint64_t written = 0, size = 0;
     Exportable result = Exportable::Damaged;
 };
 ExportSeen g_exportSeen;
 bool g_timeFailsForTest = false; // the export's time cannot be set (SetExportTimeFailsForTest)
-core::options::save_files::Removed (*g_recycle)(const std::string &) = &core::options::save_files::ToRecycleBin;
+core::options::save_files::Removed (*g_recycle)(const std::wstring &) = &core::options::save_files::ToRecycleBin;
 
 namespace pl = core::options::save_preview_loader;
 
@@ -187,11 +192,29 @@ const char *ModeName(SaveMode m)
 // name).
 std::string Folder()
 {
-    std::string dir = g_game->folder();
-    if (!dir.empty() && dir.back() != '\\' && dir.back() != '/') {
-        dir += '\\';
-    }
-    return dir;
+    return fn::WithSeparator(g_game->folder());
+}
+
+// A listed file for Windows' functions.
+std::wstring Path(const std::wstring &real)
+{
+    return fn::Real(Folder()) + real;
+}
+
+// The game's path of a listed file names that file, and no other.
+bool Names(const std::string &file, const std::wstring &real)
+{
+    return !file.empty() && fn::SameName(fn::Real(Folder() + file), Path(real));
+}
+
+bool StandIns()
+{
+    return g_game->standIns && g_game->standIns();
+}
+
+bool Exists(const std::wstring &path)
+{
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
 int MaxLength()
@@ -201,28 +224,48 @@ int MaxLength()
 
 std::vector<sf::Entry> Files()
 {
-    std::vector<sf::Entry> files = sf::List(Folder(), ".sav", MaxLength());
+    const bool standIns = StandIns();
+    std::vector<sf::Entry> files = sf::List(Folder(), ".sav", MaxLength(), standIns);
     if (g_game->otherExtension) {
-        for (sf::Entry &e : sf::List(Folder(), g_game->otherExtension, MaxLength())) {
-            if (g_game->classify) {
-                g_game->classify(Folder() + e.file, &e);
+        for (sf::Entry &e : sf::List(Folder(), g_game->otherExtension, MaxLength(), standIns)) {
+            if (g_game->classify && Names(e.gameFile, e.real)) {
+                g_game->classify(Folder() + e.gameFile, &e);
             }
             files.push_back(std::move(e));
+        }
+    }
+    // Two files of the two kinds may have the same name for the game: the first was listed before this was known.
+    for (sf::Entry &e : files) {
+        if (fn::IsStandIn(e.gameName) && !Names(e.gameFile, e.real)) {
+            e.openable = false;
+            e.gameName.clear();
+            e.gameFile.clear();
         }
     }
     return files;
 }
 
-std::string StartName(const char **source)
+// UTF-8.
+std::string StartName(const std::vector<sf::Entry> &files, const char **source)
 {
     const int max = MaxLength();
-    std::string name = sf::Clean(g_game->cityName(), g_game->extra, GetACP(), max);
-    *source = "the city's name";
-    if (name.empty()) {
-        name = sf::Clean(g_game->lastName(), g_game->extra, GetACP(), max);
-        *source = "no city's name: the name last read or saved";
+    const std::string city = g_game->cityName();
+    if (!city.empty()) {
+        *source = "the city's name";
+        return sf::Clean(core::save::plain_name::Plain(city), g_game->extra, GetACP(), max);
     }
-    return name;
+    *source = "no city's name: the name last read or saved";
+    const std::string last = g_game->lastName();
+    for (const sf::Entry &e : files) {
+        if (e.openable && !last.empty() && e.gameName == last) {
+            return e.shownName; // that very file, whatever its letters
+        }
+    }
+    if (fn::IsStandIn(last)) { // of a file that is gone
+        return core::save::plain_name::kCity;
+    }
+    // UTF-8: the letters of this one are known, those of a city's name can only be told from its bytes.
+    return sf::Clean(core::save::plain_name::Plain(fn::Shown(last)), g_game->extra, GetACP(), max);
 }
 
 // The clipboard's owner: the game's window (Windows wants a window to put text on the clipboard).
@@ -300,10 +343,10 @@ void UpdatePreviewNow(void *)
     const unsigned now = GetTickCount();
     const sf::Entry *e = g_window.SelectedEntry();
     if (e && e->openable) {
-        pl::Want(Folder() + e->file, e->written, e->size, now);
+        pl::Want(Path(e->real), e->written, e->size, now);
     }
     else {
-        pl::Want(std::string(), 0, 0, now);
+        pl::Want(std::wstring(), 0, 0, now);
     }
     std::shared_ptr<pl::Done> d;
     SavePreview v;
@@ -371,9 +414,9 @@ void BackToPause()
 
 struct OpenArgs {
     SaveMode mode;
-    std::string name; // Save: the name to start with ("": the default)
+    std::string name; // Save: the name to start with, UTF-8 ("": the default)
     bool given;
-    std::string select = {};  // Load, given: the file selected again (after an export or a refused load)
+    std::wstring select = {}; // Load, given: the file selected again (after an export or a refused load)
     std::string message = {}; // ... and the line in place of the title ("": none)
     std::string exported = {}; // ... or what the export did, below the preview ("": none)
     bool exportFailed = false;
@@ -417,13 +460,14 @@ void OpenNow(void *p)
     g_window.SetTimeText(&sf::FormatFileTime);
     g_window.SetMessageFont(g_game->messageFont);
     const int max = MaxLength();
-    g_window.SetNameRules(g_game->extra, GetACP(), max);
+    g_window.SetNameRules(g_game->extra, GetACP(), max, StandIns() ? fn::StandInRoom(Folder()) : 0);
+    fn::DropLeftOver(Folder());
     std::vector<sf::Entry> files = Files();
     const char *source = "given back";
     std::string name = a.name;
     if (!a.given) {
         g_fromPause = g_nextFromPause; // opened again after a declined save: where it came from stays
-        name = a.mode == SaveMode::Save ? StartName(&source) : std::string();
+        name = a.mode == SaveMode::Save ? StartName(files, &source) : std::string();
     }
     g_nextFromPause = false;
     const int shownFrom = a.first >= 0 ? a.first : g_window.FirstRow();
@@ -446,7 +490,7 @@ void OpenNow(void *p)
     g_lastVk = 0;
     Capture(true);
     core_log("save window: opened (%s%s; %d file(s) in %s, names up to %d)", ModeName(a.mode),
-             g_fromPause ? " from the pause menu" : "", static_cast<int>(files.size()), Folder().c_str(), max);
+             g_fromPause ? " from the pause menu" : "", static_cast<int>(files.size()), fn::Shown(Folder()).c_str(), max);
     if (a.mode == SaveMode::Save) {
         core_log("save window: the name to start with: \"%s\" (%s)", name.c_str(), source);
         if (g_game->otherExtension) {
@@ -476,16 +520,16 @@ bool OpenWith(const OpenArgs &a)
     return true;
 }
 
-void Delete(const std::string &file)
+void Delete(const std::wstring &real)
 {
-    const std::string path = Folder() + file;
-    const sf::Removed r = sf::ToRecycleBin(path);
+    const std::wstring path = Path(real);
+    const sf::Removed r = g_recycle(path);
     if (r == sf::Removed::Recycled) {
-        core_log("save window: %s moved to the Recycle Bin", path.c_str());
+        core_log("save window: %s moved to the Recycle Bin", fn::Utf8(path).c_str());
         g_window.SetFiles(Files());
         return;
     }
-    core_log("save window: %s not deleted (%s)", path.c_str(),
+    core_log("save window: %s not deleted (%s)", fn::Utf8(path).c_str(),
              r == sf::Removed::NoRecycleBin ? "the drive has no Recycle Bin" : "the delete failed");
     g_window.ShowMessage(Tr(r == sf::Removed::NoRecycleBin ? mt::kSaveNoRecycleBin : mt::kSaveNotDeleted));
     g_window.SetFiles(Files());
@@ -527,14 +571,14 @@ void UpdateExportNow(void *)
     SaveExport x;
     const sf::Entry *e = g_window.SelectedEntry();
     if (g_game->exporting && g_game->otherExtension && g_window.Mode() == SaveMode::Load && e &&
-        EndsWithNoCase(e->file, g_game->otherExtension)) {
+        EndsWithNoCase(e->shownFile, g_game->otherExtension)) {
         x.offered = true;
-        if (e->openable) { // one that cannot be read has its own line already
-            const std::string path = Folder() + e->file;
-            if (!g_exportSeen.valid || g_exportSeen.path != path || g_exportSeen.written != e->written ||
+        if (e->openable && Names(e->gameFile, e->real)) { // one that cannot be read has its own line already
+            if (!g_exportSeen.valid || g_exportSeen.real != e->real || g_exportSeen.written != e->written ||
                 g_exportSeen.size != e->size) {
-                g_exportSeen = ExportSeen{true, path, e->written, e->size, g_game->exporting->check(path)};
-                core_log("save window: %s %s", path.c_str(), ExportName(g_exportSeen.result));
+                const std::string path = Folder() + e->gameFile;
+                g_exportSeen = ExportSeen{true, e->real, e->written, e->size, g_game->exporting->check(path)};
+                core_log("save window: %s %s", fn::Shown(path).c_str(), ExportName(g_exportSeen.result));
             }
             x.enabled = g_exportSeen.result == Exportable::Yes;
             x.note = ExportNote(g_exportSeen.result);
@@ -578,8 +622,9 @@ void ExportFileNow(void *p)
         a.why = "no export in this game";
         return;
     }
+    const std::wstring target = fn::Real(a.target);
     WIN32_FILE_ATTRIBUTE_DATA from{};
-    if (!GetFileAttributesExA(a.path.c_str(), GetFileExInfoStandard, &from)) {
+    if (!GetFileAttributesExW(fn::Real(a.path).c_str(), GetFileExInfoStandard, &from)) {
         a.why = "its time cannot be read (error " + std::to_string(GetLastError()) + ")";
         return;
     }
@@ -591,22 +636,22 @@ void ExportFileNow(void *p)
     // would delete it for good instead, or the move fails, it stays and nothing is written (as for the other file of a
     // save's name, core/save/replace's RemoveOther).
     WIN32_FILE_ATTRIBUTE_DATA old{};
-    if (GetFileAttributesExA(a.target.c_str(), GetFileExInfoStandard, &old) && NewerThan(old, from)) {
-        const sf::Removed r = g_recycle(a.target);
+    if (GetFileAttributesExW(target.c_str(), GetFileExInfoStandard, &old) && NewerThan(old, from)) {
+        const sf::Removed r = g_recycle(target);
         if (r != sf::Removed::Recycled) {
             a.notRecycled = true;
-            a.why = std::string("a newer ") + a.target + " is kept: " +
+            a.why = "a newer " + fn::Utf8(target) + " is kept: " +
                     (r == sf::Removed::NoRecycleBin ? "the drive has no Recycle Bin" : "the move to the Recycle Bin failed");
             return;
         }
         a.recycled = true;
-        core_log("save window: the newer %s moved to the Recycle Bin before the export", a.target.c_str());
+        core_log("save window: the newer %s moved to the Recycle Bin before the export", fn::Utf8(target).c_str());
     }
     if (!core::save::replace::Write(a.target, bytes, false, &a.why)) {
         return;
     }
     // The same last write time as the file: of the two, the game layer reads the other one in the same second.
-    const HANDLE h = CreateFileA(a.target.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    const HANDLE h = CreateFileW(target.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     const bool timed = h != INVALID_HANDLE_VALUE && !g_timeFailsForTest &&
                        SetFileTime(h, nullptr, nullptr, &from.ftLastWriteTime);
     const DWORD error = GetLastError();
@@ -614,12 +659,12 @@ void ExportFileNow(void *p)
         CloseHandle(h);
     }
     if (!timed) {
-        DeleteFileA(a.target.c_str()); // never a .sav newer than the file it came from
+        DeleteFileW(target.c_str()); // never a .sav newer than the file it came from
         a.why = "its time could not be set (error " + std::to_string(error) + "); the new file is removed";
         return;
     }
     a.ok = true;
-    core_log("save window: %s exported as %s (%lu bytes)", a.path.c_str(), a.target.c_str(),
+    core_log("save window: %s exported as %s (%lu bytes)", fn::Shown(a.path).c_str(), fn::Utf8(target).c_str(),
              static_cast<unsigned long>(bytes.size()));
 }
 
@@ -639,7 +684,7 @@ bool ExportFileGuarded(ExportArgs *a)
 // The export the window asked for, at the game loop pass: the window drawn into the game's picture first (the game's
 // question box shows over it, as for a save), the question when a .sav of the name is there, then the export.
 struct ExportRun {
-    std::string name, file;
+    std::string name;
     bool asked = false, declined = false, ok = false;
     std::string why;
 };
@@ -647,8 +692,7 @@ struct ExportRun {
 void ExportAskNow(void *p)
 {
     ExportRun &r = *static_cast<ExportRun *>(p);
-    const std::string target = Folder() + r.name + ".sav";
-    if (GetFileAttributesA(target.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (Exists(fn::Real(Folder() + r.name + ".sav"))) {
         options_host::GameFrame f;
         if (g_game->frame(&f) && Usable(f)) {
             g_game->pause.beginDraw();
@@ -664,14 +708,17 @@ void RunExport(const Pending &p)
 {
     ExportRun r;
     r.name = p.name;
-    r.file = p.file;
-    if (!core::diag::Enabled(g_exportFeature) || !core::diag::Guarded(g_exportFeature, &ExportAskNow, &r)) {
+    if (!Names(p.file, p.real)) {
+        r.declined = true;
+        r.why = "its path names another file";
+    }
+    else if (!core::diag::Enabled(g_exportFeature) || !core::diag::Guarded(g_exportFeature, &ExportAskNow, &r)) {
         r.declined = true;
         r.why = "the export is off after an error";
     }
     OpenArgs o{SaveMode::Load, std::string(), true};
     if (r.declined) {
-        core_log("save window: %s not exported (%s)", p.file.c_str(),
+        core_log("save window: %s not exported (%s)", fn::Utf8(p.real).c_str(),
                  r.why.empty() ? "the player declined to replace the .sav" : r.why.c_str());
         o.exportFailed = !r.why.empty();
         o.exported = o.exportFailed ? Tr(mt::kExportFailed) : "";
@@ -684,12 +731,12 @@ void RunExport(const Pending &p)
             o.exported = Tr(a.recycled ? mt::kExportedRecycled : mt::kExported);
         }
         else {
-            core_log("save window: %s NOT exported: %s", a.path.c_str(), a.why.c_str());
+            core_log("save window: %s NOT exported: %s", fn::Shown(a.path).c_str(), a.why.c_str());
             o.exported = Tr(a.notRecycled ? mt::kExportNotRecycled : mt::kExportFailed);
             o.exportFailed = true;
         }
     }
-    o.select = p.file;
+    o.select = p.real;
     o.first = p.first;
     OpenWith(o);
 }
@@ -708,7 +755,7 @@ void Act()
             cs::Request(g_sortSetting, kOrders[g_window.Order() == sf::Order::Name ? 1 : 0], true);
         }
         break;
-    case SaveRequest::Delete: Delete(r.name); break;
+    case SaveRequest::Delete: Delete(r.real); break;
     case SaveRequest::Export:
         g_pending = Pending{};
         g_pending.due = true;
@@ -716,26 +763,39 @@ void Act()
         g_pending.mode = SaveMode::Load;
         g_pending.name = r.name;
         g_pending.file = r.file;
+        g_pending.real = r.real;
         g_pending.first = g_window.FirstRow();
         Close("Export");
         break;
     case SaveRequest::Confirm: {
         if (r.mode == SaveMode::Load) {
             // The list was made when the window opened: the file may be gone since.
-            const std::string path = Folder() + (r.file.empty() ? r.name + ".sav" : r.file);
-            if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            const std::wstring path = Path(r.real);
+            if (!Exists(path) || !Names(r.file, r.real)) {
                 SaveTexts t;
                 g_game->texts(&t);
                 g_window.ShowMessage(t.missing);
                 g_window.SetFiles(Files());
-                core_log("save window: %s is not there any more", path.c_str());
+                core_log("save window: %s is not there any more", fn::Utf8(path).c_str());
+                break;
+            }
+        }
+        std::string name = r.name;
+        if (r.mode == SaveMode::Save && name.empty()) {
+            name = sf::GameName(Folder(), r.shown, MaxLength(), StandIns());
+            if (name.empty()) {
+                g_window.ShowMessage(Tr(mt::kSaveNotOpenable));
+                g_window.SetFiles(Files());
+                core_log("save window: there is no name for the game for \"%s\"", r.shown.c_str());
                 break;
             }
         }
         g_pending.due = true;
         g_pending.mode = r.mode;
-        g_pending.name = r.name;
+        g_pending.name = name;
+        g_pending.shown = r.shown;
         g_pending.file = r.file;
+        g_pending.real = r.real;
         g_pending.first = g_window.FirstRow();
         Close(r.mode == SaveMode::Save ? "Save" : "Load");
         break;
@@ -934,27 +994,29 @@ void RunPending()
         return;
     }
     Handover h{g_pending.mode, g_pending.name, g_pending.file};
+    const std::wstring real = g_pending.real;
+    const std::string shown = g_pending.shown;
     const int first = g_pending.first;
     g_pending = Pending{};
     if (!core::diag::Guarded(g_feature, &HandOverNow, &h)) {
         Reset();
-        core_log("save window: an error while handing \"%s\" to the game", h.name.c_str());
+        core_log("save window: an error while handing \"%s\" to the game", fn::Shown(h.name).c_str());
         return;
     }
-    core_log("save window: %s \"%s\" %s", ModeName(h.mode), h.name.c_str(),
+    core_log("save window: %s \"%s\" %s", ModeName(h.mode), fn::Shown(h.name).c_str(),
              h.done                       ? "done by the game"
              : h.mode == SaveMode::Save ? "not done by the game (the player declined)"
              : h.refused                ? "not read: the window opens again and says why"
                                         : "not read");
     if (!h.done && h.mode == SaveMode::Save) {
-        OpenWith(OpenArgs{SaveMode::Save, h.name, true}); // back to the window, the name as it was
+        OpenWith(OpenArgs{SaveMode::Save, shown, true}); // back to the window, the name as it was
     }
     else if (h.done && h.mode == SaveMode::Save) {
         BackToPause();
     }
     else if (h.refused) {
         OpenArgs o{SaveMode::Load, std::string(), true};
-        o.select = h.file;
+        o.select = real;
         o.message = h.why;
         o.first = first;
         OpenWith(o);
@@ -971,7 +1033,7 @@ bool ExportFile(const std::string &path, const std::string &target, std::string 
     a.target = target;
     const bool ok = ExportFileGuarded(&a);
     if (!ok) {
-        core_log("save window: %s NOT exported: %s", path.c_str(), a.why.c_str());
+        core_log("save window: %s NOT exported: %s", fn::Shown(path).c_str(), a.why.c_str());
     }
     if (why) {
         *why = a.why;
@@ -984,7 +1046,7 @@ void SetExportTimeFailsForTest(bool on)
     g_timeFailsForTest = on;
 }
 
-void SetExportRecycleForTest(Recycle_fn recycle)
+void SetRecycleForTest(Recycle_fn recycle)
 {
     g_recycle = recycle ? recycle : &core::options::save_files::ToRecycleBin;
 }

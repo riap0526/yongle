@@ -2,6 +2,7 @@
 #include "games/emperor/language_change.h"
 
 #include "core/lang/hooks.h"
+#include "core/lang/originals.h"
 #include "core/log.h"
 #include "core/options/options_host.h"
 #include "core/options/save_host.h"
@@ -20,6 +21,16 @@ const Site kMenuWidths{"menu_popup_widths_init", 0x535bc0, {0x56, 0x57, 0x33, 0x
 // each line's button. The game calls it once, when it first asks where a part of the screen is (0x535b80).
 const Site kBuildWidth{"build_submenu_width_init", 0x535bf0, {0x6a, 0x1c, 0xe8, 0x89, 0x00, 0x00, 0x00, 0x8b}};
 bool g_widthsKnown = true, g_buildWidthKnown = true; // they are the functions we know
+
+// The names among the game's texts that become a player's, and so a folder's: each a call of lang_set_current_text
+// 0x527c80 (group, index), after which the text at 0x10c73c8 is copied.
+// - The window for a new emperor (0x58f530): what its box starts with (341, 17), and a click in its list of historical
+//   names (0x5822a0; 197 and 342, whose first texts are the titles above them).
+const Site kFirstName{"the call for the name a new emperor starts with", 0x58f546, {0xe8, 0x35, 0x87, 0xf9, 0xff, 0x8b, 0x3d, 0xc8}};
+const Site kHistoricalName{"the call for a historical name", 0x5822e9, {0xe8, 0x92, 0x59, 0xfa, 0xff, 0x8b, 0x3d, 0xc8}};
+// - A click in the list of the screen that window took the place of (0x51; only a button nothing uses opens it).
+const Site kClickedName{"the call for a name taken from the list", 0x40796d, {0xe8, 0x0e, 0x03, 0x12, 0x00, 0x8b, 0x3d, 0xc8}};
+constexpr DWORD kSelectedText = 0x10c73c8;
 
 const Var<unsigned char> kGameScreen{0x10de045};
 const Var<char> kRedraw{0x10de036}; // screen_redraw
@@ -96,6 +107,9 @@ void Attach()
                  kBuildWidth.name, static_cast<unsigned long>(kBuildWidth.address));
     }
     core::lang::change::Attach(kGame);
+    core::lang::originals::AttachName(kFirstName, kSelectedText);
+    core::lang::originals::AttachName(kHistoricalName, kSelectedText);
+    core::lang::originals::AttachName(kClickedName, kSelectedText);
     if (core::lang::hooks::WhyFixed()) {
         return; // no language to choose, or it cannot be changed: nothing of ours in the main menu's loop
     }

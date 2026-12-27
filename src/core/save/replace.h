@@ -3,7 +3,7 @@
 // (MoveFileEx with REPLACE_EXISTING and WRITE_THROUGH: on the same volume the file is either the old one or the new one,
 // never a part of either). Any step that fails removes the temporary file and leaves the old file as it was.
 //
-// The game's own file functions take ANSI paths; so do these (the paths come from the game).
+// Paths are the game's (ANSI, core/save/file_names); the texts in why and for the log have them in UTF-8.
 //
 // Threads: the game thread (the failure set for a test is a global).
 #pragma once
@@ -50,6 +50,9 @@ double Now();
 // is as it was. times, when given, gets each step's time.
 bool Write(const std::string &path, const std::vector<unsigned char> &bytes, bool backup, std::string *why,
            Times *times = nullptr);
+
+// The file at from again as to, for the game to read (through Write). False: why says why, nothing is left of it.
+bool Copy(const std::string &from, const std::string &to, size_t most, bool *read, std::string *why);
 
 // The other file of the same name (the save in the other format), after a save: removed for good (a name the game
 // writes by itself, so that it never reads an older one), or into the Recycle Bin (a name the player gave). Returns

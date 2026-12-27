@@ -159,6 +159,8 @@ set(CORE_SOURCES
     src/core/save/svx.cpp
     src/core/save/svx_files.cpp
     src/core/save/replace.cpp
+    src/core/save/file_names.cpp
+    src/core/save/plain_name.cpp
     src/core/save/mission_start.cpp
     src/core/ui/scroll_repeat.cpp
     src/core/ui/dropdown_hit.cpp
@@ -173,6 +175,7 @@ set(CORE_SOURCES
     src/core/settings/intro_movie.cpp
     src/core/lang/eng_check.cpp
     src/core/lang/pack.cpp
+    src/core/lang/originals.cpp
     src/core/lang/strings.cpp
     src/core/lang/convert.cpp
     src/core/lang/hooks.cpp
@@ -254,6 +257,11 @@ target_include_directories(ddraw PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 add_library(language_texts STATIC src/core/lang/strings.cpp src/core/lang/convert.cpp src/core/lang/cjk/utf8.cpp)
 target_include_directories(language_texts PRIVATE src)
 link_libraries(language_texts)
+# The names of save files, the same way.
+add_library(save_names STATIC src/core/save/file_names.cpp src/core/save/plain_name.cpp src/core/log.cpp)
+target_include_directories(save_names PRIVATE src)
+target_link_libraries(save_names PRIVATE language_texts)
+link_libraries(save_names)
 
 # Smoke test that loads a ddraw.dll by path and calls DirectDrawCreate (not the game).
 add_executable(test_load proxy/ddraw/test_load.c)
@@ -703,6 +711,12 @@ target_link_options(test_latest_page PRIVATE -static)
 add_executable(test_save_files proxy/ddraw/test_save_files.cpp src/core/options/save_files.cpp)
 target_include_directories(test_save_files PRIVATE src)
 target_link_options(test_save_files PRIVATE -static)
+
+# Offline test of core/save/file_names and core/save/plain_name: which names a code page has exactly, and the English
+# name offered for a city.
+add_executable(test_save_names proxy/ddraw/test_save_names.cpp)
+target_include_directories(test_save_names PRIVATE src)
+target_link_options(test_save_names PRIVATE -static)
 
 # Offline test of core/save/svx and core/save/replace: the larger cities' save file and writing it without losing the
 # old one.

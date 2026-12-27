@@ -72,8 +72,12 @@ struct Clipboard {
 struct SaveRequest {
     enum Kind { None, Close, Confirm, Delete, SortChanged, Export } kind = None;
     SaveMode mode = SaveMode::Load;
-    std::string name; // Confirm, Export: the name (no extension); Delete: the file's own name (with its extension)
-    std::string file; // Confirm in Load, Export: the chosen file's own name (with its extension)
+    // Confirm, Export: the name for the game (no extension). Confirm in Save: "" when the name is not the one of a file
+    // in the list; the owner finds the game's name for it.
+    std::string name;
+    std::string shown; // Confirm in Save: the name in the box (UTF-8)
+    std::string file;  // Confirm in Load, Export: the chosen file for the game (with its extension)
+    std::wstring real; // Confirm in Load, Export, Delete: the chosen file's own name
 };
 
 class SaveWindow {
@@ -87,8 +91,9 @@ public:
     SaveWindow();
     void SetTexts(SaveTexts t) { texts_ = std::move(t); }
     void SetTimeText(TimeText f) { timeText_ = f; }
-    // Typable characters and the longest name (core/options/save_files).
-    void SetNameRules(const save_files::ExtraLetters &extra, unsigned acp, int maxLength);
+    // Typable characters, the longest name, and how long one that the game knows by another may be (0: none can be;
+    // core/options/save_files).
+    void SetNameRules(const save_files::ExtraLetters &extra, unsigned acp, int maxLength, int standInRoom);
     void SetClipboard(Clipboard c) { clipboard_ = c; }
     // The icons before the preview's population and funds (none: left out).
     void SetIcons(PixelsRef population, PixelsRef funds)
@@ -100,7 +105,7 @@ public:
     void SetExport(SaveExport e) { export_ = std::move(e); }
     const SaveExport &Export() const { return export_; }
 
-    // Opens in a mode with the saves folder's files (already listed), sorted by order. name: Save's starting name.
+    // Opens in a mode with the saves folder's files (already listed), sorted by order. name: Save's starting name (UTF-8).
     void Open(SaveMode mode, std::vector<save_files::Entry> files, save_files::Order order, const std::string &name);
     // The files again (after a delete); the selection stays on the same name when it is still there.
     void SetFiles(std::vector<save_files::Entry> files);
@@ -109,7 +114,7 @@ public:
     void ShowFrom(int first);
     // The row of this file (its own name with its extension) selected, when it is shown (opened again after an
     // export: the same file).
-    void SelectFile(const std::string &file);
+    void SelectFile(const std::wstring &real);
     // A line in place of the title until the next key or click (a file not there, a delete that did not happen).
     void ShowMessage(const std::string &text) { message_ = text; }
     // The font of that line (the game's own dialog shows its message in red, or in its title font).
@@ -124,7 +129,7 @@ public:
 
     SaveMode Mode() const { return mode_; }
     save_files::Order Order() const { return order_; }
-    const std::string &BoxText() const { return box_; }
+    std::string BoxText() const; // UTF-8
     int Selected() const { return selected_; } // an index into the shown rows, or -1
     const save_files::Entry *SelectedEntry() const;
     int RowCount() const { return static_cast<int>(shown_.size()); }
@@ -191,10 +196,15 @@ private:
     void DoExport();
     void ToggleSort();
     void ClearMessages();
-    void Request(SaveRequest::Kind kind, std::string name = std::string());
+    void Request(SaveRequest::Kind kind);
+    void RequestFile(SaveRequest::Kind kind); // ... of the selected row
+    std::wstring SelectedReal() const;        // "" none
+    void SelectReal(const std::wstring &real); // the row of this file, or none; not scrolled to
     void Edit(); // after the box changed: Load / Delete filter, Save picks a file of that name
     bool BoxFocus() const { return true; }
     void Deselect() { selFrom_ = selTo_ = 0; }
+    std::string Part(size_t from, size_t to) const; // the box's characters [from, to), UTF-8
+    bool Insert(unsigned char c); // a typed character at the caret, when the box takes it
     bool EraseSelection(); // true when there was one (the caret where it started)
     void Copy();
     void Paste();
@@ -204,13 +214,13 @@ private:
     Font messageFont_ = Font::Disabled;
     save_files::ExtraLetters extra_;
     unsigned acp_ = 0;
-    int maxLength_ = save_files::kMaxName;
+    int maxLength_ = save_files::kMaxName, standInRoom_ = 0;
 
     SaveMode mode_ = SaveMode::Load;
     save_files::Order order_ = save_files::Order::Newest;
     std::vector<save_files::Entry> files_; // sorted
     std::vector<int> shown_;               // indexes into files_ that the filter holds
-    std::string box_;                      // the filter (Load, Delete) or the name (Save)
+    std::u32string box_;                   // the filter (Load, Delete) or the name (Save), a character each
     size_t caret_ = 0;
     size_t selFrom_ = 0, selTo_ = 0; // the box's selected text [selFrom_, selTo_) (none when equal)
     Clipboard clipboard_;

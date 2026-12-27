@@ -4,6 +4,7 @@
 #include "core/diag/autorun.h"
 #include "core/hook/site.h"
 #include "core/log.h"
+#include "core/save/file_names.h"
 #include "core/settings/settings.h"
 
 extern "C" {
@@ -506,11 +507,7 @@ int Steer(int request, bool newMonth, int month, int firstMonth, int interval)
 
 std::string Join(const char *folder, const char *name)
 {
-    std::string p = folder ? folder : "";
-    if (!p.empty() && p.back() != '\\' && p.back() != '/') {
-        p += '\\';
-    }
-    return p + (name ? name : "");
+    return file_names::WithSeparator(folder ? folder : "") + (name ? name : "");
 }
 
 namespace {

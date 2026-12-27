@@ -7,6 +7,7 @@
 #include "core/log.h"
 #include "core/options/zlib_inflate.h"
 #include "core/save/autosave.h"
+#include "core/save/file_names.h"
 #include "core/save/replace.h"
 #include "core/save/svx.h"
 #include "core/save/svx_files.h"
@@ -37,6 +38,8 @@ namespace notice = core::ui::notice;
 using core::lang::Tr;
 namespace sh = core::options::save_host;
 namespace lt = emperor::larger_tables;
+using core::save::file_names::IsStandIn;
+using core::save::file_names::Unclear;
 using core::site::At;
 using core::site::LimitTable;
 
@@ -147,6 +150,7 @@ Originals g_o;
 
 bool g_on = false, g_larger = false, g_writable = true;
 bool g_finds = false; // the game's look for the file to load finds ours: the save window may list them
+bool g_saves = false; // the game's save comes to us: it never writes a file of its own under a name of ours for it
 bool g_lastFailed = false;
 save_preview::Walk_fn g_walk = &save_walk::Walk;
 std::string g_chosen; // the save window's choice for the next load
@@ -522,6 +526,11 @@ bool Multiplayer()
 // The game's own save: never of a city past the game's counts (the player is told refused).
 int GameWay(const char *path, SaveGame_fn game, const char *why, const core::lang::Str *refused)
 {
+    if (path && IsStandIn(path)) { // the game would write a file of that name
+        core_log("larger saves: \"%s\" NOT saved: %s, and the game cannot write a file of that file's own name", path, why);
+        notice::Post(notice::kGameNotSaved, true);
+        return 1;
+    }
     core_log("larger saves: \"%s\" left to the game's own save: %s", path ? path : "", why);
     const int r = g_larger ? lt::SaveAsTheGame(game, path, refused) : game(path);
     core_log("larger saves: \"%s\" %s", path ? path : "",
@@ -718,6 +727,7 @@ struct Pending {
     bool active = false, done = false; // done: game_serialize returned from it
     bool stays = false;
     bool linked = false;
+    bool copy = false; // the game's own save: the part is a copy of it, for the name's sake (not active then)
     std::string path, part;
     std::vector<Records> records;
     double checked = 0, start = 0; // ms spent on checking it; when the game was given it
@@ -873,8 +883,21 @@ void PrepareBody(void *p)
     LoadArgs *a = static_cast<LoadArgs *>(p);
     a->path = files::Pick(a->path, a->chosen, *a->names);
     a->ours = MayBeOurs(a->path);
-    if (a->ours) {
+    if (Unclear(a->path)) { // before anything else: whichever file it is, it may not be the player's
+        a->refusal = Refusal::Restart;
+        a->why = "its name for the game is not that of one file only";
+    }
+    else if (a->ours) {
         Prepare(a);
+    }
+    else if (IsStandIn(a->path) && rp::Exists(a->path)) {
+        a->pending.copy = true;
+        a->pending.path = a->path;
+        a->pending.part = a->path + ".part";
+        bool read = false;
+        if (!rp::Copy(a->path, a->pending.part, kMostFile, &read, &a->why)) {
+            a->refusal = read ? Refusal::DiskFull : Refusal::InUse;
+        }
     }
 }
 
@@ -906,6 +929,10 @@ void Refused(const LoadArgs &a, const char *follows)
 bool Choose(const char *path, const std::string &chosen, const files::Pair &names, const char *follows,
             std::string *use)
 {
+    if (g_pending.copy) { // an error in the game ended the load before this one
+        DeleteFileA(g_pending.part.c_str());
+        g_pending = Pending{};
+    }
     LoadArgs a;
     a.path = path;
     a.chosen = chosen;
@@ -914,7 +941,7 @@ bool Choose(const char *path, const std::string &chosen, const files::Pair &name
         // Off after a fault: ours are still kept from the game, which would read them as a very old save.
         g_pending = Pending{};
         *use = files::Pick(path, chosen, names);
-        if (!MayBeOurs(*use)) {
+        if (!MayBeOurs(*use) && !Unclear(*use) && !(IsStandIn(*use) && rp::Exists(*use))) {
             return true;
         }
         a.path = *use;
@@ -923,12 +950,16 @@ bool Choose(const char *path, const std::string &chosen, const files::Pair &name
         Refused(a, follows);
         return false;
     }
-    if (a.ours && a.refusal != Refusal::None) {
+    if (a.refusal != Refusal::None) {
         Refused(a, follows);
         return false;
     }
     *use = a.path;
-    if (a.ours) {
+    if (a.pending.copy) {
+        g_pending = std::move(a.pending);
+        *use = g_pending.part;
+    }
+    else if (a.ours) {
         g_pending = std::move(a.pending);
         g_pending.active = true;
         g_pending.linked = &names == &kLinkedNames;
@@ -942,6 +973,12 @@ bool Choose(const char *path, const std::string &chosen, const files::Pair &name
 // The game is done with the file it was given.
 void Finish(const char *what)
 {
+    if (g_pending.copy) {
+        DeleteFileA(g_pending.part.c_str());
+        core_log("larger saves: \"%s\" was given to the game as a copy", g_pending.path.c_str());
+        g_pending = Pending{};
+        return;
+    }
     if (!g_pending.active) {
         return;
     }
@@ -1099,11 +1136,7 @@ int __cdecl Start_extension(const char *extension, const char *wanted)
 
 std::string WithSlash(const char *folder)
 {
-    std::string s = folder ? folder : "";
-    if (!s.empty() && s.back() != '\\') {
-        s += '\\';
-    }
-    return s;
+    return core::save::file_names::WithSeparator(folder ? folder : "");
 }
 
 void CampaignMenuBody(void *)
@@ -1125,11 +1158,12 @@ void __cdecl CampaignMenu_detour()
 void RemoveOursBody(void *p)
 {
     const std::string folder = WithSlash(static_cast<const char *>(p));
+    // Also what is left of the game's own: those whose names it could not have.
     const files::Removed r = files::RemoveOurs(
-        folder, {".svx", ".svx.tmp", ".svx.part", ".svc", ".svc.tmp", ".svc.part", ".svc.bak", ".svc.bad", ".svc.old",
-                 ".dat.part", ".dat.bak", ".dat.bad"});
+        folder, {".svx", ".svx.tmp", ".svx.part", ".svx.part.tmp", ".sav", ".sav.tmp", ".sav.part", ".sav.part.tmp",
+                 ".svc", ".svc.tmp", ".svc.part", ".svc.bak", ".svc.bad", ".svc.old", ".dat.part", ".dat.bak", ".dat.bad"});
     if (r.deleted || r.kept) {
-        core_log("larger saves: the player's folder \"%s\" is deleted: %d file(s) of ours deleted%s", folder.c_str(),
+        core_log("larger saves: the player's folder \"%s\" is deleted: %d file(s) the game left deleted%s", folder.c_str(),
                  r.deleted, r.kept ? ", some could not be" : "");
     }
 }
@@ -1304,7 +1338,8 @@ bool Attach(bool larger, bool writable)
     reads = PatchCall(kLinkedOpenCall, reinterpret_cast<const void *>(&OpenLinked)) && reads;
     reads = Install(kThrowFile, &ThrowFile_detour, g_o.throwFile) && reads;
     bool ok = PatchLooks(reads);
-    if (!Install(kSaveGame, &SaveGame_detour, g_o.saveGame)) {
+    g_saves = Install(kSaveGame, &SaveGame_detour, g_o.saveGame);
+    if (!g_saves) {
         ok = false;
         if (larger) { // a larger city must never reach the game's own writer, which would cut it short
             lt::NeverSave("the save hook could not be installed");
@@ -1331,6 +1366,11 @@ bool On()
 bool Reading()
 {
     return g_on && core::diag::Enabled(g_feature);
+}
+
+bool StandIns()
+{
+    return Reading() && Lists() && g_saves && g_writable && !lt::SavesNothing() && !Multiplayer();
 }
 
 bool Lists()
@@ -1654,9 +1694,14 @@ const Site *const *SitesForTest(int *count)
     return kSites;
 }
 
+void SaveHookMissingForTest()
+{
+    g_saves = false;
+}
+
 void SetForTest(bool on, bool larger, bool writable)
 {
-    g_on = g_finds = on;
+    g_on = g_finds = g_saves = on;
     g_oldCities.clear();
     g_noCity = NoCity{};
     g_cityNotKept = false;

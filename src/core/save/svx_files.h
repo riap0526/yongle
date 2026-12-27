@@ -3,7 +3,8 @@
 // game's own save inside a file of ours. Nothing here knows a game address: the game layer gives its extensions, its
 // mark, its own file functions and the walk through its own save format.
 //
-// Nothing is logged here (the game layer says what happened, in its own lines). Paths are ANSI: they come from the game.
+// Nothing is logged here (the game layer says what happened, in its own lines). Paths are the game's (ANSI,
+// core/save/file_names).
 //
 // Threads: any (no globals).
 #pragma once
@@ -48,8 +49,10 @@ bool IsOurs(const std::string &path, const char (&mark)[svx::kMarkSize + 1]);
 // its place, which is another city, nor a name with no file, for which the game would give up its city.
 std::string Pick(const std::string &path, const std::string &chosen, const Pair &ext);
 
-// The game's own look for a file: its answer, and when there is none, ours of the same name. exists and open are the
-// game's own functions (a file it opens, it closes itself with its own C library).
+// The game's own look for a file: its answer, and when there is none, ours of the same name, or the file a name of ours
+// stands for (core/save/file_names). exists and open are the game's own functions (a file it opens, it closes itself
+// with its own C library; of a name that stands for a file it gets the null device: it only wants to know that there is
+// one).
 using Exists_fn = int(__cdecl *)(const char *path);
 using Open_fn = void *(__cdecl *)(const char *path, const char *mode);
 int ExistsEither(const char *path, Exists_fn exists, const Pair &ext);

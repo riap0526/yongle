@@ -8,6 +8,7 @@
 #include "core/hook/site.h"
 #include "core/lang/change.h"
 #include "core/lang/hooks.h"
+#include "core/lang/originals.h"
 #include "core/lang/pack.h"
 #include "core/lang/setting.h"
 #include "core/lang/strings.h"
@@ -211,17 +212,77 @@ inline void *__fastcall KeyedLoad(void *self, void *, const char *file, const vo
 
 // The files of one language; pad: where its strings start, so that the index differs too. skipped: an event message it
 // lacks.
+// Besides group 0: the groups with names of files among their texts (9 the name a new player starts with, 53 the
+// autosaves), the cities' names (21) and the names a player can take (197; Emperor: 342 too, and the last of 341 is the
+// one a new emperor starts with).
+constexpr int kLastOfWindow = 17;
+constexpr DWORD kStrings = 2 + 7 + 2 + 4 + 2 + (kLastOfWindow + 1) + 3;
 inline std::string TextFile(const std::string &what, int pad)
 {
-    std::string s(0x1f5c, '\0');
+    const std::string of = what.substr(what.find(':')); // ":" and the language
+    std::vector<std::string> window;
+    for (int i = 0; i < kLastOfWindow; ++i) {
+        window.push_back("line " + std::to_string(i) + of);
+    }
+    window.push_back("My Name" + of);
+    const std::map<int, std::vector<std::string>> groups = {
+        {0, {what, "second"}},
+        {9, {"title" + of, "", "b" + of, "c" + of, "d" + of, "Your Name Here" + of, "e" + of}},
+        {21, {"Sparta" + of, "Athens" + of}},
+        {53, {"autosave" + of + ".sav", "replay" + of + ".SAV", "window" + of, "last" + of}},
+        {197, {"Ivan" + of, "Olaf" + of}},
+        {341, window},
+        {342, {"Names" + of, "Olga" + of, "Vera" + of}}};
+    std::string s(0x1f5c, '\0'), texts(static_cast<size_t>(pad), ' ');
     std::memcpy(&s[0], "Test textfile", 13);
-    const DWORD groups = 1, strings = 2, offset = static_cast<DWORD>(pad), count = 2;
-    std::memcpy(&s[16], &groups, 4);
-    std::memcpy(&s[20], &strings, 4);
+    const DWORD count = static_cast<DWORD>(groups.size());
+    std::memcpy(&s[16], &count, 4);
+    std::memcpy(&s[20], &kStrings, 4);
     s[24] = what.back(); // the start of the file differs too
-    std::memcpy(&s[0x1c], &offset, 4);
-    std::memcpy(&s[0x20], &count, 4);
-    return s + std::string(static_cast<size_t>(pad), ' ') + what + '\0' + "second" + '\0';
+    for (const auto &g : groups) {
+        const DWORD at[2] = {static_cast<DWORD>(texts.size()), static_cast<DWORD>(g.second.size())};
+        std::memcpy(&s[0x1c + 8 * static_cast<size_t>(g.first)], at, 8);
+        for (const std::string &t : g.second) {
+            texts += t + '\0';
+        }
+        if (g.first == 9 && of != ":en") { // more texts than the number says, which the English file has not
+            texts += std::string("more") + '\0' + "and more" + '\0';
+        }
+    }
+    return s + texts;
+}
+
+// A text as the games' lang_get_string finds it (0x507bf0 and 0x5278b0, the same instructions).
+inline const char *GameText(int group, int index)
+{
+    using core::site::At;
+    const Memory &m = g_world.game->memory;
+    const char *p = reinterpret_cast<const char *>(*At<DWORD>(m.text) + *At<DWORD>(m.textIndex + 8 * static_cast<DWORD>(group)));
+    for (; index > 0; ++p) {
+        const unsigned char before = static_cast<unsigned char>(p[-1]);
+        index -= *p == 0 && (before >= 0x20 || before == 0) ? 1 : 0;
+    }
+    while (static_cast<unsigned char>(*p) < 0x20) {
+        ++p;
+    }
+    return p;
+}
+
+// The texts that are names of files are the English ones, the others of their groups the language's. What is wrong, or "".
+inline std::string NamesNotIn(const std::string &lang)
+{
+    const struct {
+        int group, index;
+        std::string want;
+    } rows[] = {{9, 0, "title:" + lang}, {9, 2, "b:" + lang}, {9, 4, "d:" + lang}, {9, 5, "Your Name Here:en"}, {9, 6, "e:" + lang},
+                {53, 0, "autosave:en.sav"}, {53, 1, "replay:en.SAV"}, {53, 2, "window:" + lang}, {53, 3, "last:" + lang},
+                {21, 1, "Athens:" + lang}, {197, 0, "Ivan:" + lang}};
+    for (const auto &r : rows) {
+        if (GameText(r.group, r.index) != r.want) {
+            return "text " + std::to_string(r.group) + "." + std::to_string(r.index) + ": " + GameText(r.group, r.index);
+        }
+    }
+    return "";
 }
 
 inline std::string MessagesFile(const std::string &what, int pad)
@@ -310,7 +371,10 @@ inline std::string NotIn(const std::string &lang, int missing = -1, const char *
     if (t != std::string(text) + lang) {
         return std::string("the game's texts: ") + t;
     }
-    if (*At<DWORD>(m.textIndex + 4) != 2 || *At<DWORD>(m.textIndex + 0x1f40 + 20) != 2 ||
+    if (const std::string names = NamesNotIn(lang); !names.empty()) {
+        return names;
+    }
+    if (*At<DWORD>(m.textIndex + 4) != 2 || *At<DWORD>(m.textIndex + 0x1f40 + 20) != kStrings ||
         *At<char>(m.textIndex + 0x1f40 + 24) != lang.back()) {
         return "the texts' index";
     }
@@ -723,6 +787,91 @@ inline void RunWindow(Check_fn check, const core::display::ModalInput *const *mo
     check(!oh::WindowOpen() && NotIn("nl").empty(), "change: ... closed: not yet, the game's loop has not turned");
     pass();
     check(NotIn("en").empty(), "change: ... the next pass: changed");
+}
+
+// The names that become names of files: a city's for a save (its English one, or the player's own), and those the game
+// copies for a player (the English ones, whatever the list shows). calls: each of the game layer's calls for one, its
+// bytes in the game, a text it fetches there; select: the function called, selected: where it puts the text; attach: the
+// game layer's Attach.
+struct NameCall {
+    DWORD call;
+    BYTE bytes[8];
+    int group, index;
+    const char *name;
+};
+struct NamesOf {
+    std::string (*city)();
+    void (*setCity)(int number, const char *own); // the player's city: a number in group 21, or (own) a name
+    std::vector<NameCall> calls;
+    DWORD select, selected;
+    void (*attach)();
+};
+inline DWORD g_selected = 0;
+inline void __cdecl SelectText(int group, int index)
+{
+    *core::site::At<const char *>(g_selected) = GameText(group, index);
+}
+
+inline void RunNames(const Game &game, const Detours &d, const NamesOf &n, Check_fn check)
+{
+    using core::site::At;
+    g_selected = n.selected;
+    const auto original = [&] {
+        for (const NameCall &c : n.calls) {
+            std::memcpy(At<BYTE>(c.call), c.bytes, sizeof(c.bytes));
+        }
+    };
+    const auto ours = [](const NameCall &c) { return std::memcmp(At<BYTE>(c.call), c.bytes, 5) != 0; };
+    original();
+    BYTE *const function = At<BYTE>(n.select);
+    const DWORD to = reinterpret_cast<DWORD>(&SelectText) - reinterpret_cast<DWORD>(function + 5);
+    function[0] = 0xe9;
+    std::memcpy(function + 1, &to, 4);
+    // One of them is not as known: that one stays, the others are ours.
+    At<BYTE>(n.calls.back().call)[7] ^= 1;
+    n.attach();
+    bool others = true;
+    for (size_t i = 0; i + 1 < n.calls.size(); ++i) {
+        others = others && ours(n.calls[i]);
+    }
+    check(others && !ours(n.calls.back()), "names: a call that is not as known: it stays, the others are ours");
+    original();
+    n.attach();
+    bool all = !n.calls.empty();
+    for (const NameCall &c : n.calls) {
+        const BYTE *const at = At<BYTE>(c.call);
+        all = all && at[0] == 0xe8 && std::memcmp(at + 5, c.bytes + 5, 3) == 0 && ours(c);
+    }
+    check(all, "names: each call for a player's name: ours, the code after it as it was");
+    const auto taken = [&](const char *language) {
+        for (const NameCall &c : n.calls) {
+            const BYTE *const at = At<BYTE>(c.call);
+            DWORD rel = 0;
+            std::memcpy(&rel, at + 1, 4);
+            *At<const char *>(n.selected) = "";
+            reinterpret_cast<void(__cdecl *)(int, int)>(reinterpret_cast<DWORD>(at) + 5 + rel)(c.group, c.index);
+            if (*At<const char *>(n.selected) != std::string(c.name) + language) {
+                return false;
+            }
+        }
+        return true;
+    };
+    for (const char *lang : {"nl", "english"}) {
+        Start(d, lang);
+        core::lang::change::AttachForTest(game, g_world.base.c_str());
+        check(taken(":en"), "names: one the game copies for a player: the English one, of each list");
+        n.setCity(1, nullptr);
+        check(n.city() == "Athens:en", "names: a city of the game: the English one");
+        n.setCity(-1, "Nieuw Sparta");
+        check(n.city() == "Nieuw Sparta", "names: a city with a name of its own: that name");
+        n.setCity(-1, "01234567890123456789012345678901234567890");
+        check(n.city() == "01234567890123456789012345678901", "names: ... not past its 32 bytes");
+    }
+    // The English file cannot be read: as the game has them.
+    Start(d, "nl");
+    core::lang::change::AttachForTest(game, "test_language_change_none\\");
+    n.setCity(1, nullptr);
+    check(taken(":nl") && n.city() == "Athens:nl", "names: no English file: as the game has them");
 }
 
 // Afterwards: English, and the folder gone.

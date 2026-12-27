@@ -19,6 +19,9 @@
 #               is opened)
 #   test_save_files core/options/save_files: the save window's name rules, the filter, listing a folder, sorting and
 #               dates in Windows' patterns (no DLL; makes and removes test_save_files_tmp\; the Recycle Bin is not used)
+#   test_save_names core/save/file_names and core/save/plain_name: which names a code page has exactly (seven code
+#               pages), the names the game knows other files by, and the English name offered for a city (no DLL; makes
+#               and removes test_save_names_tmp\)
 #   test_svx    core/save/svx and core/save/replace: the larger cities' save file built and read back, every kind of
 #               damage refused, writing through a temporary file with each step made to fail (no DLL; makes and
 #               removes test_svx_tmp\; the Recycle Bin is not used)
@@ -144,15 +147,16 @@
 # below) or background (all the others: they can run while somebody uses the computer). The background tests run in
 # folders of their own (build\<game>\t\<number>\, each with its own copy of the DLL, settings file and log; a failed
 # test's stays, with its output.txt), -Jobs at a time;
-# those that measure time ($runsAlone below) come last, one after another. A window one of them shows is a failure: that
-# test belongs in $showsWindow. The two sets can run at the same time.
+# those that measure time ($runsAlone below) come last, one after another, at normal priority whatever this script's
+# own is (in every set: they measure what the processor gives them, and one checks the priority). A window one of them
+# shows is a failure: that test belongs in $showsWindow. The two sets can run at the same time.
 # -List: only names the tests of the set, one a line, and runs none.
 param([string]$Game = 'emperor', [switch]$Interactive, [string]$GamePath = '',
       [ValidateSet('all', 'screen', 'background')][string]$Set = 'all', [ValidateRange(1, 16)][int]$Jobs = 4,
       [switch]$List)
 $ErrorActionPreference = 'Stop'
 $showsWindow = @('test_emu', 'test_wrap', 'test_background', 'test_affinity') # (test_affinity starts test_emu)
-$runsAlone = @('test_stall', 'test_perf', 'test_scroll')
+$runsAlone = @('test_stall', 'test_perf', 'test_scroll', 'test_env', 'test_camera')
 $startsFirst = @('offline_compare') # (one of its runs takes as long as all the others together: at the end it would be waited for)
 if ($Interactive -and $Set -eq 'background') { throw '-Interactive presses keys and takes the foreground: not with -Set background' }
 if ($Interactive) { $env:YONGLE_TEST_INTERACTIVE = '1' } else { Remove-Item Env:YONGLE_TEST_INTERACTIVE -ErrorAction SilentlyContinue }
@@ -172,6 +176,15 @@ $log = Join-Path $dir 'ddraw_proxy.log'
 $results = @()
 $entries = @() # every test there is, as Run is called for it
 $queue = @()   # those of -Set background, run at the end
+
+# Runs a block with this process at the priority a test needs: a program gets its starter's when it starts, and raised
+# afterwards it would already have looked at it.
+function At-Priority($name, [scriptblock]$block) {
+    $me = Get-Process -Id $PID
+    $was = $me.PriorityClass
+    if ($runsAlone -contains $name) { $me.PriorityClass = 'Normal' }
+    try { & $block } finally { $me.PriorityClass = $was }
+}
 
 # What a test's output says beside its exit code.
 function Read-Output($name, $label, $out) {
@@ -202,7 +215,7 @@ function Run($name, $backend, [string[]]$testArgs, $present = 'display', $extra 
     Set-Content -Path $ini -Value "[video]`r`nbackend = $backend`r`npresent = $present`r`n$extra" -Encoding ascii
     Push-Location $dir
     try {
-        $out = & ".\$name.exe" @testArgs
+        $out = At-Priority $name { & ".\$name.exe" @testArgs }
         $code = $LASTEXITCODE
     } finally { Pop-Location }
     Read-Output $name "$backend/$present" $out
@@ -224,7 +237,7 @@ function Start-Apart($entry, $root) {
                 RedirectStandardOutput = (Join-Path $own 'output.txt'); RedirectStandardError = (Join-Path $own 'errors.txt') }
     $given = @($entry.Arguments | Where-Object { $_ } | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } })
     if ($given.Count) { $start.ArgumentList = $given }
-    $p = Start-Process @start
+    $p = At-Priority $entry.Test { Start-Process @start }
     $null = $p.Handle # (kept open: without it the exit code is lost)
     [pscustomobject]@{ Entry = $entry; Folder = $own; Process = $p; Began = Get-Date; Window = '' }
 }
@@ -315,6 +328,7 @@ Run 'test_options_host' 'emulated' @()
 Run 'test_game_options' 'emulated' @()
 Run 'test_latest_page' 'emulated' @()
 Run 'test_save_files' 'emulated' @()
+Run 'test_save_names' 'emulated' @()
 Run 'test_svx' 'emulated' @()
 Run 'test_save_window' 'emulated' @()
 Run 'test_save_host' 'emulated' @()

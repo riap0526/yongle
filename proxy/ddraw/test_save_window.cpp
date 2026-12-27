@@ -1,9 +1,13 @@
 // Offline test of core/options/save_window (no DLL, no game): the Load / Save / Delete window with a fake painter and
 // made-up files: what is selected at the start, the filter, the name box's rules, clicks, the double click, keys, the
 // sort button, what is drawn (the file's time, a file the game cannot open, a message in place of the title).
+#include "core/lang/convert.h"
 #include "core/options/save_window.h"
+#include "core/save/file_names.h"
 #include "draw_longer.h"
 #include "draw_record.h"
+
+#include <windows.h>
 
 #include <cstdio>
 #include <cstring>
@@ -78,9 +82,7 @@ std::string TimeText(uint64_t written)
 
 sf::Entry File(const char *name, uint64_t written, bool openable = true)
 {
-    sf::Entry e;
-    e.name = name;
-    e.file = std::string(name) + ".sav";
+    sf::Entry e = sf::Named(core::save::file_names::FromAnsi(std::string(name) + ".sav", CP_UTF8), 1000);
     e.written = written;
     e.openable = openable;
     return e;
@@ -116,7 +118,7 @@ co::SaveWindow Make(co::SaveMode mode, const std::string &name = "")
     t.notOpenable = "Can't open";
     w.SetTexts(t);
     w.SetTimeText(&TimeText);
-    w.SetNameRules(sf::ExtraLetters{}, 1252, 20);
+    w.SetNameRules(sf::ExtraLetters{}, 1252, 20, 0);
     w.Open(mode, Files(), sf::Order::Newest, name);
     return w;
 }
@@ -129,7 +131,7 @@ const int kCancelX = co::SaveWindow::kX + co::SaveWindow::kW - 24 - 48;
 const int kActionX = kCancelX - 104;
 const int kSortX = co::SaveWindow::kX + 24 + 80;
 
-// A text too long for its line is cut between two letters, a file's name between two bytes (each byte is a letter there).
+// A text too long for its line is cut between two letters, a file's name (the game's own letters by then) between two bytes.
 void CutTexts()
 {
     std::string accents;
@@ -152,7 +154,8 @@ void CutTexts()
             }
             const std::string cut = o.text.substr(0, o.text.size() - 3);
             const bool note = cut[0] == 't';
-            same = same && ((note ? "t" : "n") + text).compare(0, cut.size(), cut) == 0;
+            const std::string whole = note ? "t" + text : std::string("n") + core::lang::ForGame(text.c_str()).Get();
+            same = same && whole.compare(0, cut.size(), cut) == 0;
             (note ? noteCut : nameCut)[more] = cut.size();
         }
     }
@@ -164,8 +167,8 @@ void Load()
 {
     co::SaveWindow w = Make(co::SaveMode::Load);
     Check(w.RowCount() == 35, "load: every file listed");
-    Check(w.Row(0).name == "v1.2 city" && w.Row(1).name == "autosave_replay", "load: newest first");
-    Check(w.SelectedEntry() && w.SelectedEntry()->name == "autosave_replay",
+    Check(w.Row(0).shownName == "v1.2 city" && w.Row(1).shownName == "autosave_replay", "load: newest first");
+    Check(w.SelectedEntry() && w.SelectedEntry()->shownName == "autosave_replay",
           "load: the newest the game can open is selected (not the one with a '.')");
     w.Key(0x0d, false);
     co::SaveRequest r = w.Take();
@@ -191,7 +194,7 @@ void Load()
     for (char c : std::string("SPA")) {
         w.Char(static_cast<unsigned char>(c));
     }
-    Check(w.RowCount() == 1 && w.Row(0).name == "Sparta" && w.Selected() == 0,
+    Check(w.RowCount() == 1 && w.Row(0).shownName == "Sparta" && w.Selected() == 0,
           "load: typing filters (any case) and selects the first that holds it");
     w.Key(0x08, false);
     w.Key(0x08, false);
@@ -214,14 +217,14 @@ void Load()
     w.MouseDown(kSortX, kButtonsY, 9000);
     w.MouseUp(kSortX, kButtonsY);
     r = w.Take();
-    Check(r.kind == co::SaveRequest::SortChanged && w.Order() == sf::Order::Name && w.Row(0).name == "Athens",
+    Check(r.kind == co::SaveRequest::SortChanged && w.Order() == sf::Order::Name && w.Row(0).shownName == "Athens",
           "the sort button sorts by name and says so");
 }
 
 void Save()
 {
     co::SaveWindow w = Make(co::SaveMode::Save, "Athens");
-    Check(w.BoxText() == "Athens" && w.SelectedEntry() && w.SelectedEntry()->name == "Athens",
+    Check(w.BoxText() == "Athens" && w.SelectedEntry() && w.SelectedEntry()->shownName == "Athens",
           "save: the starting name, and its file selected");
     w.Key(0x0d, false);
     co::SaveRequest r = w.Take();
@@ -271,7 +274,7 @@ void Delete()
     w.MouseDown(kActionX, kButtonsY, 2000);
     w.MouseUp(kActionX, kButtonsY);
     co::SaveRequest r = w.Take();
-    Check(r.kind == co::SaveRequest::Delete && r.name == "v1.2 city.sav",
+    Check(r.kind == co::SaveRequest::Delete && r.real == L"v1.2 city.sav",
           "delete: the Delete button asks to delete the file by its own name (also one the game cannot open)");
     std::vector<sf::Entry> rest = Files();
     rest.erase(rest.begin() + 2);
@@ -283,33 +286,33 @@ void Delete()
 // by the file, never moved to the other one.
 void SameName()
 {
-    auto twin = [](const char *ext) {
-        sf::Entry e = File("Athens", 50);
-        e.file = std::string("Athens") + ext;
+    auto twin = [](const wchar_t *ext) {
+        sf::Entry e = sf::Named(std::wstring(L"Athens") + ext, 50);
+        e.written = 50;
         return e;
     };
-    const std::vector<sf::Entry> both = {twin(".sav"), twin(".svx"), File("Sparta", 10)};
+    const std::vector<sf::Entry> both = {twin(L".sav"), twin(L".svx"), File("Sparta", 10)};
     co::SaveWindow w = Make(co::SaveMode::Load);
     w.SetFiles(both);
-    w.SelectFile("Athens.svx");
-    Check(w.SelectedEntry() && w.SelectedEntry()->file == "Athens.svx", "same name: the .svx selected by its file");
+    w.SelectFile(L"Athens.svx");
+    Check(w.SelectedEntry() && w.SelectedEntry()->real == L"Athens.svx", "same name: the .svx selected by its file");
     w.SetFiles(both);
-    Check(w.SelectedEntry() && w.SelectedEntry()->file == "Athens.svx", "same name: still the .svx after a new list");
+    Check(w.SelectedEntry() && w.SelectedEntry()->real == L"Athens.svx", "same name: still the .svx after a new list");
     w.Char('a');
-    Check(w.SelectedEntry() && w.SelectedEntry()->file == "Athens.svx", "same name: still the .svx after the filter");
+    Check(w.SelectedEntry() && w.SelectedEntry()->real == L"Athens.svx", "same name: still the .svx after the filter");
     w.Key(0x08, false);
     w.MouseDown(kSortX, kButtonsY, 9000);
     w.MouseUp(kSortX, kButtonsY);
-    Check(w.SelectedEntry() && w.SelectedEntry()->file == "Athens.svx", "same name: still the .svx after a sort change");
+    Check(w.SelectedEntry() && w.SelectedEntry()->real == L"Athens.svx", "same name: still the .svx after a sort change");
     // Delete: once the selected file is gone, nothing is selected (not the other file of its name).
     co::SaveWindow d = Make(co::SaveMode::Delete);
     d.SetFiles(both);
-    d.SelectFile("Athens.svx");
+    d.SelectFile(L"Athens.svx");
     d.MouseDown(kActionX, kButtonsY, 2000);
     d.MouseUp(kActionX, kButtonsY);
     const co::SaveRequest r = d.Take();
-    d.SetFiles({twin(".sav"), File("Sparta", 10)});
-    Check(r.kind == co::SaveRequest::Delete && r.name == "Athens.svx" && d.SelectedEntry() == nullptr,
+    d.SetFiles({twin(L".sav"), File("Sparta", 10)});
+    Check(r.kind == co::SaveRequest::Delete && r.real == L"Athens.svx" && d.SelectedEntry() == nullptr,
           "same name: after the .svx is deleted nothing is selected, not the .sav of its name");
 }
 
@@ -465,13 +468,60 @@ public:
     void Pixels(int x, int y, int w, int h, const uint16_t *, int) override { pixels.push_back({x, y, w, h}); }
 };
 
+// A name of letters the game has not: in the box as characters, edited one at a time, given back whole.
+void OtherLetters()
+{
+    const std::wstring own = L"\u5929\u58c7\U0001f3db";
+    const std::string shown = "\xe5\xa4\xa9\xe5\xa3\x87\xf0\x9f\x8f\x9b";
+    sf::Entry e;
+    e.real = own + L".svx";
+    e.shownName = shown;
+    e.shownFile = shown + ".svx";
+    e.gameName = "file-0123abcd";
+    e.gameFile = "file-0123abcd.svx";
+    e.openable = true;
+    co::SaveWindow w;
+    w.SetNameRules(sf::ExtraLetters{}, 950, 20, 100);
+    w.SetClipboard(co::Clipboard{&ClipGet, &ClipSet});
+    w.Open(co::SaveMode::Save, {e}, sf::Order::Newest, shown);
+    Check(w.BoxText() == shown && w.Caret() == 3 && w.Selected() == 0, "other letters: the name whole, a character each");
+    w.Key(VK_RETURN, false);
+    co::SaveRequest r = w.Take();
+    Check(r.kind == co::SaveRequest::Confirm && r.name == "file-0123abcd" && r.shown == shown,
+          "other letters: Save over it: the row's name for the game");
+    w.Key('A', true);
+    w.Key('C', true);
+    Check(g_clip == own, "other letters: copied as they are");
+    w.Key(VK_END, false);
+    w.Key(VK_LEFT, false);
+    w.Key(VK_BACK, false);
+    Check(w.BoxText() == "\xe5\xa4\xa9\xf0\x9f\x8f\x9b" && w.Caret() == 1 && w.Selected() == -1,
+          "other letters: Left and Backspace take one character");
+    w.Key(VK_DELETE, false);
+    w.Char('2');
+    Check(w.BoxText() == "\xe5\xa4\xa9" "2", "other letters: Delete takes one, a letter typed after it");
+    w.Key(VK_RETURN, false);
+    r = w.Take();
+    Check(r.kind == co::SaveRequest::Confirm && r.name.empty() && r.shown == "\xe5\xa4\xa9" "2",
+          "other letters: a new name: the owner's to find the game's for");
+    FakePainter p;
+    w.Draw(p, 0);
+    Check(p.Find("?2") != nullptr, "other letters: drawn as one unknown letter each");
+    w.SetNameRules(sf::ExtraLetters{}, 1252, 20, 0);
+    w.Open(co::SaveMode::Save, {}, sf::Order::Newest, shown);
+    w.Key(VK_RETURN, false);
+    Check((w.Take().kind == co::SaveRequest::None) == (GetACP() != 65001),
+          "other letters: where the game can have no name for it: no Save");
+    g_clip.clear();
+}
+
 void Clipboard()
 {
     constexpr int kCtrlA = 'A', kCtrlC = 'C', kCtrlV = 'V', kCtrlX = 'X', kInsert = 0x2d, kDel = 0x2e, kLeft = 0x25,
                   kRight = 0x27, kBack = 0x08;
     co::SaveWindow w = Make(co::SaveMode::Save, "Athens");
     static const unsigned char kLetters[] = {0xe9, 0}; // the western code page's e acute: typable
-    w.SetNameRules(sf::ExtraLetters{kLetters, 1252}, 1252, 20);
+    w.SetNameRules(sf::ExtraLetters{kLetters, 1252}, 1252, 20, 0);
     w.SetClipboard(co::Clipboard{&ClipGet, &ClipSet});
     g_clip.clear();
     w.Key(kCtrlC, true);
@@ -497,7 +547,7 @@ void Clipboard()
     Check(w.BoxText().empty() && g_clip == L"ZAthens", "clipboard: Ctrl+X cuts");
     g_clip = L" a\tb\nc \x4e2d\x00e9!?d";
     w.Key(kInsert, false, true);
-    Check(w.BoxText() == "abc \xe9!d", "clipboard: Shift+Insert pastes as typed: no leading space, tab, new line, "
+    Check(w.BoxText() == "abc \xc3\xa9!d", "clipboard: Shift+Insert pastes as typed: no leading space, tab, new line, "
                                         "letter the code page lacks or untypable '?'");
     w.Key(kCtrlA, true);
     w.Key(kInsert, true);
@@ -682,6 +732,7 @@ int main()
     ExportTip();
     ExportMessage();
     Clipboard();
+    OtherLetters();
     Preview();
     std::printf("%s (%d failure(s))\n", g_failures ? "FAILED" : "PASSED", g_failures);
     return g_failures ? 1 : 0;

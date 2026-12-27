@@ -4,6 +4,7 @@
 #include "core/diag/guard.h"
 #include "core/hook/site.h"
 #include "core/lang/hooks.h"
+#include "core/lang/originals.h"
 #include "core/lang/setting.h"
 #include "core/log.h"
 #include "core/ui/notice.h"
@@ -80,6 +81,9 @@ void LoadNow(void *p)
     if (r != 1 || *At<DWORD>(m.text) == 0 || *At<DWORD>(m.messages) == 0) {
         load.why = *At<DWORD>(m.text) == 0 ? "its texts could not be loaded" : "its messages could not be loaded";
         return;
+    }
+    if (langText) {
+        originals::Keep(text);
     }
     bool gaps = false;
     const char *langEvents = Redirect(g_game->events, &gaps);
@@ -194,6 +198,7 @@ void Ask()
 void Attach(const Game &game)
 {
     g_game = &game;
+    originals::Attach(game.text, game.memory.text, game.memory.textIndex, "");
     g_forTest = false;
     g_before = setting::Wanted();
     setting::OnChange(&Ask);
@@ -202,6 +207,7 @@ void Attach(const Game &game)
 void AttachForTest(const Game &game, const char *base)
 {
     g_game = &game;
+    originals::Attach(game.text, game.memory.text, game.memory.textIndex, base);
     g_before = setting::Wanted();
     g_base = base;
     g_forTest = true;

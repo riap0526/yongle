@@ -5,6 +5,7 @@
 #include <shellapi.h>
 
 #include "core/lang/strings.h"
+#include "core/save/file_names.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -70,14 +71,16 @@ int CompareNoCase(const std::string &a, const std::string &b)
     return a.size() == b.size() ? 0 : (a.size() < b.size() ? -1 : 1);
 }
 
-bool EqualNoCase(const char *a, const char *b)
+// a file's extension and one of ours (ASCII), ignoring ASCII case.
+bool SameExtension(const wchar_t *a, const char *b)
 {
     for (; *a && *b; ++a, ++b) {
-        if (Lower(*a) != Lower(*b)) {
+        const wchar_t c = *a >= L'A' && *a <= L'Z' ? static_cast<wchar_t>(*a - L'A' + L'a') : *a;
+        if (c != static_cast<wchar_t>(Lower(*b))) {
             return false;
         }
     }
-    return *a == *b;
+    return *a == 0 && *b == 0;
 }
 
 // One field of a date pattern: a run of the same letter.
@@ -154,7 +157,6 @@ bool Typable(unsigned char c, const ExtraLetters &extra, unsigned acp)
 
 bool Openable(const std::string &name, int maxLength)
 {
-    // '?' and '*': a name the ANSI listing could not spell (the file cannot be opened by it).
     return !name.empty() && name.find_first_of(".?*") == std::string::npos && static_cast<int>(name.size()) <= maxLength;
 }
 
@@ -232,35 +234,101 @@ bool Matches(const std::string &name, const std::string &filter)
     return false;
 }
 
-std::vector<Entry> List(const std::string &folder, const char *ext, int maxLength)
+Entry Named(const std::wstring &file, int maxLength)
 {
+    namespace names = core::save::file_names;
+    const size_t dot = file.rfind(L'.');
+    const std::wstring own = file.substr(0, dot);
+    Entry e;
+    e.real = file;
+    e.shownFile = names::Utf8(file);
+    e.shownName = names::Utf8(own);
+    std::string name;
+    if (names::Exact(own, &name) && Openable(name, maxLength)) {
+        e.openable = true;
+        e.gameName = name;
+        e.gameFile = name + (dot == std::wstring::npos ? "" : names::Utf8(file.substr(dot))); // the extension is ASCII
+    }
+    return e;
+}
+
+std::vector<Entry> List(const std::string &folder, const char *ext, int maxLength, bool standIns)
+{
+    namespace names = core::save::file_names;
     std::vector<Entry> out;
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA((folder + "*").c_str(), &fd);
+    std::vector<size_t> others; // the rows that need another name for the game
+    // By their own names: the ANSI functions list a file under another one's name, and stop for good at a name longer
+    // than their 260 bytes.
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((names::Real(folder) + L"*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) {
         return out;
     }
-    const size_t extLen = std::strlen(ext);
     do {
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             continue;
         }
-        const std::string file = fd.cFileName;
+        const std::wstring file = fd.cFileName;
         // The whole extension: after the last '.', so "a.savx" and "a.sav.bak" are not listed.
-        const size_t dot = file.rfind('.');
-        if (dot == std::string::npos || dot == 0 || file.size() - dot != extLen || !EqualNoCase(file.c_str() + dot, ext)) {
+        const size_t dot = file.rfind(L'.');
+        if (dot == std::wstring::npos || dot == 0 || !SameExtension(file.c_str() + dot, ext)) {
             continue;
         }
-        Entry e;
-        e.file = file;
-        e.name = file.substr(0, dot);
+        Entry e = Named(file, maxLength);
+        if (!e.openable && standIns) {
+            others.push_back(out.size());
+            names::StandIn(folder, file.substr(0, dot));
+        }
         e.written = (static_cast<uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
         e.size = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
-        e.openable = Openable(e.name, maxLength);
-        out.push_back(e);
-    } while (FindNextFileA(h, &fd));
+        out.push_back(std::move(e));
+    } while (FindNextFileW(h, &fd));
     FindClose(h);
+    // Once every file is seen: only now is it known that no two have the same one.
+    for (const size_t i : others) {
+        Entry &e = out[i];
+        const size_t dot = e.real.rfind(L'.');
+        e.gameName = names::StandIn(folder, e.real.substr(0, dot));
+        e.openable = !e.gameName.empty();
+        e.gameFile = e.openable ? e.gameName + names::Utf8(e.real.substr(dot)) : "";
+    }
     return out;
+}
+
+namespace {
+// A letter no file's name has (the box takes none, but the path is made from the name as it is).
+bool NoFile(const std::wstring &name)
+{
+    return name.empty() || name.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos;
+}
+} // namespace
+
+bool Nameable(const std::string &name, int maxLength, int standInRoom)
+{
+    namespace names = core::save::file_names;
+    const std::wstring own = names::FromAnsi(name, CP_UTF8);
+    std::string game;
+    if (NoFile(own)) {
+        return false;
+    }
+    if (names::Exact(own, &game) && Openable(game, maxLength)) {
+        return !names::IsStandIn(game);
+    }
+    return maxLength > 0 && static_cast<int>(own.size()) <= standInRoom;
+}
+
+std::string GameName(const std::string &folder, const std::string &name, int maxLength, bool standIns)
+{
+    namespace names = core::save::file_names;
+    const std::wstring own = names::FromAnsi(name, CP_UTF8);
+    std::string game;
+    if (NoFile(own)) {
+        return std::string();
+    }
+    if (names::Exact(own, &game) && Openable(game, maxLength)) {
+        return names::IsStandIn(game) ? std::string() : game;
+    }
+    return standIns && maxLength > 0 ? names::StandIn(folder, own) : std::string();
 }
 
 void Sort(std::vector<Entry> &entries, Order order)
@@ -269,7 +337,7 @@ void Sort(std::vector<Entry> &entries, Order order)
         if (order == Order::Newest && a.written != b.written) {
             return a.written > b.written;
         }
-        return CompareNoCase(a.name, b.name) < 0;
+        return CompareNoCase(a.shownName, b.shownName) < 0;
     });
 }
 
@@ -367,21 +435,16 @@ std::string FormatFileTime(uint64_t written)
     return FormatTime(st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, date, time);
 }
 
-Removed ToRecycleBin(const std::string &path)
+Removed ToRecycleBin(const std::wstring &path)
 {
-    // The game's paths are relative and in the ANSI code page: the full wide path, ending in two zeros.
-    wchar_t wide[MAX_PATH];
-    if (MultiByteToWideChar(CP_ACP, 0, path.c_str(), -1, wide, MAX_PATH) == 0) {
-        return Removed::Failed;
-    }
+    // The paths are relative to the game's folder: the full path, ending in two zeros.
     wchar_t full[MAX_PATH + 2] = {};
-    const DWORD n = GetFullPathNameW(wide, MAX_PATH, full, nullptr);
+    const DWORD n = path.empty() ? 0 : GetFullPathNameW(path.c_str(), MAX_PATH, full, nullptr);
     if (n == 0 || n >= MAX_PATH) {
         return Removed::Failed;
     }
     full[n] = full[n + 1] = L'\0';
-    // One existing file only: '?' and '*' are wildcards to the shell (a name the ANSI listing could not spell comes
-    // with '?'), so such a path could take other files with it.
+    // One existing file only: '?' and '*' are wildcards to the shell, so such a path could take other files with it.
     if (std::wcspbrk(full, L"?*") != nullptr) {
         return Removed::Failed;
     }
@@ -420,11 +483,9 @@ void LoadRecycleBinAhead(const std::string &folder)
         CloseHandle(g_aheadThread);
         g_aheadThread = nullptr;
     }
-    wchar_t wide[MAX_PATH], full[MAX_PATH];
-    if (MultiByteToWideChar(CP_ACP, 0, (folder + "recycle_bin.tmp").c_str(), -1, wide, MAX_PATH) == 0) {
-        return;
-    }
-    const DWORD n = GetFullPathNameW(wide, MAX_PATH, full, nullptr); // the thread must not depend on the folder
+    wchar_t full[MAX_PATH];
+    const DWORD n = GetFullPathNameW(core::save::file_names::Real(folder + "recycle_bin.tmp").c_str(), MAX_PATH, full,
+                                     nullptr); // the thread must not depend on the folder
     if (n == 0 || n >= MAX_PATH || std::wcspbrk(full, L"?*") != nullptr) {
         return;
     }

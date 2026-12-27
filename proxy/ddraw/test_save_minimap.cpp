@@ -205,7 +205,7 @@ File Write(const char *name, const char *text)
 
 pl::State Ask(const File &f, unsigned now, std::shared_ptr<pl::Done> *d)
 {
-    pl::Want(f.path, f.written, f.size, now);
+    pl::Want(std::wstring(f.path.begin(), f.path.end()), f.written, f.size, now); // ASCII
     return pl::Get(now, d);
 }
 
@@ -241,7 +241,7 @@ void Loader()
           "loader: a file another program has open is read");
     CloseHandle(h);
     Check(DeleteFileA(held.path.c_str()) != 0, "loader: and can be deleted after (not kept open)");
-    pl::Want(std::string(), 0, 0, 6000);
+    pl::Want(std::wstring(), 0, 0, 6000);
     Check(pl::Get(6000, &d) == pl::State::Nothing, "loader: no file selected: nothing");
 
     // Eight kept: nine files read, the first is read again.

@@ -42,6 +42,10 @@
 //   the city: a file refused there is "not there" for the game, which goes to the campaign menu without a word; the
 //   save window's part says why (TakeNoCity).
 //
+// A file whose own name the game cannot have (core/save/file_names, StandIn) is ours to read and write: the game gets
+//   its ".sav" as a copy, "<name>.sav.part", as it gets the game's save in a ".svx". Without our reader or writer such
+//   a file is not read, and nothing is saved under such a name.
+//
 // The other places that look for a save by the game's name find ours too: the file dialog's two looks (0x401a58,
 // 0x401b09), the lost mission's (0x42f456), the campaign menu's Resume (0x5166a3) and Load (0x516660), and the command
 // line's "/sg=<file>" (0x474fbb, 0x474fd8): a ".svx" named there is read itself, a ".sav" as any other name. Deleting a
@@ -78,6 +82,8 @@ bool On();
 
 // On and not switched off: files of ours are read as well as kept from the game.
 bool Reading();
+// As things are now, files known to the game by a name that stands for them are read and written.
+bool StandIns();
 // The save window lists files of ours: whatever the player picks is read or refused with its reason (also while Reading()
 // is false: start the game again).
 bool Lists();
@@ -158,6 +164,7 @@ bool ExportCheckRun(ExportFile_fn exportFile, bool first, ExportRun *out, char *
 const Detour *Detours(int *count);
 const Site *const *SitesForTest(int *count); // every place Attach checks before it changes anything
 void SetForTest(bool on, bool larger, bool writable); // as Attach would, and the feature on again after a fault
+void SaveHookMissingForTest();                        // as when Attach could not hook the game's save
 void ReadingOffForTest();      // as after a fault
 bool PatchLooks(bool reads);   // the part of Attach that changes the calls (reads false: a hook is missing)
 int MissionBeginForTest(DWORD caller);

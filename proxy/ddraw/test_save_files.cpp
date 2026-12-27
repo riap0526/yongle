@@ -2,6 +2,7 @@
 // listing a folder (makes and removes test_save_files_tmp\), sorting and the date in a user's Windows patterns. The
 // Recycle Bin is not used (the test would fill the user's); only a file that is not there is tried.
 #include "core/options/save_files.h"
+#include "core/save/file_names.h"
 
 #include <windows.h>
 
@@ -105,24 +106,26 @@ void Listing()
     Touch(dir + "backup.sav.bak", 1);
     Touch(dir + ".sav", 1);
     Touch(dir + std::string(51, 'L') + ".sav", 60);
-    auto list = sf::List(dir, ".sav", 50);
+    auto list = sf::List(dir, ".sav", 50, false);
     Check(list.size() == 5, "list: the .sav files only (not .savx, .sav.bak, \".sav\" or a folder)");
     sf::Sort(list, sf::Order::Newest);
-    const bool newest = list.size() == 5 && list[0].name == "autosave_replay" && list[1].name == "v1.2 city" &&
-                        list[2].name == "Athens" && list[3].name == "bravo" && list[4].name == std::string(51, 'L');
+    const bool newest = list.size() == 5 && list[0].shownName == "autosave_replay" && list[1].shownName == "v1.2 city" &&
+                        list[2].shownName == "Athens" && list[3].shownName == "bravo" && list[4].shownName == std::string(51, 'L');
     Check(newest, "sort newest first; the same time by name, ignoring case");
-    Check(list.size() == 5 && list[0].file == "autosave_replay.SAV", "the file's own name is kept (any case)");
+    Check(list.size() == 5 && list[0].real == L"autosave_replay.SAV" &&
+              list[0].shownFile == "autosave_replay.SAV" && list[0].gameFile == "autosave_replay.SAV" &&
+              list[0].gameName == "autosave_replay", "the file's own name is kept (any case)");
     sf::Sort(list, sf::Order::Name);
-    const bool byName = list.size() == 5 && list[0].name == "Athens" && list[1].name == "autosave_replay" &&
-                        list[2].name == "bravo";
+    const bool byName = list.size() == 5 && list[0].shownName == "Athens" && list[1].shownName == "autosave_replay" &&
+                        list[2].shownName == "bravo";
     Check(byName, "sort by name, ignoring case");
     bool open = true;
     for (const auto &e : list) {
-        const bool want = !(e.name == "v1.2 city" || e.name.size() == 51);
-        open = open && e.openable == want;
+        const bool want = !(e.shownName == "v1.2 city" || e.shownName.size() == 51);
+        open = open && e.openable == want && e.gameName == (want ? e.shownName : "") && e.gameFile.empty() != want;
     }
     Check(open, "the names with a '.' or too long are listed but not openable");
-    Check(sf::List("test_save_files_missing\\", ".sav", 50).empty(), "a folder that is not there: nothing");
+    Check(sf::List("test_save_files_missing\\", ".sav", 50, true).empty(), "a folder that is not there: nothing");
     for (const char *f : {"Athens.sav", "autosave_replay.SAV", "v1.2 city.sav", "bravo.sav", "other.savx",
                           "backup.sav.bak", ".sav"}) {
         DeleteFileA((dir + f).c_str());
@@ -130,6 +133,74 @@ void Listing()
     DeleteFileA((dir + std::string(51, 'L') + ".sav").c_str());
     RemoveDirectoryA("test_save_files_tmp\\folder.sav");
     RemoveDirectoryA("test_save_files_tmp");
+}
+
+// Files as Windows really has them: two that the ANSI functions may list under one name, one of the ANSI code page's own
+// letters, and one whose name those functions cannot hold at all.
+void RealNames()
+{
+    const std::wstring dir = L"test_save_files_real\\";
+    CreateDirectoryW(L"test_save_files_real", nullptr);
+    const std::wstring grave = L"\u00c0thens.sav", temple = L"\u5929\u58c7.sav", thai = L"\u0e01.sav";
+    const std::wstring lengthy = std::wstring(140, L'\u5929') + L".sav"; // 280 bytes in a code page of two a letter
+    const std::wstring names[] = {grave, L"Athens.sav", lengthy, temple, thai, L"Zakros.sav"};
+    for (const std::wstring &n : names) {
+        CloseHandle(CreateFileW((dir + n).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
+    }
+    const auto list = sf::List("test_save_files_real\\", ".sav", 50, false);
+    auto find = [&](const std::wstring &n) {
+        const sf::Entry *found = nullptr;
+        for (const auto &e : list) {
+            found = e.real == n ? &e : found;
+        }
+        return found;
+    };
+    bool all = list.size() == 6, given = true;
+    for (const std::wstring &n : names) {
+        const sf::Entry *e = find(n);
+        all = all && e;
+        // The game's name of a file, read as Windows reads it, is that file's; else the game is given none.
+        given = given && e && e->openable == !e->gameFile.empty() && (!e->openable || core::save::file_names::Real(e->gameFile) == n);
+    }
+    Check(all, "real names: every file listed, also after one of 140 Chinese letters");
+    Check(given, "real names: the name for the game is that very file's, or none");
+    std::string grave1;
+    const sf::Entry *a = find(L"Athens.sav"), *g = find(grave), *t = find(thai);
+    Check(a && a->openable && a->gameFile == "Athens.sav" && a->shownFile == "Athens.sav", "real names: Athens is Athens");
+    Check(g && g->gameFile != "Athens.sav" && g->shownName == "\xc3\x80thens" &&
+              g->openable == core::save::file_names::Exact(L"\u00c0thens", &grave1),
+          "real names: one with a mark is not Athens; for the game only where the code page has it");
+    Check(t && t->openable == (GetACP() == 65001 || GetACP() == 874), "real names: a letter the code page has not: not for the game");
+    // With names that stand for the others: every file can be opened, and its name for the game is that very file's.
+    namespace fn = core::save::file_names;
+    const auto full = sf::List("test_save_files_real\\", ".sav", 50, true);
+    bool every = full.size() == 6, same = true;
+    for (const auto &e : full) {
+        every = every && e.openable && fn::Real("test_save_files_real\\" + e.gameFile) == dir + e.real;
+        for (const auto &was : list) {
+            same = same && (was.real != e.real || !was.openable || was.gameFile == e.gameFile);
+        }
+    }
+    Check(every, "real names: with names that stand for them, every file has one, and it is that file's");
+    Check(same, "real names: ... a file the game can name keeps its own");
+    const std::string there = "test_save_files_real\\";
+    const std::string thaiGame = sf::GameName(there, "\xe0\xb8\x81", 50, true);
+    Check(!thaiGame.empty() && fn::Real(there + thaiGame + ".sav") == dir + thai && sf::GameName(there, "Athens", 50, true) == "Athens",
+          "name for the game: the file's own, or the one that stands for it");
+    Check(sf::GameName(there, "\xe0\xb8\x81", 50, false).empty() == !(GetACP() == 65001 || GetACP() == 874),
+          "name for the game: none where none may stand for it");
+    Check(sf::GameName(there, "file-0123abcd", 50, true).empty() && !sf::Nameable("file-0123abcd", 50, 100),
+          "name for the game: not one that looks like ours");
+    Check(sf::Nameable("Athens", 50, 0) && !sf::Nameable("", 50, 100) && !sf::Nameable("Athens", 0, 100) &&
+              sf::Nameable("\xe0\xb8\x81", 50, 1) &&
+              sf::Nameable("\xe0\xb8\x81\xe0\xb8\x81", 50, 1) == (GetACP() == 65001 || GetACP() == 874) &&
+              !sf::Nameable("a/\xe0\xb8\x81", 50, 100) && !sf::Nameable("a?", 50, 100) &&
+              !sf::Nameable("..\\a", 50, 100) && sf::GameName(there, "..\\a", 50, true).empty(),
+          "name for the game: whether there can be one");
+    for (const std::wstring &n : names) {
+        DeleteFileW((dir + n).c_str());
+    }
+    Check(RemoveDirectoryW(L"test_save_files_real") != 0, "real names: nothing left");
 }
 
 void Dates()
@@ -150,16 +221,16 @@ void Dates()
 
 void Recycle()
 {
-    Check(sf::ToRecycleBin("test_save_files_missing.sav") == sf::Removed::Failed,
+    Check(sf::ToRecycleBin(L"test_save_files_missing.sav") == sf::Removed::Failed,
           "recycle: a file that is not there: failed, nothing deleted");
     CreateDirectoryA("test_save_files_dir.sav", nullptr);
-    Check(sf::ToRecycleBin("test_save_files_dir.sav") == sf::Removed::Failed, "recycle: a folder: failed, not deleted");
+    Check(sf::ToRecycleBin(L"test_save_files_dir.sav") == sf::Removed::Failed, "recycle: a folder: failed, not deleted");
     RemoveDirectoryA("test_save_files_dir.sav");
     HANDLE h = CreateFileA("test_save_files_a1.sav", GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     CloseHandle(h);
-    Check(sf::ToRecycleBin("test_save_files_a?.sav") == sf::Removed::Failed &&
+    Check(sf::ToRecycleBin(L"test_save_files_a?.sav") == sf::Removed::Failed &&
               GetFileAttributesA("test_save_files_a1.sav") != INVALID_FILE_ATTRIBUTES,
-          "recycle: a wildcard ('?' from the ANSI listing) is refused; the file it matches stays");
+          "recycle: a wildcard is refused; the file it matches stays");
     DeleteFileA("test_save_files_a1.sav");
     Check(!sf::Openable("caf?", 50) && !sf::Openable("a*", 50), "not openable: '?' or '*' (a name the listing could not spell)");
 }
@@ -199,9 +270,10 @@ void RecycleBinAhead()
 void RecycleForReal()
 {
     const char *f = "test_save_files_recycle.sav";
+    const wchar_t *wide = L"test_save_files_recycle.sav";
     HANDLE h = CreateFileA(f, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     CloseHandle(h);
-    const sf::Removed r = sf::ToRecycleBin(f);
+    const sf::Removed r = sf::ToRecycleBin(wide);
     Check(r == sf::Removed::Recycled && GetFileAttributesA(f) == INVALID_FILE_ATTRIBUTES,
           "recycle (--recycle): a relative path goes into the Recycle Bin");
     DeleteFileA(f);
@@ -213,6 +285,7 @@ int main(int argc, char **argv)
 {
     Rules();
     Listing();
+    RealNames();
     Dates();
     Recycle();
     RecycleBinAhead();

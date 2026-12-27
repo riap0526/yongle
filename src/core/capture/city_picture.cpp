@@ -14,6 +14,7 @@
 #include "core/display/city_strips.h"
 #include "core/display/virtual_display.h"
 #include "core/log.h"
+#include "core/save/plain_name.h"
 #include "core/scroll/picture.h"
 #include "core/settings/settings.h"
 #include "core/ui/hotkey.h"
@@ -25,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace core::capture::city_picture {
 
@@ -67,8 +69,8 @@ void Warn(const core::lang::Str &text)
 
 std::atomic<int> g_saving{0}; // the kind being written (Kind), for the message when it is done
 
-// The file names' first part: the player's city as the game names it, letters and digits kept, '-' for anything else
-// between them; "city" when there is no city or no usable name.
+// The file names' first part: the player's city in English letters (core/save/plain_name), letters and digits kept, '-'
+// for anything else between them; "city" when there is no city or no usable name.
 void CityStem(char *out, std::size_t size)
 {
     std::snprintf(out, size, "city");
@@ -76,11 +78,17 @@ void CityStem(char *out, std::size_t size)
     if (!name) {
         return; // logged by the game layer
     }
+    const char *const own = reinterpret_cast<const char *>(name);
+    const std::string city(own, strnlen(own, kNameBytes));
+    std::string plain = core::save::plain_name::Plain(city);
+    if (plain == core::save::plain_name::kCity && plain != city) {
+        plain.clear(); // not the city's name
+    }
     char stem[33];
     std::size_t n = 0;
     bool gap = false;
-    for (int i = 0; i < kNameBytes && name[i] != 0 && n + 2 < sizeof(stem); ++i) {
-        const unsigned char c = name[i];
+    for (std::size_t i = 0; i < plain.size() && n + 2 < sizeof(stem); ++i) {
+        const char c = plain[i];
         const bool keep = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
         if (!keep) {
             gap = n > 0;
@@ -90,7 +98,7 @@ void CityStem(char *out, std::size_t size)
             stem[n++] = '-';
             gap = false;
         }
-        stem[n++] = static_cast<char>(c);
+        stem[n++] = c;
     }
     stem[n] = 0;
     if (n == 0) {

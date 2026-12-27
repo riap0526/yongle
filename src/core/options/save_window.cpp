@@ -1,7 +1,10 @@
 #include "core/options/save_window.h"
 
+#include "core/lang/cjk/utf8.h"
+#include "core/lang/convert.h"
 #include "core/lang/strings.h"
 #include "core/options/fit.h"
+#include "core/save/file_names.h"
 
 #include <algorithm>
 #include <cstring>
@@ -70,6 +73,38 @@ bool SameName(const std::string &a, const std::string &b)
         }
     }
     return true;
+}
+
+std::u32string Characters(const std::string &utf8)
+{
+    std::u32string out;
+    for (size_t at = 0; at < utf8.size();) {
+        const core::lang::cjk::Decoded d = core::lang::cjk::Decode(utf8, at);
+        out += d.character == core::lang::cjk::kBadByte || d.character == core::lang::cjk::kCutOff ? U'\ufffd' : d.character;
+        at += static_cast<size_t>(d.bytes);
+    }
+    return out;
+}
+
+std::wstring Wide(const std::u32string &text)
+{
+    std::wstring out;
+    for (const char32_t c : text) {
+        if (c >= 0x10000) {
+            out += static_cast<wchar_t>(0xd800 + ((c - 0x10000) >> 10));
+            out += static_cast<wchar_t>(0xdc00 + ((c - 0x10000) & 0x3ff));
+        }
+        else {
+            out += static_cast<wchar_t>(c);
+        }
+    }
+    return out;
+}
+
+// A file's own name (UTF-8) for Painter::NameText: the letters the game's fonts have, '?' for each of the others.
+std::string Drawn(const std::string &name)
+{
+    return core::lang::ForGame(name.c_str()).Get();
 }
 
 // The text in lines no wider than the width, broken at spaces (a word wider than that is cut with "...").
@@ -157,8 +192,19 @@ int SaveWindow::VisibleRows()
     return (kListH - 16) / kRowH;
 }
 
-void SaveWindow::SetNameRules(const sf::ExtraLetters &extra, unsigned acp, int maxLength)
+std::string SaveWindow::Part(size_t from, size_t to) const
 {
+    return core::save::file_names::Utf8(Wide(box_.substr(from, to - from)));
+}
+
+std::string SaveWindow::BoxText() const
+{
+    return Part(0, box_.size());
+}
+
+void SaveWindow::SetNameRules(const sf::ExtraLetters &extra, unsigned acp, int maxLength, int standInRoom)
+{
+    standInRoom_ = standInRoom;
     extra_ = extra;
     acp_ = acp;
     maxLength_ = maxLength;
@@ -170,7 +216,7 @@ void SaveWindow::Open(SaveMode mode, std::vector<sf::Entry> files, sf::Order ord
     order_ = order;
     files_ = std::move(files);
     sf::Sort(files_, order_);
-    box_ = mode == SaveMode::Save ? name.substr(0, static_cast<size_t>(std::max(0, maxLength_))) : std::string();
+    box_ = mode == SaveMode::Save ? Characters(name) : std::u32string();
     caret_ = box_.size();
     Deselect();
     preview_ = SavePreview{};
@@ -199,18 +245,28 @@ void SaveWindow::Open(SaveMode mode, std::vector<sf::Entry> files, sf::Order ord
 
 void SaveWindow::SetFiles(std::vector<sf::Entry> files)
 {
-    const sf::Entry *was = SelectedEntry();
-    const std::string file = was ? was->file : std::string(); // the file: two extensions can share a name
+    const std::wstring was = SelectedReal();
     files_ = std::move(files);
     sf::Sort(files_, order_);
     Refilter();
+    SelectReal(was);
+    SetFirst(first_);
+}
+
+std::wstring SaveWindow::SelectedReal() const
+{
+    const sf::Entry *e = SelectedEntry();
+    return e ? e->real : std::wstring();
+}
+
+void SaveWindow::SelectReal(const std::wstring &real)
+{
     selected_ = -1;
     for (int i = 0; i < RowCount(); ++i) {
-        if (!file.empty() && Row(i).file == file) {
+        if (!real.empty() && Row(i).real == real) {
             selected_ = i;
         }
     }
-    SetFirst(first_);
 }
 
 const sf::Entry *SaveWindow::SelectedEntry() const
@@ -221,9 +277,9 @@ const sf::Entry *SaveWindow::SelectedEntry() const
 void SaveWindow::Refilter()
 {
     shown_.clear();
-    const bool filter = mode_ != SaveMode::Save;
+    const std::string filter = mode_ == SaveMode::Save ? std::string() : BoxText();
     for (size_t i = 0; i < files_.size(); ++i) {
-        if (!filter || sf::Matches(files_[i].name, box_)) {
+        if (sf::Matches(files_[i].shownName, filter)) {
             shown_.push_back(static_cast<int>(i));
         }
     }
@@ -235,7 +291,7 @@ void SaveWindow::Select(int row)
     if (selected_ >= 0) {
         ScrollTo(selected_);
         if (mode_ == SaveMode::Save && Row(selected_).openable) { // a file to save over: its name in the box
-            box_ = Row(selected_).name;
+            box_ = Characters(Row(selected_).shownName);
             caret_ = box_.size();
             Deselect();
         }
@@ -246,23 +302,18 @@ void SaveWindow::Edit()
 {
     if (mode_ == SaveMode::Save) {
         selected_ = -1; // the file of that name, if there is one (saving over it asks first, as the game does)
+        const std::string name = BoxText();
         for (int i = 0; i < RowCount(); ++i) {
-            if (SameName(Row(i).name, box_)) {
+            if (SameName(Row(i).shownName, name)) {
                 selected_ = i;
                 ScrollTo(i);
             }
         }
         return;
     }
-    const sf::Entry *was = SelectedEntry();
-    const std::string file = was ? was->file : std::string(); // the file: two extensions can share a name
+    const std::wstring was = SelectedReal();
     Refilter();
-    selected_ = -1;
-    for (int i = 0; i < RowCount(); ++i) {
-        if (!file.empty() && Row(i).file == file) {
-            selected_ = i;
-        }
-    }
+    SelectReal(was);
     if (selected_ < 0 && !box_.empty() && RowCount() > 0 && mode_ == SaveMode::Load) {
         selected_ = 0; // the first that holds the filter
     }
@@ -290,10 +341,10 @@ void SaveWindow::ShowFrom(int first)
     }
 }
 
-void SaveWindow::SelectFile(const std::string &file)
+void SaveWindow::SelectFile(const std::wstring &real)
 {
     for (int i = 0; i < RowCount(); ++i) {
-        if (Row(i).file == file) {
+        if (Row(i).real == real) {
             Select(i);
             return;
         }
@@ -366,7 +417,7 @@ bool SaveWindow::ActionEnabled() const
     switch (mode_) {
     case SaveMode::Load: return e != nullptr && e->openable;
     case SaveMode::Delete: return e != nullptr;
-    case SaveMode::Save: return sf::Openable(box_, maxLength_) && (e == nullptr || e->openable);
+    case SaveMode::Save: return sf::Nameable(BoxText(), maxLength_, standInRoom_) && (e == nullptr || e->openable);
     }
     return false;
 }
@@ -381,16 +432,23 @@ void SaveWindow::DoExport()
     if (!ExportShown() || !export_.enabled) {
         return;
     }
-    Request(SaveRequest::Export, SelectedEntry()->name);
-    request_.file = SelectedEntry()->file;
+    RequestFile(SaveRequest::Export);
 }
 
-void SaveWindow::Request(SaveRequest::Kind kind, std::string name)
+void SaveWindow::Request(SaveRequest::Kind kind)
 {
+    request_ = SaveRequest{};
     request_.kind = kind;
     request_.mode = mode_;
-    request_.name = std::move(name);
-    request_.file.clear();
+}
+
+void SaveWindow::RequestFile(SaveRequest::Kind kind)
+{
+    Request(kind);
+    const sf::Entry &e = *SelectedEntry();
+    request_.name = e.gameName;
+    request_.file = e.gameFile;
+    request_.real = e.real;
 }
 
 void SaveWindow::DoAction()
@@ -399,28 +457,25 @@ void SaveWindow::DoAction()
         return;
     }
     switch (mode_) {
-    case SaveMode::Load:
-        Request(SaveRequest::Confirm, SelectedEntry()->name);
-        request_.file = SelectedEntry()->file;
+    case SaveMode::Load: RequestFile(SaveRequest::Confirm); break;
+    case SaveMode::Save:
+        Request(SaveRequest::Confirm);
+        request_.shown = BoxText();
+        if (const sf::Entry *e = SelectedEntry(); e && e->shownName == request_.shown) {
+            request_.name = e->gameName;
+        }
         break;
-    case SaveMode::Save: Request(SaveRequest::Confirm, box_); break;
-    case SaveMode::Delete: Request(SaveRequest::Delete, SelectedEntry()->file); break;
+    case SaveMode::Delete: RequestFile(SaveRequest::Delete); break;
     }
 }
 
 void SaveWindow::ToggleSort()
 {
-    const sf::Entry *was = SelectedEntry();
-    const std::string file = was ? was->file : std::string(); // the file: two extensions can share a name
+    const std::wstring was = SelectedReal();
     order_ = order_ == sf::Order::Newest ? sf::Order::Name : sf::Order::Newest;
     sf::Sort(files_, order_);
     Refilter();
-    selected_ = -1;
-    for (int i = 0; i < RowCount(); ++i) {
-        if (!file.empty() && Row(i).file == file) {
-            selected_ = i;
-        }
-    }
+    SelectReal(was);
     SetFirst(0);
     if (selected_ >= 0) {
         ScrollTo(selected_);
@@ -632,8 +687,7 @@ void SaveWindow::Copy()
         return;
     }
     const size_t to = std::min(selTo_, box_.size()), from = std::min(selFrom_, to);
-    const std::string part = box_.substr(from, to - from);
-    clipboard_.set(sf::Widen(part, acp_));
+    clipboard_.set(Wide(box_.substr(from, to - from)));
 }
 
 void SaveWindow::Paste()
@@ -648,19 +702,26 @@ void SaveWindow::Paste()
     const bool erased = EraseSelection();
     const std::string typed = sf::Narrow(text, acp_);
     size_t added = 0;
-    for (const char ch : typed) {
-        const unsigned char c = static_cast<unsigned char>(ch);
-        if (!sf::Typable(c, extra_, acp_) || static_cast<int>(box_.size()) >= maxLength_ ||
-            (c == ' ' && box_.empty())) {
-            continue; // as a typed character: not typable, too long, or a space at the start
-        }
-        box_.insert(caret_, 1, ch);
-        ++caret_;
-        ++added;
+    for (const char ch : typed) { // each as a typed character
+        added += Insert(static_cast<unsigned char>(ch)) ? 1 : 0;
     }
     if (erased || added > 0) {
         Edit();
     }
+}
+
+bool SaveWindow::Insert(unsigned char c)
+{
+    if (!sf::Typable(c, extra_, acp_) || static_cast<int>(box_.size()) >= maxLength_ || (c == ' ' && box_.empty())) {
+        return false; // not typable, too long, or a name that would start with a space
+    }
+    const std::wstring wide = core::save::file_names::FromAnsi(std::string(1, static_cast<char>(c)), acp_);
+    if (wide.size() != 1) {
+        return false;
+    }
+    box_.insert(caret_, 1, static_cast<char32_t>(wide[0]));
+    ++caret_;
+    return true;
 }
 
 void SaveWindow::Char(unsigned char c)
@@ -669,16 +730,13 @@ void SaveWindow::Char(unsigned char c)
         return; // also Ctrl+A, C, V, X's own characters (0x01, 0x03, 0x16, 0x18)
     }
     const bool erased = EraseSelection();
-    if (static_cast<int>(box_.size()) >= maxLength_ || (c == ' ' && box_.empty())) {
-        if (erased) {
-            Edit();
-        }
-        return; // too long, or a name that would start with a space
+    if (Insert(c)) {
+        ClearMessages();
+        Edit();
     }
-    ClearMessages();
-    box_.insert(caret_, 1, static_cast<char>(c));
-    ++caret_;
-    Edit();
+    else if (erased) {
+        Edit();
+    }
 }
 
 void SaveWindow::ClearMessages()
@@ -707,26 +765,26 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
         }
     }
     else {
+        const auto wide = [&](size_t a, size_t b) { return p.NameTextWidth(Drawn(Part(a, b)).c_str(), Font::Label); };
         // What is in view: from the start, or so that the caret is at the right end when the text is longer.
-        size_t from = 0;
-        while (from < caret_ && p.NameTextWidth(box_.substr(from, caret_ - from).c_str(), Font::Label) > inner - 4) {
+        size_t from = 0, to = box_.size();
+        while (from < caret_ && wide(from, caret_) > inner - 4) {
             ++from;
         }
-        std::string view = box_.substr(from);
-        while (!view.empty() && p.NameTextWidth(view.c_str(), Font::Label) > inner) {
-            view.pop_back();
+        while (to > from && wide(from, to) > inner) {
+            --to;
         }
         if (HasSelection()) { // the selected part of what is in view, highlighted under the letters
-            const size_t s0 = std::clamp(selFrom_, from, from + view.size());
-            const size_t s1 = std::clamp(selTo_, from, from + view.size());
+            const size_t s0 = std::clamp(selFrom_, from, to);
+            const size_t s1 = std::clamp(selTo_, from, to);
             if (s1 > s0) {
-                const int x0 = p.NameTextWidth(box_.substr(from, s0 - from).c_str(), Font::Label);
-                const int x1 = p.NameTextWidth(box_.substr(from, s1 - from).c_str(), Font::Label);
+                const int x0 = wide(from, s0);
+                const int x1 = wide(from, s1);
                 p.Selection(bx + 11 + x0, kBoxY + 7, x1 - x0 + 2, 18);
             }
         }
-        p.NameText(view.c_str(), bx + 12, kBoxY + 10, Font::Label);
-        const int cx = bx + 12 + p.NameTextWidth(box_.substr(from, caret_ - from).c_str(), Font::Label) + 1;
+        p.NameText(Drawn(Part(from, to)).c_str(), bx + 12, kBoxY + 10, Font::Label);
+        const int cx = bx + 12 + wide(from, caret_) + 1;
         if (caretOn) {
             p.Caret(cx, kBoxY + 10, Font::Label);
         }
@@ -752,7 +810,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
         else if (hover_.hit == Hit::Row && hover_.row == row) {
             f = Font::Accent;
         }
-        p.NameText(Fit(p, e.file, kListW - 24, f, true).c_str(), kListX + 12, ry + 4, f);
+        p.NameText(Fit(p, Drawn(e.shownFile), kListW - 24, f, true).c_str(), kListX + 12, ry + 4, f);
     }
     p.Inset(kScrollX, kListY, kScrollW, kListH);
     auto state = [&](Hit h) {
@@ -778,7 +836,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
         }
     };
     if (e) {
-        centred(e->file, ry + 16, Font::Gold, true);
+        centred(Drawn(e->shownFile), ry + 16, Font::Gold, true);
         if (timeText_) {
             centred(core::lang::FormatPattern(texts_.saved, timeText_(e->written)), ry + (save ? 38 : 40), Font::Normal,
                     false);

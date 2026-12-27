@@ -5,9 +5,11 @@
 //
 // Why the rules are what they are: the game opens a save by a path it builds in a 100-byte buffer ("save\" + player
 // + "\" + name + ".sav" + the ending zero) and cuts a listed name at its first '.', so a name with a '.' or one too
-// long for that buffer would make the game read or overwrite another file. Such files are listed but not offered to
-// the game. The game's file functions are the ANSI ones: letters beyond ASCII are taken only where the Windows ANSI
-// code page is the one the game's font draws.
+// long for that buffer would make the game read or overwrite another file. The game's file functions are the ANSI ones:
+// a name the ANSI code page does not have exactly would be another file's (core/save/file_names). Such files are listed
+// by their own names and given to the game under one of ours (file_names::StandIn), where the game layer reads and
+// writes the files for it; else they are not offered to it. Letters beyond ASCII are typed only where the ANSI code page
+// is the one the game's font draws.
 //
 // Threads: any (no globals).
 #pragma once
@@ -33,7 +35,7 @@ int MaxNameLength(int folderLength);
 bool Typable(unsigned char c, const ExtraLetters &extra, unsigned acp);
 
 // A name the game can be given (to read, or to save over): not empty, no '.', not longer than maxLength; no '?' or '*'
-// (FindFirstFileA writes '?' for a letter the ANSI code page has not, and the file cannot be opened by that name).
+// (no file has them).
 bool Openable(const std::string &name, int maxLength);
 
 // A name made from any text (the city's name as the default name): the typable characters only, spaces trimmed and
@@ -46,21 +48,36 @@ std::string Clean(const std::string &text, const ExtraLetters &extra, unsigned a
 std::wstring Widen(const std::string &text, unsigned acp);
 std::string Narrow(const std::wstring &text, unsigned acp);
 
-// The filter: the name holds the text, ignoring ASCII case (an empty filter holds everything).
+// The filter: the name holds the text, ignoring ASCII case (an empty filter holds everything). Both UTF-8.
 bool Matches(const std::string &name, const std::string &filter);
 
+// A listed file. Which file a row is, is its own name (real), never one of the others: what is done with a row is done
+// with that file.
 struct Entry {
-    std::string name;     // without the extension
-    std::string file;     // the file's name as listed (with the extension)
+    std::wstring real;     // the file's own name, with the extension
+    std::string shownName; // the same in UTF-8, to show, sort and filter: without the extension
+    std::string shownFile; // ... and with it
+    // The name for the game's functions (ANSI), without and with the extension: its own where that names this file and
+    // no other, or one that stands for it (file_names::StandIn); else both are "" and the file is not openable.
+    std::string gameName, gameFile;
     uint64_t written = 0; // the last write time (FILETIME, UTC)
     uint64_t size = 0;    // bytes
     bool openable = false;
     std::string note;     // a line about the file for the player (a save of another format: why it cannot be read)
 };
 
-// The files in folder (a path ending in '\') whose whole extension is ext (".sav"; case ignored): regular files only,
-// not folders. maxLength: the Openable limit.
-std::vector<Entry> List(const std::string &folder, const char *ext, int maxLength);
+// The entry of a file of this name (with its extension), without its time and size.
+Entry Named(const std::wstring &file, int maxLength);
+
+// The files in folder (the game's path of it, ending in '\') whose whole extension is ext (".sav"; case ignored):
+// regular files only, not folders. maxLength: the Openable limit. standIns: the others get a name that stands for them.
+std::vector<Entry> List(const std::string &folder, const char *ext, int maxLength, bool standIns);
+
+// The game's name for a save of this name (UTF-8, without its extension) in the folder, whether there is one or not: its
+// own, or (standIns) one that stands for it. "": it cannot have one, or it looks like one of those itself.
+std::string GameName(const std::string &folder, const std::string &name, int maxLength, bool standIns);
+// Whether there can be one, without a look at the disk. standInRoom: file_names::StandInRoom, or 0 for none of those.
+bool Nameable(const std::string &name, int maxLength, int standInRoom);
 
 enum class Order { Newest, Name };
 void Sort(std::vector<Entry> &entries, Order order); // Newest: newest first, then by name; Name: ignoring ASCII case
@@ -78,7 +95,7 @@ std::string FormatFileTime(uint64_t written);
 // the drive set to remove files at once, a policy that turns the Recycle Bin off, a file larger than the drive's Recycle
 // Bin): nothing is deleted (NoRecycleBin). A path with a wildcard, a folder or a file that is not there: Failed.
 enum class Removed { Recycled, NoRecycleBin, Failed };
-Removed ToRecycleBin(const std::string &path);
+Removed ToRecycleBin(const std::wstring &path);
 
 // The first move into the Recycle Bin in a process loads some 26 DLLs of Windows, which takes longer than the move
 // itself (about 140 ms against 60, more when the disk is busy), and the game stands still meanwhile; Windows unloads

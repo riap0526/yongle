@@ -9,6 +9,7 @@
 #include "core/options/pause_menu.h"
 #include "core/options/menu_text.h"
 #include "core/options/save_host.h"
+#include "core/save/file_names.h"
 #include "core/settings/settings.h"
 #include "draw_record.h"
 
@@ -150,8 +151,10 @@ bool Frame(oh::GameFrame *f)
 }
 
 // The preview: every file is a 2 x 2 map of a city of 1,234 people.
-bool PreviewRead(const unsigned char *, size_t, co::save_preview::Preview *out, std::string *)
+std::string g_previewBytes; // the last file read for one
+bool PreviewRead(const unsigned char *data, size_t size, co::save_preview::Preview *out, std::string *)
 {
+    g_previewBytes.assign(reinterpret_cast<const char *>(data), size);
     out->mapWidth = out->mapHeight = 2;
     out->tiles.assign(4, co::save_preview::Tile{});
     out->population = 1234;
@@ -199,7 +202,7 @@ bool Confirm(co::SaveMode mode, const char *name)
 
 const sh::SaveGame kSave(kPause, &Folder, &City, &Last, &Texts, &Confirm, core::options::save_files::ExtraLetters{},
                          co::Font::Disabled,
-                         &Frame, nullptr, nullptr, nullptr, nullptr);
+                         &Frame, nullptr, nullptr, nullptr, nullptr, nullptr);
 
 // The game layer's word on a load that was not done: with a reason the window opens again, without one it does not.
 std::string g_refusal;
@@ -212,7 +215,7 @@ bool RefusedLoad(std::string *why)
 }
 const sh::SaveGame kSaveR(kPause, &Folder, &City, &Last, &Texts, &Confirm, core::options::save_files::ExtraLetters{},
                          co::Font::Disabled,
-                         &Frame, nullptr, nullptr, nullptr, nullptr, &RefusedLoad);
+                         &Frame, nullptr, nullptr, nullptr, nullptr, nullptr, &RefusedLoad);
 
 // The export (a game with files of another extension): Big.svx went past the counts, the others can be exported; the
 // bytes are the file's name; the game's question answers g_askYes.
@@ -245,7 +248,11 @@ bool Ask()
 }
 const sh::ExportGame kExport(&Check_, &Bytes, &Ask);
 const sh::SaveGame kSaveX(kPause, &Folder, &City, &Last, &Texts, &Confirm, core::options::save_files::ExtraLetters{},
-                          co::Font::Disabled, &Frame, ".svx", nullptr, nullptr, &kExport);
+                          co::Font::Disabled, &Frame, ".svx", nullptr, nullptr, &kExport, nullptr);
+bool g_standIns = true;
+bool StandInsNow() { return g_standIns; }
+const sh::SaveGame kSaveS(kPause, &Folder, &City, &Last, &Texts, &Confirm, core::options::save_files::ExtraLetters{},
+                          co::Font::Disabled, &Frame, ".svx", nullptr, nullptr, &kExport, &StandInsNow);
 
 std::string Content(const char *name)
 {
@@ -310,11 +317,11 @@ FILETIME Plus(FILETIME t, long long ticks)
 // The export's Recycle Bin: a recycled file is renamed to "<name>.binned" (the real Recycle Bin is never used).
 sf::Removed g_recycleAnswer = sf::Removed::Recycled;
 int g_recycles = 0;
-sf::Removed FakeRecycle(const std::string &path)
+sf::Removed FakeRecycle(const std::wstring &path)
 {
     ++g_recycles;
     if (g_recycleAnswer == sf::Removed::Recycled) {
-        MoveFileExA(path.c_str(), (path + ".binned").c_str(), MOVEFILE_REPLACE_EXISTING);
+        MoveFileExW(path.c_str(), (path + L".binned").c_str(), MOVEFILE_REPLACE_EXISTING);
     }
     return g_recycleAnswer;
 }
@@ -327,6 +334,395 @@ void Send(UINT m, WPARAM w, int x = 0, int y = 0)
 void Draw()
 {
     oh::OnPresent(0);
+}
+
+// --- Files with names that look alike ---------------------------------------------------------------------------------
+// A name with a letter the ANSI code page may not have beside the plain one: Windows' ANSI functions list, read, replace
+// and delete the one for the other. Whatever is done with a row is done with its file; the other keeps its bytes.
+
+const std::wstring kLikeDir = L"test_save_host_tmp\\";
+const std::wstring kGrave = L"\u00c0thens", kPlain = L"Athens", kTemple = L"\u5929\u58c7";
+
+void PutW(const std::wstring &name, const std::string &bytes, int minutesAgo)
+{
+    HANDLE h = CreateFileW((kLikeDir + name).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD done = 0;
+    WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &done, nullptr);
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    const FILETIME ft = Plus(now, -600000000ll * minutesAgo);
+    SetFileTime(h, nullptr, nullptr, &ft);
+    CloseHandle(h);
+}
+
+std::string GetW(const std::wstring &name)
+{
+    HANDLE h = CreateFileW((kLikeDir + name).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return "(none)";
+    }
+    char b[256];
+    DWORD got = 0;
+    ReadFile(h, b, sizeof(b), &got, nullptr);
+    CloseHandle(h);
+    return std::string(b, got);
+}
+
+std::wstring g_recycledPath;
+sf::Removed RecycleLike(const std::wstring &path)
+{
+    g_recycledPath = path;
+    DeleteFileW(path.c_str());
+    return sf::Removed::Recycled;
+}
+
+// The rows, newest first: the one selected at the start is the first the game can open.
+constexpr int kRowX = co::SaveWindow::kX + 24 + 40;
+int RowAt(int k) { return co::SaveWindow::kY + 92 + 8 + k * co::SaveWindow::kRowH + 10; }
+
+void ClickRow(int k)
+{
+    Send(WM_LBUTTONDOWN, 0, kRowX, RowAt(k));
+    Send(WM_LBUTTONUP, 0, kRowX, RowAt(k));
+}
+
+void Clear()
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((kLikeDir + L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        DeleteFileW((kLikeDir + fd.cFileName).c_str());
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+bool Here(const std::wstring &name) { return GetFileAttributesW((kLikeDir + name).c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+void LookAlikes()
+{
+    const int actionX = co::SaveWindow::kX + co::SaveWindow::kW - 24 - 48 - 104;
+    const int buttonY = co::SaveWindow::kY + co::SaveWindow::kH - 41 + 12;
+    auto action = [&] {
+        Send(WM_LBUTTONDOWN, 0, actionX, buttonY);
+        Send(WM_LBUTTONUP, 0, actionX, buttonY);
+    };
+    std::string graveBytes;
+    const bool graveOk = core::save::file_names::Exact(kGrave, &graveBytes); // the code page has it
+    sh::SetRecycleForTest(&RecycleLike);
+    sh::Attach(kSaveX);
+    Clear();
+
+    // Delete: the one with the mark, then (the files again) the plain one.
+    for (int k = 0; k < 2; ++k) {
+        PutW(kGrave + L".sav", "GRAVE", 1);
+        PutW(kPlain + L".sav", "PLAIN", 2);
+        sh::Open(co::SaveMode::Delete);
+        ClickRow(k);
+        action();
+        const std::wstring gone = (k == 0 ? kGrave : kPlain) + L".sav", left = (k == 0 ? kPlain : kGrave) + L".sav";
+        Check(g_recycledPath == kLikeDir + gone && !Here(gone) && GetW(left) == (k == 0 ? "PLAIN" : "GRAVE"),
+              k == 0 ? "alike: Delete on the name with a mark: that file, not the plain one"
+                     : "alike: Delete on the plain name: that file, not the one with a mark");
+        Send(WM_KEYDOWN, VK_ESCAPE);
+        Clear();
+    }
+
+    // Load: the plain one's preview and name; the other one only where the code page has its letter.
+    PutW(kGrave + L".sav", "GRAVE", 1);
+    PutW(kPlain + L".sav", "PLAIN", 2);
+    sh::Open(co::SaveMode::Load);
+    ClickRow(1);
+    Draw();
+    Sleep(200);
+    Draw();
+    Check(g_previewBytes == "PLAIN", "alike: the preview is the selected file's");
+    int before = g_confirms;
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    Check(g_confirms == before + 1 && g_confirmName == "Athens", "alike: Load on the plain name: that name for the game");
+    sh::Open(co::SaveMode::Load);
+    ClickRow(0);
+    before = g_confirms;
+    Draw();
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    Check(graveOk ? g_confirms == before + 1 && g_confirmName == graveBytes : g_confirms == before && sh::IsOpen(),
+          "alike: Load on the name with a mark: its own name for the game, or none");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+
+    // Save: a click on the one with a mark never puts the plain name in the box; the plain name typed selects the plain
+    // file.
+    g_city = "Zzz";
+    sh::Open(co::SaveMode::Save);
+    ClickRow(0);
+    before = g_confirms;
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    Check((g_confirms == before && sh::IsOpen()) || (g_confirmName != "Athens" && (g_confirmName == "Zzz" || g_confirmName == graveBytes)),
+          "alike: Save on the name with a mark: not under the plain name");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    g_city = "Athens";
+    sh::Open(co::SaveMode::Save);
+    Draw();
+    Check(!g_painter.Has("New file") && g_painter.Has("Athens.sav"), "alike: Save: the plain name is the plain file's");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    Clear();
+
+    // Only the one with a mark is there: the plain name is a new file.
+    PutW(kGrave + L".sav", "GRAVE", 1);
+    sh::Open(co::SaveMode::Save);
+    Draw();
+    Check(g_painter.Has("New file"), "alike: Save: the plain name beside only the other one is a new file");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    Clear();
+
+    // The export: beside a .sav with a mark, and of a file with one.
+    PutW(kGrave + L".svx", "GRAVE SVX", 1);
+    PutW(kPlain + L".svx", "PLAIN SVX", 2);
+    PutW(kGrave + L".sav", "GRAVE", 3);
+    g_asks = 0;
+    g_askYes = true;
+    const int exportX = 300;
+    auto exports = [&](int row) {
+        sh::Open(co::SaveMode::Load);
+        ClickRow(row);
+        Draw();
+        Send(WM_LBUTTONDOWN, 0, exportX, buttonY);
+        Send(WM_LBUTTONUP, 0, exportX, buttonY);
+        sh::RunPending();
+        Draw();
+        Send(WM_KEYDOWN, VK_ESCAPE);
+    };
+    exports(1);
+    Check(g_asks == 0 && GetW(kPlain + L".sav") == "EXPORTED test_save_host_tmp\\Athens.svx" && GetW(kGrave + L".sav") == "GRAVE",
+          "alike: the export of the plain one: its own .sav, without a question about the other");
+    DeleteFileW((kLikeDir + kPlain + L".sav").c_str());
+    PutW(kPlain + L".sav", "PLAIN", 60);
+    exports(0);
+    Check(GetW(kPlain + L".sav") == "PLAIN" && GetW(kPlain + L".svx") == "PLAIN SVX" &&
+              (graveOk || GetW(kGrave + L".sav") == "GRAVE"),
+          "alike: the export of the one with a mark never touches the plain one");
+    std::string why;
+    PutW(kPlain + L".sav", "PLAIN", 0); // newer than the .svx: to the Recycle Bin
+    PutW(kGrave + L".sav", "GRAVE", 0);
+    Check(sh::ExportFile("test_save_host_tmp\\Athens.svx", "test_save_host_tmp\\Athens.sav", &why) &&
+              g_recycledPath == kLikeDir + L"Athens.sav" && GetW(kGrave + L".sav") == "GRAVE",
+          "alike: a newer .sav to the Recycle Bin before the export: the plain one");
+    Clear();
+
+    // A name of the ANSI code page's own letters, whatever they are: the game is given exactly its bytes.
+    std::string bytes;
+    if (core::save::file_names::Exact(kTemple, &bytes)) {
+        PutW(kTemple + L".sav", "TEMPLE", 1);
+        PutW(L"Athens.sav", "PLAIN", 2);
+        sh::Open(co::SaveMode::Load);
+        ClickRow(0);
+        Draw();
+        Sleep(200);
+        Draw();
+        Send(WM_KEYDOWN, VK_RETURN);
+        sh::RunPending();
+        Check(g_confirmName == bytes && g_previewBytes == "TEMPLE", "own letters: Load: the preview and exactly its name");
+        sh::Open(co::SaveMode::Save);
+        ClickRow(0);
+        Send(WM_KEYDOWN, VK_RETURN);
+        sh::RunPending();
+        Check(g_confirmMode == co::SaveMode::Save && g_confirmName == bytes, "own letters: Save over it: exactly its name");
+        g_city.clear();
+        g_last = bytes;
+        sh::Open(co::SaveMode::Save);
+        Send(WM_KEYDOWN, VK_RETURN);
+        sh::RunPending();
+        Check(g_confirmName == bytes, "own letters: Save without a city: the last name, while its file is there");
+        Clear();
+        sh::Open(co::SaveMode::Save);
+        Send(WM_KEYDOWN, VK_RETURN);
+        sh::RunPending();
+        Check(g_confirmName == "City", "own letters: ... and an English one when it is not");
+    }
+    else {
+        std::printf("  (this code page has no Chinese: the names of its own letters not tested)\n");
+    }
+
+    // The name a save starts with.
+    const struct {
+        std::string city;
+        const char *want;
+    } starts[] = {{"New  Sparta ", "New Sparta"}, {"Krak\xf3w", "Krakow"}, {"\xe5\xa4\xa9\xe5\xa3\x87", "City"}, {"...", "City"},
+                  {"\xa4\xd1\xbe\xc2 2", "City"}, {"Lin'an", "Lin'an"}};
+    bool names = true;
+    for (const auto &s : starts) {
+        g_city = s.city;
+        sh::Open(co::SaveMode::Save);
+        Send(WM_KEYDOWN, VK_RETURN);
+        sh::RunPending();
+        if (g_confirmName != s.want) {
+            std::printf("  \"%s\", not \"%s\"\n", g_confirmName.c_str(), s.want);
+            names = false;
+        }
+    }
+    Check(names, "the name a save starts with is in English letters");
+    g_city = "New Atlantis.";
+    g_last = "older";
+    sh::SetRecycleForTest(nullptr);
+    sh::Attach(kSave);
+}
+
+// The same with files whose names no ANSI code page here has: the game knows each by a name that stands for it, and what
+// it does with that name is done with that file. Beside each, one that differs in a letter.
+void OtherNames()
+{
+    namespace fn = core::save::file_names;
+    const std::wstring one = L"\u0e01\u0e02\U0001f3db", two = L"\u0e01\u0e03\U0001f3db";
+    std::string exact;
+    const bool given = !fn::Exact(one, &exact); // only a Windows whose ANSI code page is UTF-8 has them
+    auto file = [](const std::string &name, const char *ext) { return fn::Real(std::string(kDir) + name + ext); };
+    const int buttonY = co::SaveWindow::kY + co::SaveWindow::kH - 41 + 12;
+    sh::SetRecycleForTest(&RecycleLike);
+    sh::Attach(kSaveS);
+    Clear();
+    PutW(one + L".sav", "ONE", 1);
+    PutW(two + L".svx", "TWO", 2);
+    PutW(L"Athens.sav", "PLAIN", 3);
+
+    PutW(L"file-12345678.sav.part", "LEFT", 1);
+    sh::Open(co::SaveMode::Load);
+    Check(!Here(L"file-12345678.sav.part") && GetW(one + L".sav") == "ONE", "others: what an ended run left goes when the window opens");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+
+    std::string names[2];
+    for (int k = 0; k < 2; ++k) {
+        sh::Open(co::SaveMode::Load);
+        ClickRow(k);
+        Draw();
+        Sleep(200);
+        Draw();
+        const int before = g_confirms;
+        Send(WM_KEYDOWN, VK_RETURN);
+        sh::RunPending();
+        names[k] = g_confirmName;
+        Check(g_confirms == before + 1 && g_confirmMode == co::SaveMode::Load && fn::IsStandIn(g_confirmName) == given &&
+                  file(g_confirmName, k ? ".svx" : ".sav") == kLikeDir + (k ? two + L".svx" : one + L".sav") &&
+                  g_previewBytes == (k ? "TWO" : "ONE"),
+              k ? "others: Load on the second: its file, its preview" : "others: Load on the first: its file, its preview");
+    }
+    Check(names[0] != names[1], "others: two names for the game");
+
+    // Save over the first; then under a name made from it.
+    g_city = "Athens";
+    sh::Open(co::SaveMode::Save);
+    ClickRow(0);
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    Check(g_confirmMode == co::SaveMode::Save && g_confirmName == names[0], "others: Save over the first: its name");
+    sh::Open(co::SaveMode::Save);
+    ClickRow(0);
+    Send(WM_CHAR, '2');
+    Draw();
+    Check(g_painter.Has("New file"), "others: a letter more: a new file");
+    g_confirmDone = false; // the player says No to something the game asks
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    g_confirmDone = true;
+    Check(fn::IsStandIn(g_confirmName) == given && g_confirmName != names[0] && file(g_confirmName, ".svx") == kLikeDir + one + L"2.svx",
+          "others: Save under it: a name for the game, which makes that file");
+    Draw();
+    Check(sh::IsOpen() && g_painter.Has("New file"), "others: ... declined: the window again, with the name as it was");
+    const std::string declined = g_confirmName;
+    const int confirms = g_confirms;
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    Check(g_confirms == confirms + 1 && g_confirmName == declined, "others: ... Save again: the same file, not our name for it");
+
+    // No city: the last name, which the game has as one of ours.
+    g_city.clear();
+    g_last = names[0];
+    sh::Open(co::SaveMode::Save);
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    Check(g_confirmName == names[0], "others: Save without a city: the last file");
+    g_last = "file-00000000";
+    sh::Open(co::SaveMode::Save);
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    Check(g_confirmName == "City", "others: ... an English name when it is gone, not ours");
+
+    // The export writes the .sav of the same name.
+    g_asks = 0;
+    sh::Open(co::SaveMode::Load);
+    ClickRow(1);
+    Draw();
+    Send(WM_LBUTTONDOWN, 0, 300, buttonY);
+    Send(WM_LBUTTONUP, 0, 300, buttonY);
+    sh::RunPending();
+    Draw();
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    Check(g_asks == 0 && GetW(two + L".sav") == "EXPORTED test_save_host_tmp\\" + names[1] + ".svx" && GetW(one + L".sav") == "ONE" &&
+              GetW(L"Athens.sav") == "PLAIN", "others: the export: a .sav of the file's own name");
+    DeleteFileW((kLikeDir + two + L".sav").c_str());
+
+    // Delete.
+    sh::Open(co::SaveMode::Delete);
+    ClickRow(0);
+    const int actionX = co::SaveWindow::kX + co::SaveWindow::kW - 24 - 48 - 104;
+    Send(WM_LBUTTONDOWN, 0, actionX, buttonY);
+    Send(WM_LBUTTONUP, 0, actionX, buttonY);
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    Check(!Here(one + L".sav") && GetW(two + L".svx") == "TWO" && GetW(L"Athens.sav") == "PLAIN", "others: Delete: that file");
+
+    // A .sav and a .svx whose names would have the same one: the two kinds are listed one after the other, and neither
+    // can be read.
+    if (given) {
+        const std::wstring twins[2] = {L"\u6e48\u4e1c\u50fb\u0e01\U0001f3db", L"\u5cf4\u4e23\u5109\u0e01\U0001f3db"};
+        PutW(twins[0] + L".sav", "A", 0);
+        PutW(twins[1] + L".svx", "B", 0);
+        for (int k = 0; k < 2; ++k) {
+            sh::Open(co::SaveMode::Load);
+            ClickRow(k);
+            const int before = g_confirms;
+            Send(WM_KEYDOWN, VK_RETURN);
+            sh::RunPending();
+            Check(g_confirms == before && sh::IsOpen(), "others: two with the same name for the game: neither is read");
+            Send(WM_KEYDOWN, VK_ESCAPE);
+            g_city = "Zzz";
+            fn::ForgetForTest(); // the first window of a run: nothing is known of the two before it lists them
+            sh::Open(co::SaveMode::Save);
+            ClickRow(k);
+            Send(WM_KEYDOWN, VK_RETURN);
+            sh::RunPending();
+            Check(g_confirms == before + 1 && g_confirmName == "Zzz", "others: ... nor saved over");
+        }
+        Check(fn::StandIn(kDir, twins[0]).empty() && fn::StandIn(kDir, twins[1]).empty(),
+              "others: ... the two do have the same one");
+        DeleteFileW((kLikeDir + twins[0] + L".sav").c_str());
+        DeleteFileW((kLikeDir + twins[1] + L".svx").c_str());
+    }
+
+    // The game layer cannot, as things are: listed, and nothing of it given to the game.
+    PutW(one + L".sav", "ONE", 1);
+    g_standIns = false;
+    for (const co::SaveMode mode : {co::SaveMode::Load, co::SaveMode::Save}) {
+        g_city = "Zzz";
+        sh::Open(mode);
+        ClickRow(0);
+        const int before = g_confirms;
+        Send(WM_KEYDOWN, VK_RETURN);
+        sh::RunPending();
+        // Save: the row cannot be picked, so the name in the box stays the city's.
+        const bool saves = mode == co::SaveMode::Save;
+        Check(g_confirms == before + (given && !saves ? 0 : 1) && (!saves || g_confirmName == (given ? "Zzz" : exact)),
+              mode == co::SaveMode::Load ? "others: not now: Load gives the game nothing" : "others: not now: Save gives no such name");
+        Send(WM_KEYDOWN, VK_ESCAPE);
+    }
+    g_standIns = true;
+    Clear();
+    g_city = "New Atlantis.";
+    g_last = "older";
+    sh::SetRecycleForTest(nullptr);
+    sh::Attach(kSave);
 }
 
 } // namespace
@@ -679,7 +1075,7 @@ int main()
     // A .sav of the name newer than the .svx (the game wrote it by itself after ours failed): into the Recycle Bin
     // before it is replaced; when it cannot go there, it stays and nothing is written. Older or the same second: replaced.
     {
-        sh::SetExportRecycleForTest(&FakeRecycle);
+        sh::SetRecycleForTest(&FakeRecycle);
         const std::string svx = std::string(kDir) + "Delos.svx", sav = std::string(kDir) + "Delos.sav";
         const std::string binned = sav + ".binned", exported = "EXPORTED test_save_host_tmp\\Delos.svx";
         // Delos.svx at a whole second, so that "the same second" below is one.
@@ -740,12 +1136,19 @@ int main()
                   g_painter.Has(co::menu_text::kExportNotRecycled.english, co::Font::Disabled),
               "export: in the window, a newer .sav that cannot be recycled: kept, the line says why");
         g_recycleAnswer = sf::Removed::Recycled;
-        sh::SetExportRecycleForTest(nullptr);
+        sh::SetRecycleForTest(nullptr);
         DeleteFileA(sav.c_str());
         DeleteFileA(binned.c_str());
     }
     // An error in the game layer's answer: only the export is gone, the window stays.
     Send(WM_KEYDOWN, VK_ESCAPE);
+    MoveFileW(L"test_save_host_tmp", L"test_save_host_kept"); // the files of the other tests aside for these
+    CreateDirectoryW(L"test_save_host_tmp", nullptr);
+    LookAlikes();
+    OtherNames();
+    Check(RemoveDirectoryW(L"test_save_host_tmp") != 0, "alike: nothing left");
+    MoveFileW(L"test_save_host_kept", L"test_save_host_tmp");
+    sh::Attach(kSaveX);
     sh::Open(co::SaveMode::Load);
     Send(WM_CHAR, 'D'); // Delos.svx selected: its answer is asked at the next drawing, and it faults
     g_checkFault = true;

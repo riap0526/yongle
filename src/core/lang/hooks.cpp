@@ -2,6 +2,7 @@
 #include "core/lang/hooks.h"
 
 #include "core/diag/guard.h"
+#include "core/lang/originals.h"
 #include "core/lang/setting.h"
 #include "core/log.h"
 
@@ -92,7 +93,11 @@ int __cdecl LangLoad_detour(const char *text, const char *messages)
 {
     Names n{{text, messages}, {text, messages}, true};
     Choose(&n);
-    return Original(o_langLoad, *g_langLoad)(n.out[0], n.out[1]);
+    const int r = Original(o_langLoad, *g_langLoad)(n.out[0], n.out[1]);
+    if (n.out[0] != n.in[0]) { // also when only the texts were read: the game has them then
+        originals::Keep(n.in[0]);
+    }
+    return r;
 }
 
 // __thiscall as __fastcall: this in ecx, edx unused, the two arguments on the stack, popped by the callee (ret 8).

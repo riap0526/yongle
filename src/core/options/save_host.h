@@ -28,6 +28,14 @@
 // The clipboard (the name and filter boxes' Ctrl+C, X, V): Windows' own, as Unicode text; a clipboard that cannot be
 // opened (another program holds it) or holds no text is as an empty one (logged).
 //
+// Which file: a row is its file's own name (core/save/file_names), and what is done with the row is done with that file:
+// Delete by that name; reading, the preview and the export only where the path given to the game names that same file. A
+// file whose own name the game cannot have is known to it by another (file_names::StandIn), where the game layer says
+// that it reads and writes such files (StandIns_fn); the player only ever sees the file's own.
+//
+// The name a save starts with is English letters (core/save/plain_name), whatever the language and the city's name, so
+// that every Windows can write it.
+//
 // Threads: the game thread only.
 #pragma once
 
@@ -86,20 +94,25 @@ struct SaveGame {
     // still at the menu the window was opened from, and the window opens again with why for the player. False: there is
     // nothing to show here (the game layer has told the player in the city, or the game said something itself).
     using Refused_fn = bool (*)(std::string *why);
+    // Whether the game layer, as things are now, reads a file known by a name that stands for it and saves over it: the
+    // game itself would not find it.
+    using StandIns_fn = bool (*)();
 
     SaveGame(const pause_menu::PauseGame &pause, Text_fn folder, Text_fn cityName, Text_fn lastName, Texts_fn texts,
              Confirm_fn confirm, save_files::ExtraLetters extra, Font messageFont,
              options_host::OptionsGame::Frame_fn frame, const char *otherExtension, Classify_fn classify,
-             Chosen_fn chosen, const ExportGame *exporting, Refused_fn refused = nullptr)
+             Chosen_fn chosen, const ExportGame *exporting, StandIns_fn standIns, Refused_fn refused = nullptr)
         : pause(pause), folder(folder), cityName(cityName), lastName(lastName), texts(texts), confirm(confirm),
           extra(extra), messageFont(messageFont), frame(frame), otherExtension(otherExtension), classify(classify),
-          chosen(chosen), exporting(exporting), refused(refused)
+          chosen(chosen), exporting(exporting), standIns(standIns), refused(refused)
     {
     }
 
     const pause_menu::PauseGame &pause; // the painter, origin, drawing, redraw, sounds (as the options window)
     Text_fn folder;    // the saves folder (the game's own save_dir_path: no '\' at the end; one is added)
-    Text_fn cityName;  // the player's city ("" when there is none): Save's starting name
+    // The player's city ("" when there is none): Save's starting name. A city of the game by its English name
+    // (core/lang/originals), whatever the language.
+    Text_fn cityName;
     Text_fn lastName;  // the name last read or saved ("" none): Save's starting name without a city name
     Texts_fn texts;
     Confirm_fn confirm; // hands the name to the game's dialog code (Load, Save)
@@ -110,6 +123,7 @@ struct SaveGame {
     Classify_fn classify;       // for those files (nullptr with no other extension)
     Chosen_fn chosen;           // nullptr: the game layer does not need it
     const ExportGame *exporting; // the export of the other extension's files; nullptr: none (no button)
+    StandIns_fn standIns;        // nullptr: it never does
     Refused_fn refused;          // nullptr: a Load that was not done closes the window
 };
 
@@ -176,9 +190,9 @@ bool ExportFile(const std::string &path, const std::string &target, std::string 
 
 // For the offline tests: while on, setting the exported file's time fails.
 void SetExportTimeFailsForTest(bool on);
-// For the offline tests: what moves a newer .sav into the Recycle Bin before an export replaces it (nullptr: the real
-// one, save_files::ToRecycleBin).
-using Recycle_fn = core::options::save_files::Removed (*)(const std::string &path);
-void SetExportRecycleForTest(Recycle_fn recycle);
+// For the offline tests: what moves a file into the Recycle Bin (Delete, and a newer .sav before an export replaces it;
+// nullptr: the real one, save_files::ToRecycleBin).
+using Recycle_fn = core::options::save_files::Removed (*)(const std::wstring &path);
+void SetRecycleForTest(Recycle_fn recycle);
 
 } // namespace core::options::save_host
