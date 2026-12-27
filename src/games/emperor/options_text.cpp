@@ -59,13 +59,11 @@ const Text kTexts[] = {
     {"video", "empire_map_scale", "How large the map is, in percent of its own size. Auto: as large as fits.",
      nullptr, 0},
     {"video", "empire_map_background", "What is around the map.", kEmpireMapBackground, N(kEmpireMapBackground)},
-    // The shared text, then what only Emperor has: the army panel's own words for it, and no switch in the game
-    // itself (the setting is kept in Emperor.inf and the saved games, and the game goes on using it).
-    {"game", "auto_defend", "When enemies come, your soldiers gather and march out to meet them by themselves. Some "
-                            "time after the enemies have left, they go back to their forts. It can't be changed while "
-                            "enemies are attacking. The "
-                            "army panel shows Auto Combat On while it is on. The game itself has no switch for it: "
-                            "switch it off before you remove Yongle, or it stays on.",
+    // The shared text, then what only Emperor has: no switch in the game itself (the setting is kept in Emperor.inf
+    // and the saved games, and the game goes on using it).
+    {"game", "auto_defend", "When enemies come, your soldiers march out to meet them on their own and return to "
+                            "their forts later. You can't change this during an attack. Turn it off before you "
+                            "remove Yongle, or it stays on.",
      nullptr, 0, false, "Auto defend"},
 };
 

@@ -8,7 +8,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
 - **Smooth frame rate.** The picture updates at your monitor's refresh rate instead of the original's ~20 frames a second. The game's own timing (simulation, animations) doesn't change.
 
-- **Any resolution.** The game runs at your screen's resolution divided by the display scale (100–250 % in 5 % steps, or *Auto*, which makes it 1080 pixels high on bigger screens, e.g. 1920×1080 on a 2560×1440 monitor). The sidebar and top bar reach the edges of the screen, the city fills the rest, and dialogs are centered.
+- **Any resolution.** The game runs at your screen's resolution divided by the display scale (100–300 % in 5 % steps, or *Auto*, which makes it 1080 pixels high on bigger screens, e.g. 1920×1080 on a 2560×1440 monitor). The smallest size is 1024×720. A scale that would make the game smaller is lowered to the largest one that fits: 150 % on a 1920×1080 screen, 200 % on 2560×1440 and 300 % on 3840×2160. From 720 to 767 pixels high, the sidebar's box with the minimap and the messages is a little shorter. The sidebar and top bar reach the edges of the screen, the city fills the rest, and dialogs are centered.
 
 - **Every screen uses the display scale.** Menus, briefings and loading screens get bigger along with the city. They are shown in a frame instead of stretched, and only made smaller if they don't fit. Around the menus you can have a blurred, darkened picture of the last city you played (or a picture of your own, see [MENU_BACKGROUND.md](MENU_BACKGROUND.md)), the game's own panel pattern, a fret border with black around, or black like the original (*Menu screens*).
 
@@ -86,7 +86,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 - **Master volume and mute** for all music and sounds (Options > Audio). The game's own volume settings are kept.
 - **Music and sounds pause when you switch away** (Alt+Tab, clicking another window, minimizing) and continue where they left off when you come back. The original stops them and starts a different song (you can switch back to that).
 - **Ambient sounds at a steady rate**, about one every two seconds on any computer and at any resolution. In the original, the rate depends on how fast the game runs (you can switch back to that).
-- **Unused nature sounds.** The game comes with recordings of birds, wind, crickets, frogs and wind chimes that it never actually played. Yongle plays one of them now and then in the city, about every 30 seconds, the way the game designed them as 3D sounds, recreated in stereo: it comes down from above, moves around you for a while and rises away again, at the ambient sounds volume. On by default; you can turn it off in Options > Audio > Nature sounds.
+- **Unused nature sounds.** The game comes with recordings of birds, wind, crickets, frogs and wind chimes that it never actually played. Yongle plays them now and then in the city, about every 30 seconds. Each one fades in, moves around you and fades out, as the game designed it for 3D sound, recreated in stereo. The Ambient sounds slider also sets their volume. On by default; you can turn them off in Options > Audio > Nature sounds.
 
 ## Languages
 

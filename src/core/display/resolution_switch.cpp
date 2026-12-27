@@ -20,6 +20,18 @@ std::optional<SwitchGame> g_game;
 bool g_installed = false;
 void (*g_listener)() = nullptr;
 
+// The game's own size: the full-screen pictures' frame, and where everything goes back to after an error.
+int OwnW()
+{
+    return core_game()->native_width;
+}
+
+int OwnH()
+{
+    return core_game()->native_height;
+}
+
+// The smallest city screen: as wide as the game's own size, and as low as the game layer can lay it out.
 int MinW()
 {
     return core_game()->native_width;
@@ -27,7 +39,7 @@ int MinW()
 
 int MinH()
 {
-    return core_game()->native_height;
+    return core_game_min_height();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -44,12 +56,12 @@ int g_lastW = 0, g_lastH = 0;
 // Front-end screens are laid out for a fixed frame of the game's own size; the output frames it.
 Setting FrontEndSetting()
 {
-    return Setting{CORE_RESOLUTION_FIXED, MinW(), MinH(), 0};
+    return Setting{CORE_RESOLUTION_FIXED, OwnW(), OwnH(), 0};
 }
 bool g_frontEnd = true; // until the first city screen
 
 // Windowed, the game is laid out for the window: its client area at rest divided by the display scale (a fixed
-// resolution setting: 100%), never below the game's own size (NativeSize is the client area then).
+// resolution setting: 100%), never below the smallest city screen (NativeSize is the client area then).
 Setting g_windowedSetting{CORE_RESOLUTION_SCALED, 0, 0, 100};
 
 Setting Target()
@@ -146,6 +158,7 @@ const Setting kCycle[] = {
     {CORE_RESOLUTION_FIXED, 1024, 768, 0}, {CORE_RESOLUTION_SCALED, 0, 0, 0},   {CORE_RESOLUTION_SCALED, 0, 0, 100},
     {CORE_RESOLUTION_SCALED, 0, 0, 125},   {CORE_RESOLUTION_SCALED, 0, 0, 150}, {CORE_RESOLUTION_SCALED, 0, 0, 175},
     {CORE_RESOLUTION_SCALED, 0, 0, 200},   {CORE_RESOLUTION_SCALED, 0, 0, 250},
+    {CORE_RESOLUTION_SCALED, 0, 0, 300},
 };
 int g_cycle = -1; // -1: the setting from the settings file
 
@@ -245,7 +258,7 @@ void EnterFrontEnd(int picture)
             if (picture >= 0) {
                 std::snprintf(index, sizeof(index), " %d", picture);
             }
-            core_log("%s: full-screen picture%s on screen 0x%02x -> %dx%d frame", Prefix(), index, s, MinW(), MinH());
+            core_log("%s: full-screen picture%s on screen 0x%02x -> %dx%d frame", Prefix(), index, s, OwnW(), OwnH());
         }
     }
 }
@@ -258,7 +271,7 @@ void OnLoop()
     if (g_toGameSize) {
         // Back to the game's own size: mode 3 is the game's own size again (switching is off). Not guarded: from here
         // on everything is the game's own.
-        if (*g_game->screenMode == 3 && (ModeW() != MinW() || ModeH() != MinH())) {
+        if (*g_game->screenMode == 3 && (ModeW() != OwnW() || ModeH() != OwnH())) {
             DWORD now = GetTickCount();
             if (now - g_lastTry >= 500) {
                 g_lastTry = now;
@@ -300,7 +313,7 @@ bool SettingsChanged(const core_config *cfg)
     if (!core::diag::Enabled(g_switching)) {
         core_log("%s: setting not applied: resolution switching was switched off after an error (the game runs at "
                  "its own %dx%d)",
-                 Prefix(), MinW(), MinH());
+                 Prefix(), OwnW(), OwnH());
         return false;
     }
     g_setting = Setting{cfg->resolution, cfg->resolution_w, cfg->resolution_h, cfg->scale_percent};
@@ -320,9 +333,9 @@ bool SettingsChanged(const core_config *cfg)
 void ToGameSize(const char *why)
 {
     core::diag::Disable(g_switching, why);
-    if (g_game && !g_toGameSize && (ModeW() != MinW() || ModeH() != MinH())) {
+    if (g_game && !g_toGameSize && (ModeW() != OwnW() || ModeH() != OwnH())) {
         g_toGameSize = true;
-        core_log("%s: back to the game's own %dx%d on the next loop (%s)", Prefix(), MinW(), MinH(), why);
+        core_log("%s: back to the game's own %dx%d on the next loop (%s)", Prefix(), OwnW(), OwnH(), why);
     }
 }
 

@@ -84,7 +84,7 @@ void Minimum(int *w, int *h)
     core::display::GameMinimum(w, h);
     if (*w <= 0 || *h <= 0) {
         *w = core_game()->native_width;
-        *h = core_game()->native_height;
+        *h = core_game_min_height();
     }
 }
 
@@ -327,7 +327,7 @@ void OnLoop()
 
 int MaxScale(int nativeW, int nativeH, int minW, int minH)
 {
-    for (int s = 250; s > 100; s -= 5) {
+    for (int s = 300; s > 100; s -= 5) {
         if (!core::display::ChooseLogicalSize(nativeW, nativeH, CORE_RESOLUTION_SCALED, 0, 0, s, minW, minH)
                  .limited) {
             return s;

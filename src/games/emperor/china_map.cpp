@@ -118,6 +118,11 @@ RECT GameBox(int ddW, int ddH, int sidebarX, int, int)
     return RECT{0, kTopBarH, sidebarX + 16 < ddW ? sidebarX + 16 : ddW, ddH};
 }
 
+int AreaTop()
+{
+    return kTopBarH;
+}
+
 // A point of the game's map window right of the picture (nothing is there).
 void EmptyPoint(int mapW, int, int sidebarX, int *gx, int *gy)
 {
@@ -127,7 +132,7 @@ void EmptyPoint(int mapW, int, int sidebarX, int *gx, int *gy)
 
 const map_screen::MapGame kGame("china_map", &g_feature, "China map layer (ours)",
                                 kDrawBuffer, kPitch, kDdWidth, kDdHeight, kClipBottom, kRedraw, kSidebarX, kMouseX, kMouseY,
-                                kOriginX, kOriginY, kScrollX, kScrollY, kMapW, kMapH, kMapNumber, kTopBarH, 0, &TakeOver,
+                                kOriginX, kOriginY, kScrollX, kScrollY, kMapW, kMapH, kMapNumber, kTopBarH, &AreaTop, 0, &TakeOver,
                                 &CityBackground, &DrawMap, &DrawTopBar, &GameBox, &EmptyPoint);
 
 void __cdecl MapDraw_detour()

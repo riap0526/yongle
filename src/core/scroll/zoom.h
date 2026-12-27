@@ -81,6 +81,9 @@ void OnViewClamp();
 int ViewFor(int showW, int showH, int colPx, int halfH, int *cols, int *rows);
 // The game's own layouts (and Emperor's small tiles, Pericles's editors): no zoom (100) until the next ViewFor.
 void ResetView();
+// The layout changed for another reason: laid out again as for a new scale, the view clamped to the map and the drawn
+// view (the minimap's rectangle) kept with it. False: no zoom, the caller lays out by itself.
+bool LayOutAgain(const char *why);
 // Installed and not switched off (the game layer's own zoom logs).
 bool Active();
 

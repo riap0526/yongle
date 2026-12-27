@@ -17,8 +17,8 @@ typedef struct core_game_info {
     const wchar_t *folder;     /* our files' folder when the game folder is protected: Documents\My Games\<folder> */
     const wchar_t *ini_file;   /* our settings file, e.g. L"emperor_engine.ini" (next to the game's exe) */
     const char *ini_file_utf8; /* the same name for logs and messages */
-    int native_width;          /* the game's own (largest) size, e.g. 1024 x 768: the smallest layout and the fixed */
-    int native_height;         /* resolution's default */
+    int native_width;          /* the game's own (largest) size, e.g. 1024 x 768: the full-screen pictures' frame, */
+    int native_height;         /* the fixed resolution's default and the narrowest city screen */
     /* The game layer's entry points (core/startup.h runs them):
        register_settings: from DllMain, before the settings file is read (kernel32 only);
        attach: at the exe's entry point, after the settings are read: checks the exe and installs the game's hooks;
@@ -44,6 +44,8 @@ typedef struct core_game_info {
     void (*before_hooks)(int at_exe_entry);
     /* exe_label's key in the languages' files (core/lang/strings.h). NULL: always in English. */
     const char *exe_label_key;
+    /* The lowest city screen the game layer can lay out, at most native_height. 0: native_height. */
+    int min_height;
 } core_game_info;
 
 /* Provided by the game layer (src/games/<game>/game.cpp); only the entry point calls it. */
@@ -55,6 +57,13 @@ void core_game_set(const core_game_info *info);
 /* The game's info; never NULL. Before core_game_set (the offline tests that do not set one): neutral values
    ("engine", engine.ini, 1024 x 768, no entry points). */
 const core_game_info *core_game(void);
+
+/* The lowest city screen: the game's min_height, or its native_height when it gives none. */
+int core_game_min_height(void);
+
+/* From the game layer's attach, when this exe's sites for screens lower than native_height did not match:
+   core_game_min_height is native_height from now on. */
+void core_game_no_low_screens(void);
 
 #ifdef __cplusplus
 }

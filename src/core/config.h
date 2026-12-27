@@ -9,10 +9,10 @@
 //   present = display      ; original (the game's own ~20 FPS, on the game thread) | display (every refresh) | cap60
 //   resolution = scaled    ; WxH: the logical resolution the game draws (scaled to the screen) | scaled: the
 //                          ; screen's native resolution divided by the display scale
-//   scale = 100            ; display scale for resolution=scaled: auto | 100..250 (percent, steps of 5)
+//   scale = 100            ; display scale for resolution=scaled: auto | 100..300 (percent, steps of 5)
 //
 //   window = fullscreen    ; fullscreen (covering the monitor, no border) | windowed (moved and sized freely; F5)
-//   window_width = auto    ; the window's client size (auto: three quarters of the monitor, at least 1024x768),
+//   window_width = auto    ; the window's client size (auto: three quarters of the monitor, at least the game's own size),
 //   window_height = auto   ; kept when the window is resized
 //   window_x = center      ; its position (center: centred on its monitor), kept when it is moved
 //   window_y = center
@@ -56,7 +56,7 @@ struct core_config {
     enum core_present_mode present;
     enum core_resolution_kind resolution; /* FIXED: resolution_w x resolution_h; SCALED: native / scale */
     int resolution_w, resolution_h;
-    int scale_percent;                    /* 0: auto; otherwise 100..250 in steps of 5 */
+    int scale_percent;                    /* 0: auto; otherwise 100..300 in steps of 5 */
     int high_resolution_timer; /* nonzero: on */
     int smooth_scroll;         /* nonzero: on */
     unsigned panel_key_vk;     /* our panel's hotkey: virtual-key code ... */

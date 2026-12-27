@@ -34,6 +34,7 @@
 #include "games/emperor/resolution.h"
 
 #include "games/emperor/fullscreen.h"
+#include "games/emperor/low_sidebar.h"
 #include "games/emperor/scroll.h"
 #include "core/scroll/zoom.h"
 #include "games/emperor/zoom.h"
@@ -50,6 +51,7 @@
 #include "core/display/virtual_display.h"
 #include "core/display/window_key.h"
 #include "core/settings/settings.h"
+#include "core/game.h"
 #include "core/log.h"
 #include "games/emperor/site.h"
 
@@ -316,12 +318,37 @@ void LayoutFallBack(const char *what)
     ToGameSize(what);
 }
 
+// On a screen of less than 768 rows the sidebar's lower half is laid out shorter first (games/emperor/low_sidebar): the
+// game sets the sidebar at every change of size, and works the message list's rectangle out after it.
+void ShortenSidebar()
+{
+    if (!core::diag::Enabled(g_layout)) {
+        low_sidebar::Set(0); // on the way back to the game's own size
+        return;
+    }
+    struct Call {
+        int cut;
+        bool done;
+    } call{core::display::RowsShort(*kScreenWidth, *kScreenHeight), false};
+    const bool ran = core::diag::Guarded(
+        g_layout,
+        [](void *p) {
+            auto &c = *static_cast<Call *>(p);
+            c.done = low_sidebar::Set(c.cut);
+        },
+        &call);
+    if (!ran || !call.done) {
+        LayoutFallBack("the sidebar could not be shortened");
+    }
+}
+
 // The sidebar against the screen's right edge (before: where the city's clip ends, columns x 80 - 2, which
 // left up to 79 px of filler on its right at sizes that are not 224 + a multiple of 80). The city's clip stays on
 // the tile grid (whole columns, LargeColumns); the gap between it and the sidebar is drawn by our city render
 // (games/emperor/scroll, SetCityExtent), and filled with leather by SidebarDraw_detour when that is off.
 void __cdecl SidebarPos_detour()
 {
+    ShortenSidebar();
     int w = *kScreenWidth;
     if (w <= 1024) {
         Original(o_SidebarPos, kSidebarPos)();
@@ -1128,8 +1155,43 @@ void Clamp(ClampCall &c)
     c.r.Forget(); // the clamped rectangle is the result
 }
 
+// The lower panel's picture on a screen of less than 768 rows: its upper rows where they are, the rest moved up over the
+// rows left out, each part drawn by the game inside its own clip rows. All its callers (the city's sidebar, the China
+// map's, the campaign map's) draw the minimap and the buttons over it afterwards.
+const Var<int> kDrawClipBottom{0x10c7318}; // the drawing's clip rows: bottom (exclusive) and top
+const Var<int> kDrawClipTop{0x10c731c};
+
+struct LowerPanelCall {
+    int id, x, a, b, c;
+    int result;
+    core::diag::Restore clip;
+};
+
+void DrawShortLowerPanel(LowerPanelCall &p)
+{
+    const int seam = low_sidebar::kLowerPanelY + low_sidebar::kSeamRow;
+    const int top = *kDrawClipTop, bottom = *kDrawClipBottom;
+    const auto draw = Original(o_ImageDraw, kImageDraw);
+    p.clip.Set(kDrawClipBottom.ptr(), bottom < seam ? bottom : seam);
+    draw(p.id, p.x, low_sidebar::kLowerPanelY, p.a, p.b, p.c);
+    p.clip.Undo();
+    p.clip.Set(kDrawClipTop.ptr(), top > seam ? top : seam);
+    p.result = draw(p.id, p.x, low_sidebar::kLowerPanelY - low_sidebar::Cut(), p.a, p.b, p.c);
+    p.clip.Undo();
+}
+
 int __cdecl ImageDraw_detour(int id, int x, int y, int a, int b, int c)
 {
+    if (y == low_sidebar::kLowerPanelY && low_sidebar::Cut() > 0 && core::diag::Enabled(g_layout) &&
+        id == ImageId(kGroupSidebarLower)) {
+        LowerPanelCall call{id, x, a, b, c, 0, {}};
+        if (core::diag::Guarded(
+                g_layout, [](void *p) { DrawShortLowerPanel(*static_cast<LowerPanelCall *>(p)); }, &call,
+                &call.clip)) {
+            return call.result;
+        }
+        LayoutFallBack("the sidebar's lower panel could not be drawn");
+    }
     if (core::diag::Enabled(g_clamp)) {
         if (g_artId < 0 || id == g_artId) { // other images: nothing to do (no guard on every image the game draws)
             ClampCall call{id, {}};
@@ -1369,6 +1431,9 @@ bool Attach(const core_config *cfg)
             const BYTE jl = 0x7c;            // jnz rel8 -> jl rel8
             patched += PatchCode(at, &jl, 1);
         }
+    }
+    if (!low_sidebar::Attach()) {
+        core_game_no_low_screens(); // before switching reads the smallest size
     }
     switching::Install(Game(), cfg); // before the hooks: their fallbacks go back to the game's size through it
     Install(kModeGetSize, &ModeGetSize_detour, o_ModeGetSize);

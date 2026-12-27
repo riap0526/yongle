@@ -31,6 +31,7 @@ const core_game_info kEmperor = {
     "https://github.com/riap0526/yongle/releases/latest",
     &emperor_before_hooks, // the larger tables, before any hook (off unless the environment asks for it)
     kExeLabel.key,
+    720, // the lowest city screen: the sidebar's box gives the rows (core/display/city_layout RowsShort)
 };
 
 } // namespace

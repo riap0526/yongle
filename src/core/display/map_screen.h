@@ -3,7 +3,8 @@
 //
 // The game keeps drawing its map exactly as it always does -- the picture at (0, top bar), the origin there, scroll
 // offsets 0 (they are saved in the savegame and stay untouched) -- but into a buffer of ours. It is then shown in the
-// map area (left of the sidebar, below the top bar): the map inside the dialog panel's fret border
+// map area (left of the sidebar, below the top bar as it is drawn: areaTop, which may be above the row the game draws
+// its map from): the map inside the dialog panel's fret border
 // (core/display/framed_screens: BorderPicture), scaled to the area (mode scaled: as large as fits, or a scale of
 // one's own) or at its own size (native, the default), over the same map blurred and darkened or the city as it was
 // when the map opened (background). City markers, names, routes and armies are part of the map's pixels, so they move
@@ -17,14 +18,16 @@
 // background drew there, the sidebar's strip back to the screen, and shows the map again.
 //
 // Nothing here knows a game address: the game layer gives its variables (core::site::Var, read at each use), its top
-// bar height, when the map may be taken over at all, which screens may show the city around the map, the game's own
+// bar height, where the map area starts, when the map may be taken over at all, which screens may show the city around
+// the map, the game's own
 // map box (shown as the game drew it when the map is not where we expect it), the empty point for the mouse beside
 // the map, and the calls of its own drawing, in a MapGame, every field required. The game layer hooks its functions
 // and calls Draw, TopBar, WithMapMouse and CampaignDraw from its detours.
 //
 // A map wider than the map area is drawn the game's way. A map only taller than the area (Emperor's 848x746 below 786
 // rows, e.g. 1366x768) is drawn whole into our buffer -- the game's height and its clip's bottom raised to the map's
-// for the drawing and for the input's mouse -- and shown smaller, as large as fits (added for Zeus).
+// for the drawing and for the input's mouse -- and shown at its own size, its middle in the area and its upper and lower
+// edge cut.
 //
 // Failure: one guard (the game layer's Feature). On an exception the map is drawn the game's own way from then on
 // (top left, the real mouse).
@@ -44,6 +47,7 @@ struct MapGame {
     using DrawMap_fn = void (*)(core::diag::Restore &r); // the game's map drawing; changes go through r (undone after)
     using TopBar_fn = void (*)(int arg);                 // the game's own top bar piece (the unhooked function)
     using Box_fn = RECT (*)(int ddW, int ddH, int sidebarX, int mapW, int mapH);
+    using Row_fn = int (*)();
     using Empty_fn = void (*)(int mapW, int mapH, int sidebarX, int *gx, int *gy);
 
     MapGame(const char *logPrefix, core::diag::Feature *feature, const char *phaseName,
@@ -52,13 +56,15 @@ struct MapGame {
             core::site::Var<int> sidebarX, core::site::Var<int> mouseX, core::site::Var<int> mouseY, core::site::Var<int> originX,
             core::site::Var<int> originY, core::site::Var<int> scrollX, core::site::Var<int> scrollY,
             core::site::Var<int> mapW, core::site::Var<int> mapH, core::site::Var<int> mapNumber, int topBarH,
-            int scrollSlack, Allowed_fn takeOver, Allowed_fn cityBackground, DrawMap_fn drawMap, TopBar_fn topBar, Box_fn gameBox,
+            Row_fn areaTop, int scrollSlack, Allowed_fn takeOver, Allowed_fn cityBackground, DrawMap_fn drawMap,
+            TopBar_fn topBar, Box_fn gameBox,
             Empty_fn emptyPoint)
         : logPrefix(logPrefix), feature(feature), phaseName(phaseName), drawBuffer(drawBuffer), pitch(pitch),
           ddWidth(ddWidth), ddHeight(ddHeight), clipBottom(clipBottom), redraw(redraw), sidebarX(sidebarX),
           mouseX(mouseX), mouseY(mouseY),
           originX(originX), originY(originY), scrollX(scrollX), scrollY(scrollY), mapW(mapW), mapH(mapH),
-          mapNumber(mapNumber), topBarH(topBarH), scrollSlack(scrollSlack), takeOver(takeOver), cityBackground(cityBackground),
+          mapNumber(mapNumber), topBarH(topBarH), areaTop(areaTop), scrollSlack(scrollSlack),
+          takeOver(takeOver), cityBackground(cityBackground),
           drawMap(drawMap), topBar(topBar), gameBox(gameBox), emptyPoint(emptyPoint)
     {
     }
@@ -78,7 +84,9 @@ struct MapGame {
     core::site::Var<int> scrollX, scrollY; // expected 0 (or down to -scrollSlack)
     core::site::Var<int> mapW, mapH;       // the loaded picture (0: none loaded yet)
     core::site::Var<int> mapNumber;        // which map (the background's cache key)
-    int topBarH;                           // the map area starts below it
+    int topBarH;                           // the row the game draws its map from (its origin), also in our layer
+    Row_fn areaTop;                        // the first row of the map area on the screen, asked for each drawing
+                                           // (topBarH, or less when the top bar is drawn with fewer rows)
     int scrollSlack;                       // a map that fits may leave its scroll this far below 0 (the game draws
                                            // the picture at 0, the objects at the scroll: e.g. Zeus's -1)
     Allowed_fn takeOver;       // the game's own conditions (e.g. not the editor's map, not at the game's own sizes)
@@ -108,6 +116,9 @@ void CampaignDraw(void (*original)());
 
 // Whether the map was shown by us on the last frame (the campaign map's frames follow it).
 bool Shown();
+
+// The first row of the map area we show now; 0 when the map on the screen is not ours (the game's own, from topBarH).
+int ShownTop();
 
 // Settings: the choices and labels (the game layer registers the items with its own texts) and their apply
 // functions (core::settings::OnChange); FitPercent ends the scale slider at what fits now.

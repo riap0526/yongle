@@ -21,6 +21,7 @@ set(GAME_SOURCES
     src/games/emperor/emperor.cpp
     src/games/emperor/scroll.cpp
     src/games/emperor/resolution.cpp
+    src/games/emperor/low_sidebar.cpp
     src/games/emperor/fullscreen.cpp
     src/games/emperor/text.cpp
     src/games/emperor/ui_fixes.cpp
@@ -126,7 +127,8 @@ macro(game_add_tests)
     # range with fake game functions. The parts of the DLL they call that are not under test (output, panel,
     # virtual display) are stubbed in the test.
     add_executable(test_restore src/games/emperor/test_restore.cpp
-        src/games/emperor/scroll.cpp src/games/emperor/resolution.cpp src/games/emperor/emperor.cpp
+        src/games/emperor/scroll.cpp src/games/emperor/resolution.cpp src/games/emperor/low_sidebar.cpp
+        src/games/emperor/emperor.cpp
         src/games/emperor/ui_fixes.cpp src/games/emperor/china_map.cpp src/games/emperor/display_options.cpp
         src/games/emperor/scroll_arrows.cpp src/core/ui/scroll_repeat.cpp
         src/games/emperor/message_box.cpp src/core/ui/message_rows.cpp

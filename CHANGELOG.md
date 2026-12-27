@@ -13,6 +13,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - **Copy and paste text in the load and save window's name and filter boxes.** Ctrl+A selects everything; Ctrl+C, Ctrl+X and Ctrl+V (or Ctrl+Insert, Shift+Delete and Shift+Insert) use the Windows clipboard.
 - **Autosave settings: how often and how many.** Options > General has two new autosave settings: save the city every 1, 2, 3, 6 or 12 months, and keep 2 to 10 autosaves. They are numbered, and _1 is always the newest. The save at the start of a mission keeps older copies too, as -old1 and -old2.
 - **Replay map tells you when a mission can't be replayed.** Saved games from other players often need a campaign or city map you don't have. The game now says what is missing and leaves your city open, instead of starting an empty city.
+- **You can now set a larger display scale.** The most is 150 % on a 1920×1080 screen (was 140 %), 200 % on 2560×1440 (was 185 %) and 300 % on 3840×2160 (was 250 %). The game can also run at 1280×720. From 720 to 767 pixels high, the sidebar's box with the minimap and the messages is a little shorter.
 - **Language packs: play in another language and switch without restarting the game.** Put a pack in the `languages` folder next to the game and choose the language in Options > General > General. When you close the window, all text changes, including Yongle's own. Text that a pack doesn't translate stays in English. No language pack is included yet.
 
 ### Changed
@@ -20,6 +21,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - **The original game can't open saves made with this version unless you export them.** Every save is now in Yongle's own format (`.svx`). Your original saves still open in Yongle.
 - **Multiplayer is currently not supported.** Multiplayer Scenarios on the main menu is red and only says so. To play multiplayer, remove `ddraw.dll`.
 - **Replay map in Open Play restarts your city with the settings you first chose.** It no longer opens the options window.
+- **The empire map stays sharp when the game is less than 786 pixels high.** It keeps its normal size; the top and bottom edges are cut off, but no cities.
 
 ### Fixed
 
@@ -37,6 +39,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 - Before you remove Yongle or go back to an older version, export the saves you want to keep. If you are in the middle of a campaign, finish it first. The original game and older versions of Yongle can't open `.svx` files.
 - Your `.sav` files still open. When you save under the name of one, the old file goes to the Recycle Bin. An automatic save deletes the old `.sav` of the same name without using the Recycle Bin.
+- If your display scale was set higher than your screen allowed, the game used the largest scale that fit. The largest scale that fits is now higher, so everything may look a little larger. For example, on a 2560×1440 screen, a setting of 200 % gave you 185 % before and now gives you 200 %. To keep the old size, set it to 185 %. Auto does not change. If you set a fixed resolution less than 768 pixels high, the game raised the height to 768 before. Now it only raises heights below 720, to 720. For example, 1280×720 ran at 1280×768 before and now runs at 1280×720.
 - A shortcut that starts the game with one of your saves (`Emperor.exe /sg=Save\...\name.sav`) still works. When you save under that name, the old `.sav` goes to the Recycle Bin, and the shortcut then opens the new `.svx` instead. If the shortcut names the `.sav` and both files are there, Yongle opens the newer one. A shortcut can also name the `.svx` file itself.
 - New setting: `save_window_sort` in `[ui]`. It takes its default when it is missing; no setting was renamed.
 - New setting: `language` in `[ui]`. It takes its default when it is missing; no setting was renamed.

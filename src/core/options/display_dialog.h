@@ -112,7 +112,7 @@ void OnLoop();
 
 // Pure parts, for the offline test.
 
-// The largest scale (100..250, steps of 5) at which native / scale is still at least min (100 when none).
+// The largest scale (100..300, steps of 5) at which native / scale is still at least min (100 when none).
 int MaxScale(int nativeW, int nativeH, int minW, int minH);
 // The scale one step away from current (dir -1 or +1; current 0 = auto, which steps from the scale it chose, to the
 // next 5 % step: 133 % -> 135 % / 130 %), kept within 100..MaxScale. Returns current's effective value when there is

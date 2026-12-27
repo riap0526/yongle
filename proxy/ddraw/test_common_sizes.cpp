@@ -62,6 +62,12 @@ int main()
     Check(std::strcmp(List(s, n), "2560x1080 3440x1440*") == 0, "ultrawide 3440x1440: 21:9 sizes");
     n = core::display::CommonSizes(1366, 768, 1024, 768, false, s, 64);
     Check(std::strcmp(List(s, n), "1366x768*") == 0, "1366x768 laptop: only itself (720p is below the minimum)");
+    // The games' smallest city screen, 1024 x 720.
+    n = core::display::CommonSizes(2560, 1440, 1024, 720, false, s, 64);
+    Check(std::strcmp(List(s, n), "1280x720 1366x768 1600x900 1920x1080 2560x1440*") == 0,
+          "2560x1440 screen, 720 rows at least: 1280x720 too");
+    n = core::display::CommonSizes(1280, 720, 1024, 720, false, s, 64);
+    Check(std::strcmp(List(s, n), "1280x720*") == 0, "1280x720 screen, 720 rows at least: itself");
     n = core::display::CommonSizes(2560, 1440, 1024, 768, true, s, 64);
     std::printf("2560x1440, all aspects: %s\n", List(s, n));
     Check(Sorted(s, n) && n > 10, "all aspects: more sizes, smallest first");

@@ -106,13 +106,11 @@ const Text kShared[] = {
     {"ui", "minimap_picture_scale", "How large the minimap screenshot saved with its key is (see Hotkeys), in times "
                                     "the minimap in the game. It does not change the minimap beside the city.",
      kMinimapScale, N(kMinimapScale), false, "Minimap screenshot: size"},
-    {"ui", "side_extras", "On: adds game speed controls and info below the side panel, including unemployment, invasions, the "
-                          "status of heroes or gods, and more. Off: the regular side panel fills the space. Needs a game "
-                          "drawn taller than about 820 pixels; the taller, the more is shown.",
+    {"ui", "side_extras", "Adds game speed controls and info below the side panel, such as unemployment, invasions "
+                          "and the status of heroes or gods. Needs a game drawn taller than about 820 pixels.",
      nullptr, 0},
-    {"gameplay", "keep_speed", "At a high resolution or in a large city, the original game runs slower than the speed "
-                               "you set: the months take longer. On: the game keeps the speed you set. Off: as in the "
-                               "original. On a fast computer with a small city, you may see no difference.",
+    {"gameplay", "keep_speed", "The game keeps the speed you set instead of slowing down at high resolutions or in "
+                               "large cities.",
      nullptr, 0},
     {"gameplay", "full_speed", "How 100% speed behaves. In the original game, 100% is as fast as your computer can go, "
                                "which on today's computers is often far faster than 90%. Other speeds are not "
@@ -134,9 +132,8 @@ const Text kShared[] = {
     {"gameplay", "autosave_interval", "How often the game saves your city by itself, while the game's own Autosave "
                                       "option is on. The save at the start of a mission is not changed.",
      kAutosaveInterval, N(kAutosaveInterval)},
-    {"gameplay", "autosave_count", "How many autosaves are kept, numbered: _1 is always the newest, _2 the one before "
-                                   "it, and so on; the oldest one past this number is deleted. The save at the start "
-                                   "of a mission keeps its own name, with -old1, -old2 and so on.",
+    {"gameplay", "autosave_count", "How many autosaves are kept. The newest ends in _1, the one before it in _2, and "
+                                   "so on; when there are more, the oldest is deleted.",
      nullptr, 0},
     {"gameplay", "message_list_full", "The game keeps at most 1,000 messages. What happens once the list is full. Saved "
                                       "games keep the same format and still load without {product}.",
@@ -146,7 +143,7 @@ const Text kShared[] = {
                               "city.",
      kResolution, N(kResolution)},
     {"video", "scale", "How large everything is, menus and loading screens too. Larger is bigger but softer.\nAuto: "
-                       "1080 pixels high on a taller screen. Never less than 1024 x 768.",
+                       "1080 pixels high on a taller screen. Never less than 1024 x 720.",
      nullptr, 0},
     {"video", "scaling", "How the picture is enlarged when the game's pixels are not the screen's: a display scale "
                            "above 100%, 1024 x 768, the menus, a window. In full screen at 100% all three look the "
@@ -175,10 +172,8 @@ const Text kShared[] = {
      kBackgroundSound, N(kBackgroundSound)},
     {"audio", "ambient_sounds", "How often the city plays a random ambient sound of its buildings and land.",
      kAmbient, N(kAmbient), false, "Ambient sounds: how often"},
-    {"audio", "nature_sounds", "The original game comes with these recordings but never played them. Played the way "
-                               "the game designed them as 3D sounds, recreated in stereo: now and then in the city, "
-                               "one comes down from above, moves around you for a while and rises away again, at the "
-                               "ambient sounds volume.",
+    {"audio", "nature_sounds", "Sounds like birds and wind play in the city now and then. Each one fades in, moves "
+                               "around you and fades out. The Ambient sounds slider also sets their volume.",
      nullptr, 0},
     {"audio", "nature_sounds_gap", "About how many seconds pass from the end of one to the start of the next.", nullptr,
      0, false, "Nature sounds: time between (s)"},
@@ -209,9 +204,8 @@ const Text kShared[] = {
                            "lowest difficulty you played it at: once you lower it, raising it again later does not "
                            "change that.",
      nullptr, 0, false, "Difficulty"},
-    {"game", "auto_defend", "When enemies come, your soldiers gather and march out to meet them by themselves. Some "
-                            "time after the enemies have left, they go back to their forts. It can't be changed while "
-                            "enemies are attacking.",
+    {"game", "auto_defend", "When enemies come, your soldiers march out to meet them on their own and return to "
+                            "their forts later. You can't change this during an attack.",
      nullptr, 0, false, "Auto defend"},
     {"game", "music", "The music. The slider sets its volume.", nullptr, 0, false, "Music"},
     {"game", "speech", "The spoken voices. The slider sets their volume.", nullptr, 0, false, "Speech"},

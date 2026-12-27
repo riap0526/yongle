@@ -29,6 +29,7 @@
 #include "core/options/game_options.h"
 #include "core/options/window.h"
 #include "core/settings/settings.h"
+#include "games/emperor/low_sidebar.h"
 #include "games/emperor/china_map.h"
 #include "games/emperor/keys.h"
 #include "games/emperor/language.h"
@@ -2200,8 +2201,8 @@ void ChinaMap()
     ++core::lang::g_changes;
 
     // At 1364x768 (sidebar 1138): the map (848 x 746) is taller than the area (728 rows): drawn whole with
-    // the game's height and clip raised to 786 for the call, shown as large as the map fits (728 / 746), the border
-    // cut at the top and bottom, the input with the same height.
+    // the game's height and clip raised to 786 for the call, shown at its own size with its middle in the area, its
+    // first and last 9 rows cut, the input with the same height.
     for (int mode = 1; mode >= 0; --mode) {
         MapScreen(1364, 768, 1138);
         emperor::china_map::SetModeForTest(mode, 0);
@@ -2211,41 +2212,46 @@ void ChinaMap()
               mode ? "1364x768 native: drawn whole into our layer (dd_height and clip 786 for the call)"
                    : "1364x768 scaled: drawn whole into our layer (dd_height and clip 786 for the call)");
         Check(At<int>(aDdH) == 768 && At<int>(aClipBottom) == 768, "1364x768: dd_height and the clip back afterwards");
-        const double ts = 728.0 / 746;
-        const int ttx = (1138 - static_cast<int>(880 * ts + 0.5)) / 2, tty = 40 + (728 - static_cast<int>(778 * ts + 0.5)) / 2;
+        const int ttx = (1138 - 880) / 2, tty = 40 + (728 - 778) / 2;
         Check(Screen(100, 39) == kSentinel16 && Screen(1200, 400) == kSentinel16 && Screen(5, 767) != kSentinel16 &&
                   Screen(1137, 41) != kSentinel16,
               "1364x768: the whole map area filled (backdrop and map), not the top bar or the sidebar");
         // The framed map itself (not only the backdrop; seen in testing: the map was missing): the fret border's
-        // left edge (the fake border is 0x1111, 16 px: about 15 px shrunk) and the map right of it.
-        Check(Screen(ttx + 5, 400) == 0x1111 && Screen(ttx + 30, 400) != 0x1111 && Screen(ttx + 30, 400) != kSentinel16,
-              "1364x768: the shrunk border and map drawn (the border's left edge, the map right of it)");
-        const int tcx = ttx + static_cast<int>((16 + 424 + 0.5) * ts), tcy = tty + static_cast<int>((16 + 373 + 0.5) * ts);
+        // left edge (the fake border is 0x1111, 16 px) and the map right of it, pixel for pixel.
+        Check(Screen(ttx + 15, 400) == 0x1111 && Screen(ttx + 16, 40) == MapPattern(0, 9) &&
+                  Screen(ttx + 16 + 300, 400) == MapPattern(300, 400 - tty - 16) &&
+                  Screen(ttx + 16 + 847, 767) == MapPattern(847, 736),
+              "1364x768: the border's left edge, the map's middle at its own size (its rows 9 to 736)");
+        const int tcx = ttx + 16 + 424, tcy = tty + 16 + 373;
         At<int>(aMouseX) = tcx;
         At<int>(aMouseY) = tcy;
         input();
-        Check(g_map.mouseX >= 423 && g_map.mouseX <= 425 && g_map.mouseY >= 412 && g_map.mouseY <= 414 &&
-                  g_map.inputHeight == 786,
+        Check(g_map.mouseX == 424 && g_map.mouseY == 413 && g_map.inputHeight == 786,
               "1364x768: the map's middle clicked is the map's, the input sees the map's height (786)");
-        const int bottom = tty + static_cast<int>((16 + 740 + 0.5) * ts);
-        At<int>(aMouseY) = bottom;
+        At<int>(aMouseY) = 767;
         input();
-        Check(g_map.mouseY >= 778 && g_map.mouseY <= 782 && At<int>(aDdH) == 768,
-              "1364x768: the map's lowest rows answer (y 780 of 786); dd_height back afterwards");
+        Check(g_map.mouseY == 776 && At<int>(aDdH) == 768,
+              "1364x768: the screen's last row is the map's row 736 (y 776 of 786); dd_height back afterwards");
+        // The campaign map: the markers' hover the same, the height for them the map's.
+        At<int>(aMouseY) = tcy;
+        g_map.campaign = 0;
+        MapDetour<MapVoid_fn>("campaign_map_sidebar_draw")();
+        Check(g_map.campaign == 1 && g_map.mouseX == 424 && g_map.mouseY == 413 && At<int>(aMouseX) == tcx && At<int>(aMouseY) == tcy,
+              "1364x768: the campaign map's hover in map coordinates");
     }
-    // Shrinking the map fails -- logged, the game's drawing as it drew it, the real
+    // Putting the map on the screen fails -- logged, the game's drawing as it drew it, the real
     // mouse.
     MapScreen(1364, 768, 1138);
     emperor::china_map::SetModeForTest(1, 0);
     core::display::map_screen::FailScalingForTest(true);
     draw();
     core::display::map_screen::FailScalingForTest(false);
-    Check(LogContains("could not be shrunk to") && LogContains("drawn the game's way"),
-          "1364x768, shrinking fails: logged, drawn the game's way");
+    Check(LogContains("could not be scaled to") && LogContains("drawn the game's way"),
+          "1364x768, the scaling fails: logged, drawn the game's way");
     At<int>(aMouseX) = 500;
     At<int>(aMouseY) = 400;
     input();
-    Check(g_map.mouseX == 500 && g_map.mouseY == 400, "shrinking failed: the real mouse (nothing of ours shown)");
+    Check(g_map.mouseX == 500 && g_map.mouseY == 400, "1364x768, the scaling failed: the real mouse (nothing of ours shown)");
     MapScreen(1364, 768, 1138); // the first map (not loaded yet): drawn at the screen's height, then again whole
     At<int>(aMapW) = 0;
     At<int>(aMapH) = 0;
@@ -2253,7 +2259,7 @@ void ChinaMap()
     draw();
     Check(g_map.draws == 2 && g_map.drawHeight == 786 && At<int>(aDdH) == 768 && Screen(5, 767) != kSentinel16,
           "1364x768, the first map: drawn again whole (786), then shown");
-    Check(LogContains("taller than the 1138x728 map area: drawn whole (786 rows) and shown smaller"),
+    Check(LogContains("taller than the 1138x728 map area: drawn whole (786 rows), its middle shown"),
           "log: the map taller than the area");
 
     // A scale of one's own: 100% at 2560x1440 is the same as native.
@@ -2983,9 +2989,8 @@ void DifficultyOptions()
     Check(rows.size() == 2 && rows[0].choices.size() == 5 && rows[0].choices[0] == "153,1" &&
               rows[0].choices[4] == "153,5" && rows[0].defaultValue == 2 && rows[1].id == "auto_defend",
           "difficulty: in the city, single player: the game's five levels (group 153), default Normal; auto defend");
-    Check(rows[1].help.find("Auto Combat On") != std::string::npos &&
-              rows[1].help.find("before you remove Yongle") != std::string::npos,
-          "difficulty: Yongle's auto defend text says the army panel's words and to switch it off first");
+    Check(rows[1].help.find("Turn it off before you remove Yongle") != std::string::npos,
+          "difficulty: Yongle's auto defend text says to turn it off first");
     // Not shown: multiplayer, the editor, the other screens; shown with a company or a god selected.
     struct Case {
         int screen, editor, multi;
@@ -4290,6 +4295,274 @@ void PeopleRoomFault()
     g_figuresR[5][0x16] = 2;
     RebuildDetourR()();
     Check(g_figuresR[5][0x16] == 2, "after the fault: nothing freed, the game's own rebuild");
+}
+
+// A screen of 720 to 767 rows (games/emperor/low_sidebar): the eleven values that lay the sidebar's lower half out, and
+// the lower panel's picture drawn without the rows it is short of. Every value is written out for its height.
+struct LowValue {
+    DWORD at;
+    int size, own;
+};
+const LowValue kLowValues[] = {
+    {0x53b1e7, 4, 167}, {0x53b2d1, 4, 167}, {0x53b611, 4, 167}, {0x53b641, 4, 167}, {0x5b85eb, 4, 167},
+    {0x489d86, 4, 167}, {0x42fc4b, 4, 167}, {0x53c28e, 4, 270}, {0x449291, 4, 166}, {0x81b6ee, 2, 260},
+    {0x855702, 2, 692},
+};
+struct LowCase {
+    int h, buttons, minimap, list, arrow, edge; // the values in the order above (the first seven are one)
+};
+const LowCase kLowCases[] = {
+    {768, 167, 270, 166, 260, 692}, {720, 119, 222, 118, 212, 644}, {735, 134, 237, 133, 227, 659},
+    {767, 166, 269, 165, 259, 691}, {900, 167, 270, 166, 260, 692}, {720, 119, 222, 118, 212, 644},
+    {768, 167, 270, 166, 260, 692},
+};
+
+// The values as the exe has them, each between bytes of our own (nothing but the value may change).
+void PlantLowValues()
+{
+    for (const LowValue &v : kLowValues) {
+        std::memset(reinterpret_cast<BYTE *>(v.at + g_imageShift) - 4, 0xc5, 12);
+        std::memcpy(reinterpret_cast<BYTE *>(v.at + g_imageShift), &v.own, static_cast<size_t>(v.size));
+    }
+}
+
+bool LowValuesAre(const LowCase &c)
+{
+    for (int i = 0; i < 11; ++i) {
+        const LowValue &v = kLowValues[i];
+        const int want = i < 7 ? c.buttons : i == 7 ? c.minimap : i == 8 ? c.list : i == 9 ? c.arrow : c.edge;
+        const BYTE *p = reinterpret_cast<const BYTE *>(v.at + g_imageShift);
+        int now = 0;
+        std::memcpy(&now, p, static_cast<size_t>(v.size));
+        if (now != want) {
+            std::printf("    0x%lx is %d, not %d\n", v.at, now, want);
+            return false;
+        }
+        for (int k = -4; k < 8; ++k) {
+            if ((k < 0 || k >= v.size) && p[k] != 0xc5) {
+                std::printf("    a byte beside 0x%lx changed\n", v.at);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// The game's image_draw for the lower panel's picture (group 0x274, 226 x 310): each row its own colour, inside the
+// game's clip rows (bottom exclusive).
+int g_panelDraws = 0, g_panelY[8];
+int __cdecl FakeLowPanelDraw(int id, int x, int y, int, int, int)
+{
+    if (Fires("low_panel")) {
+        Fault();
+    }
+    if (g_panelDraws < 8) {
+        g_panelY[g_panelDraws] = y;
+    }
+    ++g_panelDraws;
+    if (id == 0x274) {
+        for (int r = 0; r < 310; ++r) {
+            if (y + r >= At<int>(0x10c731c) && y + r < At<int>(0x10c7318)) {
+                Px(x, y + r) = static_cast<WORD>(0x4000 + r);
+                Px(x + 225, y + r) = static_cast<WORD>(0x4000 + r);
+            }
+        }
+    }
+    return 1;
+}
+
+void __cdecl FakeOwnSidebarPos() // ui_set_sidebar_position at 1024 (and 800) wide
+{
+    At<int>(aSidebarX) = At<int>(aScreenW) == 1024 ? 798 : 638;
+}
+
+// The game's drawing buffer, as wide as Px takes it to be, and its own sidebar position.
+void LowScreen()
+{
+    Thunk(0x5b5a00, reinterpret_cast<void *>(&FakeOwnSidebarPos));
+    static WORD back[1920 * 1080];
+    At<BYTE *>(aDrawBuffer) = reinterpret_cast<BYTE *>(back);
+    At<int>(aPitch) = 1920 * 2;
+    At<int>(aDdW) = 1920;
+}
+
+void LowSidebar()
+{
+    using Fn = void(__cdecl *)();
+    using Draw_fn = int(__cdecl *)(int, int, int, int, int, int);
+    core_config c = Config1920();
+    PlantLowValues();
+    LowScreen();
+    Check(emperor::low_sidebar::Attach(), "the game's eleven values as expected");
+    Thunk(0x413960, reinterpret_cast<void *>(&FakeLowPanelDraw));
+    emperor::resolution::InstalledForTest(&c);
+    const auto position = Res<Fn>("ui_set_sidebar_position");
+    const auto draw = Res<Draw_fn>("image_draw");
+    for (int w : {1024, 1920}) {
+        for (const LowCase &k : kLowCases) {
+            std::printf("  %d x %d\n", w, k.h);
+            At<int>(aScreenW) = w;
+            At<int>(aScreenH) = k.h;
+            At<int>(aDdH) = k.h;
+            At<int>(0x10c7318) = k.h; // the clip rows: the screen
+            At<int>(0x10c731c) = 0;
+            position();
+            Check(LowValuesAre(k), "the eleven values, and nothing beside them");
+            const int x = w - 226, cut = k.h < 768 ? 768 - k.h : 0;
+            Check(At<int>(aSidebarX) == x, "the sidebar where it is at any height");
+            for (int y = 0; y < 1080; ++y) {
+                Px(x, y) = Px(x + 225, y) = 0x0101;
+            }
+            g_panelDraws = 0;
+            draw(0x274, x, 458, 0, 0, 0);
+            bool ok = true;
+            for (int y = 0; y < 1080; ++y) {
+                int row = -1; // the picture's row wanted there
+                if (y >= 458 && y < 548) {
+                    row = y - 458;
+                }
+                else if (y >= 548 && y < 768 - cut) {
+                    row = y - 458 + cut;
+                }
+                const WORD want = row < 0 ? 0x0101 : static_cast<WORD>(0x4000 + row);
+                ok = ok && Px(x, y) == want && Px(x + 225, y) == want;
+            }
+            Check(ok, "the lower panel's picture: rows 0..89, then from 90 + the missing rows to its last (309)");
+            Check(At<int>(0x10c7318) == k.h && At<int>(0x10c731c) == 0, "the game's clip rows back");
+            Check(g_panelDraws == (cut ? 2 : 1), "one drawing at 768 rows and more");
+            g_panelDraws = 0;
+            draw(0x275, x, 458, 0, 0, 0);
+            draw(0x274, x, 457, 0, 0, 0);
+            Check(g_panelDraws == 2, "another picture there, or this one elsewhere: as the game draws it");
+        }
+    }
+    // The game's own smaller sizes have a sidebar of their own.
+    At<int>(aScreenW) = 800;
+    At<int>(aScreenH) = 600;
+    position();
+    Check(LowValuesAre(kLowCases[0]), "800 x 600: the game's values");
+
+    // One value changed by somebody else: none is written, and the game goes back to its own size.
+    At<int>(aScreenW) = 1280;
+    At<int>(0x449291) = 200;
+    At<int>(aScreenH) = 720;
+    position();
+    At<int>(0x449291) = 166;
+    Check(LowValuesAre(kLowCases[0]) && LogContains("the sidebar could not be shortened") &&
+              LogContains("the message list's height less 104 is not as it was left"),
+          "a value not as it was left: nothing changed, back to the game's own size");
+}
+
+// The same on the way back from 720 rows: the other ten are the game's again.
+void LowSidebarBack()
+{
+    PlantLowValues();
+    Check(emperor::low_sidebar::Attach() && emperor::low_sidebar::Set(48) && LowValuesAre(kLowCases[1]), "720 rows");
+    At<int>(0x449291) = 200;
+    Check(!emperor::low_sidebar::Set(0) && emperor::low_sidebar::Cut() == 0 && At<int>(0x449291) == 200,
+          "somebody else's value stays");
+    At<int>(0x449291) = 166;
+    Check(LowValuesAre(kLowCases[0]), "the others are the game's again");
+    Check(emperor::low_sidebar::Set(33) && emperor::low_sidebar::Set(0) && LowValuesAre(kLowCases[0]),
+          "all as they were left: all back");
+}
+
+void LowGame() // the game's info as the DLL gives it: 720 rows at least
+{
+    static core_game_info info = *core_game();
+    info.min_height = 720;
+    core_game_set(&info);
+}
+
+// The city as low as 720 rows (the game's info gives it): the settings reach it, the front-end screens and the way
+// back after an error stay 1024 x 768; with the sidebar's values not as expected the city ends at 768.
+void LowCityScreen()
+{
+    using Fn = void(__cdecl *)(int);
+    LowGame();
+    PlantLowValues();
+    emperor::low_sidebar::Attach();
+    core_config c = Config1920();
+    c.resolution_w = 1280;
+    c.resolution_h = 720;
+    At<char>(aGameScreen) = 0;
+    emperor::resolution::InstalledForTest(&c);
+    Res<Fn>("screen_mode_get_size")(3);
+    Check(At<int>(aScreenW) == 1024 && At<int>(aScreenH) == 768, "a front-end screen: 1024 x 768");
+    At<char>(aGameScreen) = 1;
+    emperor::resolution::OnLoop();
+    Res<Fn>("screen_mode_get_size")(3);
+    Check(At<int>(aScreenW) == 1280 && At<int>(aScreenH) == 720, "1280 x 720 in the city");
+    ModeChangeTo(1280, 600);
+    Res<Fn>("screen_mode_get_size")(3);
+    Check(At<int>(aScreenW) == 1280 && At<int>(aScreenH) == 720, "1280 x 600: 720 rows at least");
+    core_game_no_low_screens();
+    Res<Fn>("screen_mode_get_size")(3);
+    Check(At<int>(aScreenW) == 1280 && At<int>(aScreenH) == 768, "no low screens: 768 rows at least");
+}
+
+// An error in the change to a low city: the game's own 1024 x 768, not 1024 x 720.
+void LowCityScreenFault()
+{
+    LowGame();
+    core_config c = Config1920();
+    c.resolution_w = 1280;
+    c.resolution_h = 720;
+    emperor::resolution::InstalledForTest(&c);
+    At<int>(aScreenW) = 1024;
+    At<int>(aScreenH) = 768;
+    g_fault = "change_mode";
+    emperor::resolution::OnLoop();
+    Check(At<int>(aScreenW) == 1280 && At<int>(aScreenH) == 720, "the change to 1280 x 720 fails after the size");
+    Sleep(520);
+    emperor::resolution::OnLoop();
+    emperor::resolution::OnLoop();
+    Check(At<int>(aScreenW) == 1024 && At<int>(aScreenH) == 768 && LogContains("the game runs at its own 1024x768"),
+          "next loops: the game's own 1024 x 768");
+}
+
+// An error while the short panel is drawn: the picture as the game draws it, back to the game's own size, and the
+// values the game's when it has been laid out again.
+void LowSidebarFault()
+{
+    using Fn = void(__cdecl *)();
+    using Draw_fn = int(__cdecl *)(int, int, int, int, int, int);
+    core_config c = Config1920();
+    PlantLowValues();
+    LowScreen();
+    emperor::low_sidebar::Attach();
+    Thunk(0x413960, reinterpret_cast<void *>(&FakeLowPanelDraw));
+    emperor::resolution::InstalledForTest(&c);
+    At<int>(aScreenW) = 1280;
+    At<int>(aScreenH) = 720;
+    At<int>(0x10c7318) = 720;
+    At<int>(0x10c731c) = 0;
+    Res<Fn>("ui_set_sidebar_position")();
+    Check(LowValuesAre(kLowCases[1]), "720 rows");
+    g_fault = "low_panel";
+    g_panelDraws = 0;
+    Check(Res<Draw_fn>("image_draw")(0x274, 1054, 458, 0, 0, 0) == 1 && g_panelDraws == 1 && g_panelY[0] == 458,
+          "a fault: drawn once more, the game's way");
+    Check(At<int>(0x10c7318) == 720 && At<int>(0x10c731c) == 0, "the clip rows back");
+    Check(LogContains("the sidebar's lower panel could not be drawn"), "log: back to the game's own size");
+    At<int>(aScreenW) = 1024;
+    At<int>(aScreenH) = 768;
+    Res<Fn>("ui_set_sidebar_position")();
+    Check(LowValuesAre(kLowCases[0]), "1024 x 768 after the error: the game's values");
+}
+
+// A value not the game's at start-up: none is ever changed.
+void LowSidebarSites()
+{
+    for (const LowValue &v : kLowValues) {
+        PlantLowValues();
+        ++*reinterpret_cast<BYTE *>(v.at + g_imageShift);
+        const bool attached = emperor::low_sidebar::Attach();
+        --*reinterpret_cast<BYTE *>(v.at + g_imageShift);
+        Check(!attached && !emperor::low_sidebar::Set(48) && LowValuesAre(kLowCases[0]) &&
+                  emperor::low_sidebar::Cut() == 0,
+              "a value not as expected: not attached, nothing changed");
+    }
 }
 
 struct Scenario {
@@ -5681,6 +5954,11 @@ const Scenario kScenarios[] = {
     {"unknown_class", &UnknownClass}, {"ui_fixes", &UiFixes},
     {"multiplayer_entry", &MultiplayerEntry}, {"multiplayer_entry_mismatch", &MultiplayerEntryMismatch},
     {"china_map", &ChinaMap},
+    {"low_sidebar", &LowSidebar},       {"low_sidebar_fault", &LowSidebarFault},
+    {"low_sidebar_sites", &LowSidebarSites},
+    {"low_sidebar_back", &LowSidebarBack},
+    {"low_city_screen", &LowCityScreen},
+    {"low_city_screen_fault", &LowCityScreenFault},
     {"falling_behind", &FallingBehind}, {"zoom_conversions", &ZoomConversions},
     {"key_bindings", &KeyBindings},
     {"notice_boxes", &NoticeBoxes},

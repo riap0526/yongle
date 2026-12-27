@@ -383,6 +383,12 @@ void ResetView()
     MapNow(&g_lastMapCols, &g_lastMapRows, &g_lastClampRows);
 }
 
+bool LayOutAgain(const char *why)
+{
+    Relayout(why);
+    return Installed();
+}
+
 bool Active()
 {
     return Installed();

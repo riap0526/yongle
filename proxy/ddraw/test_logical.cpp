@@ -46,6 +46,37 @@ int main()
     Expect("150% on 2560x1440", 2560, 1440, S, 0, 0, 150, 1706, 960, 150, false);
     Expect("250% on 2560x1440 lowered to 185%", 2560, 1440, S, 0, 0, 250, 1382, 778, 185, true);
     Expect("100% on 1280x720 (screen below the minimum)", 1280, 720, S, 0, 0, 100, 1280, 768, 100, true);
+    // The games' smallest city screen, 1024 x 720 (the sidebar gives the rows below 768).
+    auto Low = [](const char *what, int nw, int nh, core_resolution_kind kind, int fw, int fh, int scale, int w, int h,
+                  int percent, bool limited) {
+        const core::display::LogicalSize r =
+            core::display::ChooseLogicalSize(nw, nh, kind, fw, fh, scale, 1024, 720);
+        const bool ok = r.w == w && r.h == h && r.scale_percent == percent && r.limited == limited;
+        std::printf("%-60s %s (%dx%d, %d%%)\n", what, ok ? "ok" : "FAILED", r.w, r.h, r.scale_percent);
+        g_failures += ok ? 0 : 1;
+    };
+    // The window: asked for, or three quarters of the work area and then never lower than the game's own size.
+    using core::display::WindowSide;
+    const bool sides = WindowSide(0, 1392, 768, 720) == 1044 && WindowSide(0, 1020, 768, 720) == 768 &&
+                       WindowSide(0, 860, 768, 720) == 768 && WindowSide(720, 1392, 768, 720) == 720 &&
+                       WindowSide(735, 1392, 768, 720) == 735 && WindowSide(600, 1392, 768, 720) == 720 &&
+                       WindowSide(900, 1392, 768, 720) == 900;
+    std::printf("%-52s %s\n", "the window's height: automatic at least 768, asked at least 720", sides ? "ok" : "FAILED");
+    g_failures += sides ? 0 : 1;
+    Low("1024x720: 200% on 2560x1440", 2560, 1440, S, 0, 0, 200, 1280, 720, 200, false);
+    Low("1024x720: 205% on 2560x1440 lowered to 200%", 2560, 1440, S, 0, 0, 205, 1280, 720, 200, true);
+    Low("1024x720: 300% on 3840x2160", 3840, 2160, S, 0, 0, 300, 1280, 720, 300, false);
+    Low("1024x720: 300% on 5120x2880 (the largest scale)", 5120, 2880, S, 0, 0, 300, 1706, 960, 300, false);
+    Low("1024x720: 150% on 1920x1080", 1920, 1080, S, 0, 0, 150, 1280, 720, 150, false);
+    Low("1024x720: 155% on 1920x1080 lowered to 150%", 1920, 1080, S, 0, 0, 155, 1280, 720, 150, true);
+    Low("1024x720: 100% on 1280x720", 1280, 720, S, 0, 0, 100, 1280, 720, 100, false);
+    Low("1024x720: 200% on 3440x1440", 3440, 1440, S, 0, 0, 200, 1720, 720, 200, false);
+    Low("1024x720: 200% on 1600x1200 lowered to 155% (the width)", 1600, 1200, S, 0, 0, 200, 1032, 774, 155, true);
+    Low("1024x720: fixed 1280x720", 2560, 1440, F, 1280, 720, 0, 1280, 720, 100, false);
+    Low("1024x720: fixed 800x600 raised", 2560, 1440, F, 800, 600, 0, 1024, 720, 100, true);
+    Low("1024x720: auto on 2560x1440 as before", 2560, 1440, S, 0, 0, 0, 1920, 1080, 133, false);
+    Low("1024x720: auto on 1920x1080 as before", 1920, 1080, S, 0, 0, 0, 1920, 1080, 100, false);
+    Low("1024x720: 135% on 1920x1080 as before", 1920, 1080, S, 0, 0, 135, 1422, 800, 135, false);
     Expect("auto on 1024x768", 1024, 768, S, 0, 0, 0, 1024, 768, 100, false);
     std::printf("RESULT: %s (%d failure(s))\n", g_failures ? "FAIL" : "PASS", g_failures);
     return g_failures ? 1 : 0;

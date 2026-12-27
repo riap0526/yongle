@@ -186,8 +186,8 @@ void RegisterCoreItems()
                        "(small on a large, high-resolution screen). A larger scale makes everything bigger, menus and "
                        "loading screens too, but softer, because the picture is enlarged. Auto: 1080 pixels high on a taller screen (2560x1440: "
                        "1920x1080, 133 %; 4K: 1920x1080), the screen's own size otherwise. Always limited so that the "
-                       "result stays at least {native}.",
-                       Type::Int, "100", Effect::Relayout, true, true, 100, 250, 5, "auto", nullptr, nullptr, 0, "%"});
+                       "result stays at least {smallest}.",
+                       Type::Int, "100", Effect::Relayout, true, true, 100, 300, 5, "auto", nullptr, nullptr, 0, "%"});
     g_window = Add(Item{"video", "window", "Window",
                         "fullscreen: the game covers its monitor, without a border; windowed: a window you can move "
                         "and size (the game is laid out again for its size when you let go). F5 switches.",
@@ -199,7 +199,7 @@ void RegisterCoreItems()
                          Type::Int, "auto", Effect::Live, false, true, game->native_width, 16384, 1, "auto", nullptr,
                          nullptr, 0});
     g_windowH = Add(Item{"video", "window_height", "Window height", "The windowed client height in pixels.",
-                         Type::Int, "auto", Effect::Live, false, true, game->native_height, 16384, 1, "auto", nullptr,
+                         Type::Int, "auto", Effect::Live, false, true, core_game_min_height(), 16384, 1, "auto", nullptr,
                          nullptr, 0});
     g_windowX = Add(Item{"video", "window_x", "Window position x",
                          "The window's left edge (center: centered on its monitor). Kept when you move the window.",

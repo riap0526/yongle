@@ -5,6 +5,7 @@
 #include "core/diag/guard.h"
 #include "core/diag/report.h"
 #include "core/display/framing.h"
+#include "core/display/logical_size.h"
 #include "core/hook/hook.h"
 #include "core/game.h"
 #include "core/log.h"
@@ -98,9 +99,9 @@ POINT g_hiddenCursor{};         // ... where the exe's GetCursorPos sees the cur
 HCURSOR g_exeCursor = nullptr; // the exe's last SetCursor (shown again after HideCursor(false))
 SIZE g_settled{0, 0};    // the client size when the window last came to rest (what the layout uses)
 bool g_inSizeMove = false;
-// The smallest layout: the game's own size (core/game.h).
+// The smallest city screen (core/game.h).
 int MinClientW() { return core_game()->native_width; }
-int MinClientH() { return core_game()->native_height; }
+int MinClientH() { return core_game_min_height(); }
 constexpr int kEdgeBand = 8; // windowed: this many pixels (at 96 DPI) inside the client edge count as the edge
 
 // The edge band in the window's pixels (per-monitor DPI aware: 8 px at 100 %, 16 at 200 %).
@@ -621,9 +622,8 @@ void PlaceWindowed()
     const core_config *cfg = core_config_get();
     const RECT work = WorkArea(g_hwnd);
     const int ww = work.right - work.left, wh = work.bottom - work.top;
-    int cw = cfg->window_w > 0 ? cfg->window_w : ww * 3 / 4, ch = cfg->window_h > 0 ? cfg->window_h : wh * 3 / 4;
-    cw = cw < MinClientW() ? MinClientW() : cw;
-    ch = ch < MinClientH() ? MinClientH() : ch;
+    const int cw = WindowSide(cfg->window_w, ww, core_game()->native_width, MinClientW());
+    const int ch = WindowSide(cfg->window_h, wh, core_game()->native_height, MinClientH());
     own_SetWindowLongA(g_hwnd, GWL_STYLE, (GetWindowLongA(g_hwnd, GWL_STYLE) & ~WS_POPUP) | kFrameStyles | ShownStyle());
     RECT r = OuterFor(0, 0, cw, ch);
     const int ow = r.right - r.left, oh = r.bottom - r.top;

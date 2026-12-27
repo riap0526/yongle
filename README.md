@@ -34,7 +34,7 @@ See **[CHANGELOG.md](CHANGELOG.md)** for what changed in each release.
 
 - **No display mode changes:** the game runs in a borderless full-screen window at your desktop resolution, scaled up sharply.
 - **Smooth frame rate** at your monitor's refresh rate. The game's own timing doesn't change.
-- **Any resolution:** the sidebar, top bar, city and dialogs fit your screen, and a display scale (100–250 % or *Auto*) makes every screen bigger.
+- **Any resolution:** the sidebar, top bar, city and dialogs fit your screen, and a display scale (100–300 % or *Auto*) makes every screen bigger.
 - **Game speed, pause and info below the side panel**, when the game is drawn taller than about 820 pixels.
 - **Colorblind mode** for the building preview: colors that are easier to tell apart (Options > Video > City).
 - **Menus, loading screens and the empire map** are shown in a frame, over a blurred picture of your city.

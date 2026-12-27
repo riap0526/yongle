@@ -6,7 +6,7 @@ namespace core::display {
 
 namespace {
 
-constexpr int kMinScale = 100, kMaxScale = 250, kStep = 5;
+constexpr int kMinScale = 100, kMaxScale = 300, kStep = 5;
 constexpr int kAutoHeight = 1080;
 
 int Div(int native, int percent)
@@ -81,6 +81,15 @@ void DescribeSetting(core_resolution_kind kind, int fixed_w, int fixed_h, int sc
 namespace {
 int g_minW = 0, g_minH = 0;
 } // namespace
+
+int WindowSide(int asked, int work, int own, int smallest)
+{
+    if (asked > 0) {
+        return asked < smallest ? smallest : asked;
+    }
+    const int automatic = work * 3 / 4;
+    return automatic < own ? own : automatic;
+}
 
 void SetGameMinimum(int min_w, int min_h)
 {

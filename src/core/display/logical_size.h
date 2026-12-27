@@ -1,7 +1,7 @@
 // The logical resolution a game draws, from the screen's native resolution and the settings
 // (Augustus's display scale model):
 //   - fixed WxH: that size (the output scales it to the screen, black bars where the aspect differs);
-//   - scaled: native / scale (100..250 %, steps of 5), used as given. scale = auto: a screen taller than 1080 px
+//   - scaled: native / scale (100..300 %, steps of 5), used as given. scale = auto: a screen taller than 1080 px
 //     is drawn exactly 1080 high at its own aspect (2560x1440 -> 1920x1080, 4K -> 1920x1080), at any ratio, not only
 //     the 5 % steps (scale_percent is then the ratio rounded); a smaller screen at its own size.
 // Widths are always even (a fixed odd width is one pixel narrower). Either way the result is kept at least as large
@@ -22,6 +22,11 @@ struct LogicalSize {
 
 LogicalSize ChooseLogicalSize(int native_w, int native_h, core_resolution_kind kind, int fixed_w, int fixed_h,
                               int scale_percent, int min_w, int min_h);
+
+// The window's client width or height: the size asked for (0: automatic, three quarters of the work area) and at least
+// the smallest city screen's; the automatic size at least the game's own, so that nobody gets a shorter sidebar
+// without asking for a low window.
+int WindowSide(int asked, int work, int own, int smallest);
 
 // The game's minimum logical size, set by the game layer (for previews, e.g. in our panel). 0 x 0 until set.
 void SetGameMinimum(int min_w, int min_h);

@@ -50,16 +50,17 @@ size_t g_layerSize = 0;
 std::vector<WORD> g_canvas; // border + map, (map + 2 border) pixels square
 int g_canvasW = 0, g_canvasH = 0, g_border = 0;
 std::vector<WORD> g_backdrop; // the map area's background
-std::vector<WORD> g_shrunk;   // border + map shrunk (a map taller than the area)
 int g_backdropKey[6] = {};
 std::vector<WORD> g_cityBackdrop; // the map area of the draw buffer when the map opened
 int g_cityW = 0, g_cityH = 0;
+int g_cityTop = 0;                // the screen's row its first row was on
 int g_cityFrames = -1;            // framed::CityFramesDrawn() when it was kept
 
 // Where the map is shown now (for the mouse); valid only for the layout it was computed for.
 struct ShownMap {
     bool valid;
     int ddW, ddH, sidebarX;
+    int top;          // the map area's first row
     int x, y;         // the framed map's (border + map) top left on the screen
     double scale;
     int border;       // in map pixels
@@ -91,10 +92,11 @@ void Log(const char *fmt, int a = 0, int b = 0, int c = 0, int d = 0, int e = 0,
 // are 0). mapW / mapH 0: no map loaded yet (the game loads it inside its drawing): checked after the drawing.
 struct Layout {
     int ddW, ddH, pitch, sidebarX, mapW, mapH;
+    int top; // the map area's first row on the screen (the game's own map starts at topBarH, also in our layer)
 };
 
 // The whole map must fit the area's width; a map only taller than the area is drawn whole all the same (DrawHeight)
-// and shown smaller (Scale).
+// and its middle shown (Scale).
 bool Fits(const Layout &l)
 {
     return l.mapW > 0 && l.mapH > 0 && l.mapW <= l.sidebarX;
@@ -130,6 +132,7 @@ bool CurrentLayout(Layout *l)
     l->sidebarX = *g.sidebarX;
     l->mapW = *g.mapW;
     l->mapH = *g.mapH;
+    l->top = g.areaTop();
     const bool unknown = l->mapW == 0 && l->mapH == 0;
     return g_mode != kOriginal && g.takeOver() && l->ddW > 0 && l->ddH > g.topBarH && l->pitch >= l->ddW * 2 &&
            l->sidebarX > 0 && l->sidebarX <= l->ddW && (unknown || Fits(*l)) && *g.drawBuffer;
@@ -148,7 +151,7 @@ bool LayerBuffer(size_t size)
     return g_layer != nullptr;
 }
 
-// The map's pixels in our layer: (0, top bar), map size, rows of the back buffer's pitch.
+// The map's pixels in our layer: from the game's origin (0, topBarH), map size, rows of the back buffer's pitch.
 core::display::Pixels16 MapPixels(const Layout &l)
 {
     return core::display::Pixels16{
@@ -191,14 +194,11 @@ void Backdrop(const Layout &l, int areaW, int areaH)
     Log("backdrop for map %d (%dx%d) over the %dx%d map area", key[0], l.mapW, l.mapH, areaW, areaH);
 }
 
-double Scale(int areaW, int areaH, int mapW, int mapH)
+// Never smaller than the map's own size: a map taller than the area keeps its size, its middle shown and its upper and
+// lower edge cut, as the games themselves do on a screen smaller than the map. No city is lost: the games' editors keep
+// a city's picture within the middle 598 x 570 of the map, what a screen of 800 x 600 shows.
+double Scale(int areaW, int areaH)
 {
-    // A map taller (or wider) than the area: as large as the map itself fits, in either mode (its border cut).
-    const double mapFit = std::fmin(static_cast<double>(areaW) / mapW, static_cast<double>(areaH) / mapH);
-    if (mapFit < 1.0) {
-        g_fitPercent = static_cast<int>(std::floor(mapFit * 100 + 1e-9));
-        return mapFit;
-    }
     if (g_mode == kNative) {
         g_fitPercent = static_cast<int>(std::floor(
             std::fmin(static_cast<double>(areaW) / g_canvasW, static_cast<double>(areaH) / g_canvasH) * 100 + 1e-9));
@@ -212,60 +212,64 @@ double Scale(int areaW, int areaH, int mapW, int mapH)
     return s < 1.0 ? 1.0 : s;
 }
 
+// The map at its own size in an area whose first row is above the game's (areaTop) and only those rows higher than the
+// map: they would show a strip of its frame, cut, along the bar. Its first and last row are drawn again there instead.
+void FillWonRows(const core::display::Target16 &dst, int left, int right, int areaTop, int areaBottom, int mapTop, int mapH)
+{
+    const int won = areaBottom - areaTop - mapH, mapBottom = mapTop + mapH;
+    if (won <= 0 || won > Game().topBarH - areaTop || mapTop < areaTop || mapBottom > areaBottom || left >= right) {
+        return;
+    }
+    const auto row = [&](int y) { return dst.px + static_cast<size_t>(y) * dst.stride + left; };
+    for (int y = areaTop; y < areaBottom; ++y) {
+        if (y < mapTop || y >= mapBottom) {
+            std::memcpy(row(y), row(y < mapTop ? mapTop : mapBottom - 1), static_cast<size_t>(right - left) * 2);
+        }
+    }
+}
+
 bool g_failScalingForTest = false;
 
 // Backdrop and the framed map into `target` (the buffer the game draws to outside our call). False (logged) when the
 // map could not be scaled: the caller shows the game's drawing as it drew it (the backdrop may be there already).
 bool Compose(const Layout &l, BYTE *target, bool backdrop)
 {
-    const int top = Game().topBarH;
+    const int top = l.top;
     const int areaW = l.sidebarX, areaH = l.ddH - top;
     Canvas(l);
-    const double s = Scale(areaW, areaH, l.mapW, l.mapH);
+    const double s = Scale(areaW, areaH);
     const int tw = static_cast<int>(std::lround(g_canvasW * s)), th = static_cast<int>(std::lround(g_canvasH * s));
     const int tx = (areaW - tw) / 2, ty = top + (areaH - th) / 2;
     const core::display::Target16 dst{reinterpret_cast<WORD *>(target), l.pitch / 2, l.ddW, l.ddH};
     const RECT area{0, top, areaW, l.ddH};
     if (backdrop) {
         const std::vector<WORD> *bg = &g_backdrop;
-        const size_t areaSize = static_cast<size_t>(areaW) * areaH;
-        if (g_background == kCityBackground && Game().cityBackground() && g_cityW == areaW && g_cityH == areaH &&
-            g_cityBackdrop.size() == areaSize) {
+        int bgTop = top; // the screen's row the background's first row belongs to
+        if (g_background == kCityBackground && Game().cityBackground() && g_cityW == areaW && g_cityH > 0 &&
+            g_cityTop + g_cityH == l.ddH && g_cityBackdrop.size() == static_cast<size_t>(g_cityW) * g_cityH) {
             bg = &g_cityBackdrop;
+            bgTop = g_cityTop;
         }
         if (bg == &g_backdrop) { // also when no city was kept for this size (e.g. the resolution changed on the map)
             Backdrop(l, areaW, areaH);
         }
-        for (int y = 0; y < areaH; ++y) {
-            std::memcpy(dst.px + static_cast<size_t>(y + top) * dst.stride, &(*bg)[static_cast<size_t>(y) * areaW],
+        for (int y = top; y < l.ddH; ++y) {
+            // The area's first row may have moved since the city was kept: the rows above it repeat its first one.
+            const int row = std::max(y - bgTop, 0);
+            std::memcpy(dst.px + static_cast<size_t>(y) * dst.stride, &(*bg)[static_cast<size_t>(row) * areaW],
                         static_cast<size_t>(areaW) * 2);
         }
     }
     const core::display::Pixels16 canvas{g_canvas.data(), g_canvasW, g_canvasW, g_canvasH};
-    if (s < 1.0) {
-        // Smaller than its own size (a map taller than the area): each pixel the average of the canvas area it
-        // covers (ScaleRgb565 only enlarges), then put in place inside the area.
-        g_shrunk.assign(static_cast<size_t>(tw) * th, 0);
-        if (g_failScalingForTest ||
-            !core::display::ShrinkRgb565(canvas, tw, th, true, core::display::Target16{g_shrunk.data(), tw, tw, th})) {
-            Log("the %dx%d map could not be shrunk to %dx%d: drawn the game's way", g_canvasW, g_canvasH, tw, th);
-            return false;
-        }
-        const int left = std::max(static_cast<int>(area.left), tx), right = std::min(static_cast<int>(area.right), tx + tw);
-        const int top0 = std::max(static_cast<int>(area.top), ty), bottom = std::min(static_cast<int>(area.bottom), ty + th);
-        for (int y = top0; y < bottom && left < right; ++y) {
-            std::memcpy(dst.px + static_cast<size_t>(y) * dst.stride + left,
-                        &g_shrunk[static_cast<size_t>(y - ty) * tw + (left - tx)], static_cast<size_t>(right - left) * 2);
-        }
+    const bool whole = std::fabs(s - std::round(s)) < 1e-9;
+    if (g_failScalingForTest || !core::display::ScaleRgb565(canvas, s, !whole, dst, tx, ty, area)) {
+        Log("the %dx%d map could not be scaled to %dx%d: drawn the game's way", g_canvasW, g_canvasH, tw, th);
+        return false;
     }
-    else {
-        const bool whole = std::fabs(s - std::round(s)) < 1e-9;
-        if (g_failScalingForTest || !core::display::ScaleRgb565(canvas, s, !whole, dst, tx, ty, area)) {
-            Log("the %dx%d map could not be scaled to %dx%d: drawn the game's way", g_canvasW, g_canvasH, tw, th);
-            return false;
-        }
+    if (s == 1.0) {
+        FillWonRows(dst, std::max(tx, 0), std::min(tx + tw, areaW), top, l.ddH, ty + g_border, l.mapH);
     }
-    g_shown = ShownMap{true, l.ddW, l.ddH, l.sidebarX, tx, ty, s, g_border, g_canvasW, g_canvasH, l.mapW, l.mapH};
+    g_shown = ShownMap{true, l.ddW, l.ddH, l.sidebarX, top, tx, ty, s, g_border, g_canvasW, g_canvasH, l.mapW, l.mapH};
     return true;
 }
 
@@ -279,6 +283,9 @@ bool MapMouse(int mx, int my, int *gx, int *gy)
     if (!s.valid || s.ddW != *g.ddWidth || s.ddH != *g.ddHeight || s.sidebarX != *g.sidebarX) {
         return false;
     }
+    if (mx < 0 || mx >= s.sidebarX || my < s.top || my >= s.ddH) {
+        return false; // also where a map taller than the area would go on under the top bar
+    }
     int u, v; // the pixel of border + map drawn there (the same rounding as the drawing)
     if (core::display::ScaledToSource(mx, my, s.x, s.y, s.scale, s.canvasW, s.canvasH, &u, &v) && u >= s.border &&
         v >= s.border && u < s.border + s.mapW && v < s.border + s.mapH) {
@@ -286,11 +293,8 @@ bool MapMouse(int mx, int my, int *gx, int *gy)
         *gy = v - s.border + g.topBarH;
         return true;
     }
-    if (mx >= 0 && mx < s.sidebarX && my >= g.topBarH && my < s.ddH) {
-        g.emptyPoint(s.mapW, s.mapH, s.sidebarX, gx, gy);
-        return true;
-    }
-    return false;
+    g.emptyPoint(s.mapW, s.mapH, s.sidebarX, gx, gy);
+    return true;
 }
 
 struct Call {
@@ -316,7 +320,7 @@ void DrawLayer(void *p)
 {
     const MapGame &g = Game();
     Call &c = *static_cast<Call *>(p);
-    const int top = g.topBarH;
+    const int top = c.l.top;
     int drawH = DrawHeight(c.l.ddH, c.l.mapH);
     if (!LayerBuffer(static_cast<size_t>(c.l.pitch) * drawH)) {
         g.drawMap(c.r);
@@ -335,6 +339,7 @@ void DrawLayer(void *p)
         }
         g_cityW = areaW;
         g_cityH = areaH;
+        g_cityTop = top;
         Log("the city kept from the draw buffer for the %dx%d map area", areaW, areaH);
     }
     c.r.Set(g.drawBuffer.ptr(), g_layer);
@@ -370,13 +375,13 @@ void DrawLayer(void *p)
     }
     if (c.l.mapW > 0 && drawH > c.l.ddH && !g_tallLogged) {
         g_tallLogged = true;
-        Log("map %dx%d taller than the %dx%d map area: drawn whole (%d rows) and shown smaller", c.l.mapW, c.l.mapH,
+        Log("map %dx%d taller than the %dx%d map area: drawn whole (%d rows), its middle shown", c.l.mapW, c.l.mapH,
             c.l.sidebarX, c.l.ddH - top, drawH);
     }
     if (c.l.mapW < 0) {
         // shown as drawn above
     }
-    else if (*g.originX != 0 || *g.originY != top || *g.scrollX > 0 || *g.scrollX < -g.scrollSlack ||
+    else if (*g.originX != 0 || *g.originY != g.topBarH || *g.scrollX > 0 || *g.scrollX < -g.scrollSlack ||
              *g.scrollY > 0 || *g.scrollY < -g.scrollSlack || *g.mapW != c.l.mapW || *g.mapH != c.l.mapH) {
         // Not the layout we expected (a new picture, or the game scrolls): show what it drew, as it drew it.
         Log("unexpected map state (origin %d,%d scroll %d,%d map %dx%d): drawn the game's way", *g.originX,
@@ -417,8 +422,17 @@ void CampaignLayer(Call &c, void (*original)())
                     c.target + static_cast<size_t>(y) * pitch + x0 * 2, bytes);
     }
     int gx = 0, gy = 0;
+    const bool onMap = MapMouse(*g.mouseX, *g.mouseY, &gx, &gy); // before dd_height is changed: it compares it
     c.r.Set(g.drawBuffer.ptr(), g_layer);
-    if (MapMouse(*g.mouseX, *g.mouseY, &gx, &gy)) {
+    // A map taller than the area: the height as when it was drawn, for the markers and the mouse on its lower rows.
+    const int drawH = DrawHeight(c.l.ddH, c.l.mapH);
+    if (drawH > c.l.ddH && g_layerSize >= static_cast<size_t>(pitch) * drawH) {
+        c.r.Set(g.ddHeight.ptr(), drawH);
+        if (*g.clipBottom < drawH) {
+            c.r.Set(g.clipBottom.ptr(), drawH);
+        }
+    }
+    if (onMap) {
         c.r.Set(g.mouseX.ptr(), gx);
         c.r.Set(g.mouseY.ptr(), gy);
     }
@@ -522,6 +536,7 @@ void CampaignDraw(void (*original)())
         original();
         return;
     }
+    c.l.top = g_shown.top; // where the background put the map
     c.target = *g.drawBuffer;
     struct CampaignCall {
         Call *c;
@@ -543,6 +558,15 @@ void CampaignDraw(void (*original)())
 bool Shown()
 {
     return g_shown.valid;
+}
+
+int ShownTop()
+{
+    if (!g_game || !g_shown.valid || !core::diag::Enabled(*g_feature) || g_shown.ddW != *Game().ddWidth ||
+        g_shown.ddH != *Game().ddHeight || g_shown.sidebarX != *Game().sidebarX) {
+        return 0;
+    }
+    return g_shown.top;
 }
 
 bool ApplyMode(int, const char *v, bool initial)

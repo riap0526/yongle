@@ -10,6 +10,14 @@
 
 namespace core::display {
 
+// The rows a screen is short of the 768 that both games lay their 1024 sidebars out for: 1..48 on screens of 720 to 767
+// rows, else 0 (also on the games' own smaller sizes, which have sidebars of their own).
+constexpr int kSidebarRows = 768, kLowestScreen = 720;
+constexpr int RowsShort(int screenW, int screenH)
+{
+    return screenW >= 1024 && screenH >= kLowestScreen && screenH < kSidebarRows ? kSidebarRows - screenH : 0;
+}
+
 // The spare rows below the screen the city may draw into (core/ddraw/surface_memory: kSpareRows, the canary): the
 // clip's overshoot of the screen (clipBottom > screenH: the game's own clip, or a viewport with the next half row
 // past the bottom), or, when the city is shown down to shownBottom below the clip, the next half row past it (a

@@ -155,8 +155,12 @@ int main()
     Check(o::MaxScale(2560, 1440, 1024, 768) == 185, "2560x1440: the largest scale is 185% (1383x778)");
     Check(o::MaxScale(1920, 1080, 1024, 768) == 140, "1920x1080: the largest scale is 140% (1371x771)");
     Check(o::MaxScale(1024, 768, 1024, 768) == 100, "1024x768: only 100%");
-    Check(o::MaxScale(3840, 2160, 1024, 768) == 250, "3840x2160: up to 250% (1536x864)");
-    Check(o::StepScale(250, 1, 3840, 2160, 1024, 768) == 250, "+ at 250% on 4K stays");
+    Check(o::MaxScale(3840, 2160, 1024, 768) == 280, "3840x2160, 768 rows at least: up to 280% (1371x771)");
+    Check(o::MaxScale(3840, 2160, 1024, 720) == 300, "3840x2160, 720 rows at least: up to 300% (1280x720)");
+    Check(o::MaxScale(2560, 1440, 1024, 720) == 200, "2560x1440, 720 rows at least: up to 200% (1280x720)");
+    Check(o::MaxScale(1920, 1080, 1024, 720) == 150, "1920x1080, 720 rows at least: up to 150% (1280x720)");
+    Check(o::StepScale(300, 1, 3840, 2160, 1024, 720) == 300, "+ at 300% on 4K stays");
+    Check(o::StepScale(250, 1, 3840, 2160, 1024, 720) == 255, "+ at 250% on 4K -> 255%");
     Check(o::StepScale(0, 1, 2560, 1440, 1024, 768) == 135, "+ from auto (133% at 1440p) -> 135%");
     Check(o::StepScale(0, -1, 2560, 1440, 1024, 768) == 130, "- from auto -> 130%");
     Check(o::StepScale(0, 1, 3840, 2160, 1024, 768) == 205, "+ from auto (200% at 4K) -> 205%");

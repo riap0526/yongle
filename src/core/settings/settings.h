@@ -151,7 +151,7 @@ void SetWakeup(void (*wake)());
 void LastSaveResult(char *out, size_t size);
 
 // A label or help text with the game's names filled in: {product} (e.g. Yongle), {ini} (e.g. emperor_engine.ini) and
-// {native} (the game's own size, e.g. 1024x768); the registrations' labels and help get it already. For other texts for
+// {native} (the game's own size, e.g. 1024x768), {smallest} (the smallest city screen); the registrations' labels and help get it already. For other texts for
 // players that both games share (core/options/option_text, core/options/menu_text).
 std::string GameNames(const char *text);
 

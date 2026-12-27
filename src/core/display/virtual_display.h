@@ -53,13 +53,13 @@ SIZE ModeSize();              // the mode size, or the real screen size when no 
 SIZE NativeSize();            // the real size of the monitor the game window is on (the primary one before attach);
                               // windowed: the window's client size when it last came to rest
 
-// Windowed (a window that can be moved and sized, at least 1024x768 of client area) or covering the monitor
+// Windowed (a window that can be moved and sized, at least the smallest city screen of client area) or covering the monitor
 // (game thread; display.window). The game is not told: it stays in its fullscreen mode. Windowed, the exe's own
 // SetWindowPos / MoveWindow / SetWindowLong(GWL_STYLE) calls on its window are not applied, the cursor outside the
 // window is kept off the mode's edges (no edge scrolling), and the window's place is saved when a move or size ends.
 void SetWindowed(bool on);
 bool Windowed();
-// Windowed: the client area becomes w x h (at least 1024x768, at most the monitor's work area; the top left corner
+// Windowed: the client area becomes w x h (at least the smallest city screen, at most the monitor's work area; the top left corner
 // stays, moved back into the work area if needed) and is saved. Nothing when not windowed.
 void SetWindowClient(int w, int h);
 
