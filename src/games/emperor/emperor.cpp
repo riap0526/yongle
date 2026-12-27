@@ -28,6 +28,7 @@
 #include "games/emperor/emperor.h"
 
 #include "core/ui/info_window.h"
+#include "core/ui/map_right_click.h"
 #include "core/capture/screenshot.h"
 #include "core/config.h"
 #include "core/ddraw/surface_memory.h"
@@ -251,6 +252,7 @@ DWORD g_lastLoop = 0;
 void Paused(bool options)
 {
     core::scroll::drag::End(options ? "the options window opened" : "our panel opened"); // the cursor shown again
+    core::ui::map_right_click::WindowOpened();
     core::sound::SetQuiet(true); // no new ambient sound meanwhile, as under the game's own dialogs
     LogRates(options ? " (options window opened: game paused)" : " (panel opened: game paused)");
 }

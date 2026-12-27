@@ -176,6 +176,7 @@ macro(game_add_tests)
         src/core/platform/parallel.cpp src/core/display/logical_size.cpp src/core/display/resolution_switch.cpp
         src/core/sim/panel_pause.cpp
         src/core/display/moved_rect.cpp src/core/display/scaled_rect.cpp src/core/display/map_screen.cpp
+        src/core/ui/map_right_click.cpp
         src/core/ddraw/surface_memory.cpp
         src/core/display/city_layout.cpp src/core/display/window_move.cpp src/core/ui/info_window.cpp
         src/core/assets/sg3.cpp src/core/config.cpp src/core/settings/settings.cpp src/core/settings/ini_text.cpp

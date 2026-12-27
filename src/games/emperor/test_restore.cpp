@@ -16,6 +16,7 @@
 #include "core/capture/big_picture.h"
 #include "core/ddraw/surface_memory.h"
 #include "core/diag/autorun.h"
+#include "../proxy/ddraw/map_right_click_cases.h"
 #include "core/diag/guard.h"
 #include "core/game.h"
 #include "core/input/keys.h"
@@ -2361,6 +2362,93 @@ void ChinaMap()
     At<int>(aMouseY) = 700;
     input();
     Check(g_map.mouseX == 100, "fault: the real mouse from then on");
+}
+
+// The China map's right click back to the city (core/ui/map_right_click): the real detour of input_update_mouse and the
+// real layout of the map (proxy/ddraw/map_right_click_cases.h).
+const map_click::Host kMapClickHost{
+    aGameScreen, 0x88ec38, 0x10de063, 0x10de064, 0xc5d0d8, 0x82b7cc, aMouseX, aMouseY, aSidebarX, aDdH, 0x28,
+    &emperor::game_menu::InputMouseForTest, [] { return emperor::game_menu::Escape(1); },
+    [](bool on) { SetEnvironmentVariableW(L"IMPRESSIONS_AUTORUN", on ? L"quit" : nullptr); },
+    [](bool open) {
+        core::ui::g_open = open;
+        Main<int(__cdecl *)()>("game_loop_step")();
+    },
+    &Check, &LogContains, &Fault};
+
+void MapRightClick()
+{
+    Thunk(0x5b9c40, reinterpret_cast<void *>(&FakeMapDraw));
+    Thunk(0x5b6480, reinterpret_cast<void *>(&FakeTopBar));
+    Thunk(0x52b000, reinterpret_cast<void *>(&map_click::FakeInputMouse));
+    Thunk(0x406cc0, reinterpret_cast<void *>(&map_click::FakeToCity));
+    g_topBarHook = MapDetour<MapTop_fn>("top_bar_piece_and_popup");
+    auto draw = MapDetour<MapVoid_fn>("china_map_draw");
+    map_click::g_h = &kMapClickHost;
+    const auto attach = [] { emperor::game_menu::AttachMouseForTest(); };
+    attach();
+
+    std::printf("  2560x1440, the map at its own size in the middle\n");
+    MapScreen(2560, 1440, 2334);
+    emperor::china_map::SetModeForTest(1, 0);
+    draw();
+    const int fx = (2334 - 880) / 2, fy = 40 + (1400 - 778) / 2; // the frame's first pixel; the map's 16 on
+    map_click::Points({fx - 1, fy}, {fx + 16, fy + 16}, {fx, fy});
+    const auto picture = [] { return reinterpret_cast<const WORD *>(At<BYTE *>(aDrawBuffer)); };
+    map_click::AroundIsWhatIsDrawn(picture(), 2560, 1440, kSentinel16, RECT{fx, fy, fx + 880, fy + 778});
+    map_click::Clicks(true);
+    map_click::Points({2333, 1439}, {fx + 16 + 847, fy + 16 + 745}, {fx + 879, fy + 777});
+    map_click::Clicks(true);
+    map_click::Points({20, 700}, {fx + 300, fy + 200}, {fx + 5, fy + 5});
+    map_click::Windows();
+    map_click::LostRelease();
+    map_click::Elsewhere();
+    map_click::Automatic(attach);
+
+    std::printf("  2560x1440, scaled as large as fits\n");
+    MapScreen(2560, 1440, 2334);
+    emperor::china_map::SetModeForTest(0, 0);
+    draw();
+    const int tx = (2334 - static_cast<int>(880 * (1400.0 / 778) + 0.5)) / 2;
+    map_click::Points({tx - 1, 40}, {tx + 40, 100}, {tx, 40});
+    map_click::AroundIsWhatIsDrawn(picture(), 2560, 1440, kSentinel16, RECT{tx, 40, 2334 - tx, 1440});
+    map_click::Clicks(true);
+
+    const struct {
+        int w, h, mode; // 1 native, 0 fit
+    } low[] = {{1364, 768, 1}, {1280, 720, 1}, {1280, 720, 0}};
+    for (const auto &c : low) {
+        std::printf("  %dx%d, %s: the map taller than its area, its upper and lower edge cut\n", c.w, c.h,
+                    c.mode ? "native" : "fit");
+        const int side = c.w - 226;
+        MapScreen(c.w, c.h, side);
+        emperor::china_map::SetModeForTest(c.mode, 0);
+        draw();
+        const int cx = (side - 880) / 2, cy = 40 + (c.h - 40 - 778) / 2; // the frame's first pixel, above the area
+        Check(core::display::map_screen::ShownTop() == 40 && cy < 40, "ours, the frame's first rows cut");
+        map_click::AroundIsWhatIsDrawn(picture(), c.w, c.h, kSentinel16, RECT{cx, cy, cx + 880, cy + 778});
+        map_click::Points({cx - 1, 40}, {cx + 16, 40}, {cx, 40});
+        map_click::Clicks(true);
+        map_click::Points({cx + 880, c.h - 1}, {cx + 16 + 847, c.h - 1}, {cx + 879, c.h - 1});
+        map_click::g_points[map_click::kTopBar].x = cx + 100; // where the cut rows would be
+        map_click::Clicks(true);
+    }
+
+    std::printf("  1024x768: the map scrolls, drawn the game's way: all of the area is map\n");
+    MapScreen(1024, 768, 798);
+    draw();
+    map_click::Points({0, 40}, {797, 767}, {0, 0});
+    map_click::Clicks(false);
+
+    std::printf("  2560x1440, the map drawn the game's way after an error: all of the area is map\n");
+    MapScreen(2560, 1440, 2334);
+    draw();
+    MapScreen(2560, 1440, 2334);
+    g_fault = "china_map_draw";
+    draw();
+    map_click::Points({20, 700}, {300, 300}, {0, 0});
+    map_click::Clicks(false);
+    map_click::Fault(attach);
 }
 
 // The display scale steps and the status lines of our Display options dialog (pure parts).
@@ -5977,7 +6065,7 @@ const Scenario kScenarios[] = {
     {"fixed_original", &FixedOriginal}, {"sidebar_edges", &SidebarEdges},
     {"unknown_class", &UnknownClass}, {"ui_fixes", &UiFixes},
     {"multiplayer_entry", &MultiplayerEntry}, {"multiplayer_entry_mismatch", &MultiplayerEntryMismatch},
-    {"china_map", &ChinaMap},
+    {"china_map", &ChinaMap}, {"map_right_click", &MapRightClick},
     {"low_sidebar", &LowSidebar},       {"low_sidebar_fault", &LowSidebarFault},
     {"low_sidebar_sites", &LowSidebarSites},
     {"low_sidebar_back", &LowSidebarBack},

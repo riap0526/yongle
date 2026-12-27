@@ -14,7 +14,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
   ![The main menu over a blurred picture of the last city](../screenshots/main-menu.webp)
 
-- **Empire map** at its normal size or bigger (to fit the screen, or by a percentage), centered over a blurred copy of itself or over your city.
+- **Empire map** at its normal size or bigger (to fit the screen, or by a percentage), centered over a blurred copy of itself or over your city. You can close the empire map with a right-click. If a city is selected, a right-click on the map itself deselects it first.
 
   ![The empire map at its normal size](../screenshots/china-map.webp)
 

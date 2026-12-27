@@ -23,6 +23,7 @@
 //   click <x> <y>        a left click at that point of the display mode (mode pixels)
 //   click dialog <x> <y> the same at a point of the game's 640 x 480 dialog area (Game::dialogOffset is added)
 //   rclick               a right click where the mouse is
+//   rclick <x> <y>       a right click at that point of the display mode
 //                        A click is the button pressed, then released some frames and at least 100 ms later (the
 //                        games see a click by comparing frames), then some more frames before the next step.
 //   quit                 ask the game to end through its own exit

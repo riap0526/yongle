@@ -1,7 +1,8 @@
 // Esc and the pause menu (0.2.0): Esc closes any window as a right click
 // does; on the city screen with no window it opens our pause menu (games/emperor/options_window); the game's
 // confirmation boxes take Esc as their last button (No / Cancel). The File menu's Replay map, Exit to main menu and
-// Exit game, and the pause menu's items, go through here.
+// Exit game, and the pause menu's items, go through here. The hook of input_update_mouse also gives the China map its
+// right click back to the city (core/ui/map_right_click).
 //
 // Threads: the game thread (the window procedure and the game loop).
 #pragma once
@@ -54,5 +55,10 @@ void Request(Item item);
 void __cdecl MenuReplay();
 void __cdecl MenuMainMenu();
 void __cdecl MenuExit();
+
+// Offline tests only (src/games/emperor/test_restore.cpp): Esc and the China map's right click without the byte checks
+// and the hook (the fakes are thunks at the game's addresses), and input_update_mouse's detour.
+void AttachMouseForTest();
+void InputMouseForTest();
 
 } // namespace emperor::game_menu

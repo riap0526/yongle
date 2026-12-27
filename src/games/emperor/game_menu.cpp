@@ -13,6 +13,7 @@
 #include "core/options/pause_menu.h"
 #include "core/options/replay.h"
 #include "core/options/save_host.h"
+#include "core/ui/map_right_click.h"
 #include "games/emperor/options_text.h"
 #include "games/emperor/options_window.h"
 #include "games/emperor/save_window.h"
@@ -133,6 +134,15 @@ int g_awayScreen = -1;
 // 0x52b12f), so a position set after it lasts for that pass only. Far outside every button, without overflowing the
 // hit tests' sums.
 const Var<int> kMouseX{0x10de0a0}, kMouseY{0x10de09c};
+// The China map's right click (core/ui/map_right_click). input_update_mouse clears both of the right button's edges at
+// every pass and sets one when the button's state changed (0x52b155, 0x52b15b, 0x52b221, 0x52b230). The map (screen
+// 0x14 only; the campaign map is 0x34, the editor's 0x15) reads the press (0x48a076: its selection let go); the city
+// reads the release (0x538842: the tool dropped, else the information window).
+const Var<unsigned char> kScreen{0x10de045};
+const Var<char> kRightDown{0x10de063};
+const Var<int> kSidebarX{0x13f8e0c}, kDdHeight{0x10de004};
+constexpr unsigned char kWorldMap = 0x14;
+constexpr int kTopBarH = 0x28;
 constexpr int kMouseAway = -10000;
 // Two passes for the button's count (2) to run out, the right click in the third.
 constexpr int kAwayPasses = 3;
@@ -380,9 +390,18 @@ void EscapeNow(void *p)
     }
 }
 
+const core::ui::map_right_click::Game &MapGame()
+{
+    static const core::ui::map_right_click::Game game(
+        "emperor", kScreen, kWorldMap, kEditor, kRightDown, kRightUp, kMapSelected, kMapSelected2, kMouseX, kMouseY,
+        kSidebarX, kDdHeight, kTopBarH, [] { Function<Void_fn>(kMapToCity)(); });
+    return game;
+}
+
 void __cdecl InputMouse_detour()
 {
     Original(o_InputMouse, kInputMouse)();
+    core::ui::map_right_click::AfterMouse(); // before Esc's own right click below: that one is never the map's
     if (g_awayPasses > 0) {
         if (static_cast<unsigned char>(*kGameScreen) != g_awayScreen) { // the dialog went away meanwhile
             g_awayPasses = 0;
@@ -428,10 +447,22 @@ bool Attach()
         return false;
     }
     g_attached = true;
+    core::ui::map_right_click::Attach(MapGame());
     core_log("game menu: Esc closes windows (as a right click), goes back on the menu screens (as a right click), "
              "asks before quitting on the main menu and opens the pause menu on the city screen; confirmations take "
              "Esc as No");
     return true;
+}
+
+void AttachMouseForTest()
+{
+    core::ui::map_right_click::AttachForTest(MapGame());
+    g_attached = true;
+}
+
+void InputMouseForTest()
+{
+    InputMouse_detour();
 }
 
 bool OkBoxMatches()

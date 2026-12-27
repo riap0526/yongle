@@ -491,6 +491,21 @@ bool TopBar(int arg)
     return false;
 }
 
+bool Beside(int x, int y)
+{
+    const ShownMap &s = g_shown;
+    if (!s.valid || !core::diag::Enabled(*g_feature)) {
+        return false;
+    }
+    const MapGame &g = Game();
+    if (s.ddW != *g.ddWidth || s.ddH != *g.ddHeight || s.sidebarX != *g.sidebarX || x < 0 || x >= s.sidebarX ||
+        y < s.top || y >= s.ddH) {
+        return false;
+    }
+    int u, v;
+    return !core::display::ScaledToSource(x, y, s.x, s.y, s.scale, s.canvasW, s.canvasH, &u, &v);
+}
+
 void WithMapMouse(void (*fn)(void *), void *ctx)
 {
     const MapGame &g = Game();

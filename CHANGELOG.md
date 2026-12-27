@@ -15,6 +15,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - **Replay map tells you when a mission can't be replayed.** Saved games from other players often need a campaign or city map you don't have. The game now says what is missing and leaves your city open, instead of starting an empty city.
 - **You can now set a larger display scale.** The most is 150 % on a 1920×1080 screen (was 140 %), 200 % on 2560×1440 (was 185 %) and 300 % on 3840×2160 (was 250 %). The game can also run at 1280×720. From 720 to 767 pixels high, the sidebar's box with the minimap and the messages is a little shorter.
 - **Language packs: play in another language and switch without restarting the game.** Put a pack in the `languages` folder next to the game and choose the language in Options > General > General. When you close the window, all text changes, including Yongle's own. Text that a pack doesn't translate stays in English. No language pack is included yet.
+- **You can close the empire map with a right-click.** Right-click the background around the map to go back to your city, even if a city is selected. On the map itself, a right-click first deselects the selected city, as before; if no city is selected, it closes the map.
 
 ### Changed
 

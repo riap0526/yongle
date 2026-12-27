@@ -108,6 +108,8 @@
 #   test_pause_menu core/options/pause_menu and replay: the pause menu on a fake game layer, Replay map's check
 #               before its question (no DLL)
 #   test_scroll_repeat core/ui/scroll_repeat: held scroll arrows at the original pace (no DLL)
+#   test_map_right_click core/ui/map_right_click: the world map left with a right click: every sequence of four input
+#               passes (no DLL)
 #   test_dropdown_hit core/ui/dropdown_hit: the drop-down hit test fixed in place, on code of our own (no DLL;
 #               writes test_dropdown_hit.log)
 #   test_message_rows core/ui/message_rows: a side panel's messages one under another (wrapping, fitting, the
@@ -373,6 +375,7 @@ Run 'test_reimpl' 'emulated' @()
 Run 'test_notice' 'emulated' @()
 Run 'test_pause_menu' 'emulated' @()
 Run 'test_scroll_repeat' 'emulated' @()
+Run 'test_map_right_click' 'emulated' @()
 Run 'test_dropdown_hit' 'emulated' @()
 Run 'test_message_rows' 'emulated' @()
 Run 'test_box_close' 'emulated' @()

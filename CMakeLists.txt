@@ -163,6 +163,7 @@ set(CORE_SOURCES
     src/core/save/plain_name.cpp
     src/core/save/mission_start.cpp
     src/core/ui/scroll_repeat.cpp
+    src/core/ui/map_right_click.cpp
     src/core/ui/dropdown_hit.cpp
     src/core/ui/message_rows.cpp
     src/core/ui/box_close.cpp
@@ -582,6 +583,12 @@ add_executable(test_dropdown_hit proxy/ddraw/test_dropdown_hit.cpp src/core/ui/d
     src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(test_dropdown_hit PRIVATE src)
 target_link_options(test_dropdown_hit PRIVATE -static)
+
+# Offline test of core/ui/map_right_click's rule: every sequence of a few input passes against the rule written another
+# way (no game, no DLL).
+add_executable(test_map_right_click proxy/ddraw/test_map_right_click.cpp)
+target_include_directories(test_map_right_click PRIVATE src)
+target_link_options(test_map_right_click PRIVATE -static)
 
 # Offline test of core/ui/message_rows: the games' wrapping of a message, whether it fits above the box's bottom, the
 # message under a row (no game, no DLL).

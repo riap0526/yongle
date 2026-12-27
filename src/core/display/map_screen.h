@@ -111,6 +111,10 @@ bool TopBar(int arg);
 // otherwise (or after an error, again) with the real mouse.
 void WithMapMouse(void (*fn)(void *), void *ctx);
 
+// Whether a point (game pixels) is in the map area beside the map we show: on the city or the blurred map around its
+// frame. False when the map fills its area there or the game draws the map its own way (all of the area is then map).
+bool Beside(int x, int y);
+
 // From the game layer's detour of the campaign map's per-frame drawing (original: the unhooked function).
 void CampaignDraw(void (*original)());
 

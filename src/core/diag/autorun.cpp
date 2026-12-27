@@ -212,13 +212,13 @@ void Finish(const char *state, const char *why)
 }
 
 // A click over several frames: press (with a move there first), release kClickFrames frames and kClickMs later, then
-// as long again before the next step. A right click stays where the mouse is.
+// as long again before the next step. A right click without a point (s.x < 0) stays where the mouse is.
 bool RunClick(const Step &s, unsigned long now)
 {
     const bool right = s.op == Op::RClick;
     if (g_clickPhase == 0) {
         long x = g_mouseX, y = g_mouseY;
-        if (!right) {
+        if (!right || s.x >= 0) {
             x = s.x;
             y = s.y;
             if (s.dialog) {
@@ -670,6 +670,9 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
             s.op = Op::Click, s.dialog = true;
         }
         else if (w[0] == "rclick" && w.size() == 1) {
+            s.op = Op::RClick, s.x = -1;
+        }
+        else if (w[0] == "rclick" && w.size() == 3 && Number(w[1], &s.x) && Number(w[2], &s.y)) {
             s.op = Op::RClick;
         }
         else if (w[0] == "timeout" && w.size() == 2 && Number(w[1], &n) && n > 0) {

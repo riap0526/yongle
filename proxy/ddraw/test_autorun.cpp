@@ -445,7 +445,11 @@ int main()
               "click 10 20 (mode)");
         Check(ok && s.steps[3].op == ar::Op::Click && s.steps[3].x == 217 && s.steps[3].y == 496 && s.steps[3].dialog,
               "click dialog 217 496");
-        Check(ok && s.steps[4].op == ar::Op::RClick, "rclick");
+        Check(ok && s.steps[4].op == ar::Op::RClick && s.steps[4].x < 0, "rclick");
+        ar::Script at;
+        Check(ar::Parse("rclick 30 40\nquit\n", 0, 1, &at, &e) && at.steps[0].op == ar::Op::RClick &&
+                  at.steps[0].x == 30 && at.steps[0].y == 40 && !ar::Parse("rclick 30\nquit\n", 0, 1, &at, &e),
+              "rclick at a point; not with one number");
         Check(!ar::Parse("game jump\n", 0, 1, &s, &e, "win lose"), "an action the game layer does not have: refused");
         Check(!ar::Parse("game win\n", 0, 1, &s, &e), "game win with no actions: refused");
         Check(!ar::Parse("click 10\n", 0, 1, &s, &e, "win"), "click with one number: refused");
