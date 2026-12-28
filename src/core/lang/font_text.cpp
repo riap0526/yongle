@@ -28,6 +28,7 @@ using Width_fn = int(__cdecl *)(const char *text, int font);
 core::diag::Feature g_feature{"texts in the language's own font (core/lang/font_text)"};
 const Game *g_game = nullptr;
 const char *g_whyNot = "this game's text functions are not known";
+bool g_functionsMatch = false; // they are the ones g_game says
 Draw_fn o_draw = nullptr;
 Width_fn o_width = nullptr;
 bool g_attached = false;
@@ -506,6 +507,32 @@ void DrawNow(void *p)
     job.done = true;
 }
 
+struct InFaceJob {
+    cjk::Face *face;
+    std::string_view text;
+    int x, y, font;
+    bool done;
+};
+
+void DrawInNow(void *p)
+{
+    InFaceJob &job = *static_cast<InFaceJob *>(p);
+    int number;
+    const GameFont *f = FontNumbered(job.font, &number);
+    cjk::Canvas canvas(nullptr, 0, 0, 0);
+    if (!f || f->main == Main::Mask || !CanvasNow(&canvas)) { // Mask: the color is the caller's, and there is none
+        return;
+    }
+    const Look *look = LookAt(number, job.font);
+    if (!look) {
+        return;
+    }
+    const cjk::Format format(job.face, cjk::Codes::None, look->style.edgeX, 0);
+    const int baseline = job.y + cjk::Baseline(look->rows, job.face->Rows(), look->style.HasEdge());
+    cjk::DrawLine(canvas, job.text, job.x, baseline, format, look->style);
+    job.done = core::diag::Enabled(cjk::FontFeature()); // else an error in the font: nothing was drawn
+}
+
 // Whether the game's functions are given our texts as they are (core/lang/convert.h).
 void Tell()
 {
@@ -699,14 +726,17 @@ void Offer(const Game &game)
 {
     g_game = &game;
     g_whyNot = nullptr;
+    g_functionsMatch = true;
     for (const core::site::Site *s : {&game.draw, &game.width}) {
         if (!core::site::Matches(*s)) {
             core_log("language font: %s at 0x%lx does not match", s->name, static_cast<unsigned long>(s->address));
             g_whyNot = "the game's text functions do not match";
+            g_functionsMatch = false;
         }
     }
     if (game.stateSize > kMostState || game.count > kMostFonts) {
         g_whyNot = "too many fonts or variables";
+        g_functionsMatch = false;
     }
 }
 
@@ -773,6 +803,27 @@ bool CanShow(std::string_view text)
            cjk::HasAll(cjk::Level::Normal, text);
 }
 
+bool CanDrawIn()
+{
+    return g_functionsMatch && Works() && PictureThere();
+}
+
+int WidthIn(cjk::Face *face, std::string_view text)
+{
+    const cjk::Format format(face, cjk::Codes::None, 0, 0);
+    return cjk::Measure(text, format) - (text.empty() ? 0 : format.tail);
+}
+
+bool DrawIn(cjk::Face *face, std::string_view text, int x, int y, int font)
+{
+    if (!CanDrawIn()) {
+        return false;
+    }
+    InFaceJob job{face, text, x, y, font, false};
+    core::diag::Guarded(g_feature, &DrawInNow, &job);
+    return job.done;
+}
+
 const core::site::Detour *Detours(int *count)
 {
     static core::site::Detour detours[2];
@@ -786,7 +837,7 @@ void AttachForTest(const Game *game)
 {
     g_game = game;
     g_whyNot = game ? nullptr : "not in this test";
-    g_attached = game != nullptr;
+    g_attached = g_functionsMatch = game != nullptr;
     g_feature.off = false;
     g_oursNext = false;
     g_sizeCount = 0;

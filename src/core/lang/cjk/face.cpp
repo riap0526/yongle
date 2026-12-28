@@ -295,6 +295,22 @@ std::unique_ptr<Face> Face::Make(std::shared_ptr<const FontFile> file, const Loo
     return face;
 }
 
+std::unique_ptr<Face> Face::Boxes(const Look &look)
+{
+    std::unique_ptr<Face> face(new (std::nothrow) Face);
+    if (!face) {
+        return nullptr;
+    }
+    face->look_ = look;
+    face->band_ = {3 - look.px, 2}; // one pixel lower than the size, as the fonts' own characters are
+    face->boxMask_.reset(new (std::nothrow) unsigned char[look.px * look.px]);
+    if (!face->boxMask_) {
+        return nullptr;
+    }
+    face->MakeBox();
+    return face;
+}
+
 // The middle of the tops and of the ends of the full-size characters the font has.
 bool Face::MeasureRows()
 {
@@ -437,7 +453,7 @@ unsigned char *Face::Keep(size_t bytes)
 
 bool Face::Has(char32_t c) const
 {
-    return c < 0x110000 && file_->Glyph(c) != 0;
+    return c < 0x110000 && GlyphOf(c) != 0;
 }
 
 // A character's entry with its advance known; nullptr: not a character, or no memory.
@@ -455,7 +471,7 @@ Face::Entry *Face::Find(char32_t c)
     }
     Entry &e = page[c % 256];
     if (e.state == Entry::Unknown) {
-        e.glyph = file_->Glyph(c);
+        e.glyph = GlyphOf(c);
         e.missing = e.glyph == 0;
         e.advance = static_cast<int16_t>(
             e.missing ? look_.px

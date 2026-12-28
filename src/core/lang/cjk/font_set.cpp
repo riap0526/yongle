@@ -131,6 +131,42 @@ const FontSet *LoadFonts(const std::string &folder, const FontNames &names)
     return g_sets.back().get();
 }
 
+Face *LoadFace(const std::string &folder, const FontNames &names, Level level)
+{
+    if (level == Level::Normal && names.normal.empty()) {
+        level = Level::Side;
+    }
+    const std::string &name = level == Level::Side     ? names.side
+                              : level == Level::Normal ? names.normal
+                              : level == Level::Text   ? names.text
+                                                       : names.title;
+    const std::string path = folder + name;
+    const int i = static_cast<int>(level);
+    size_t bytes = 0;
+    bool known = false;
+    for (const auto &l : g_loaded) {
+        bytes += l->file->Size();
+        known = known || l->path == path;
+    }
+    std::string why;
+    Loaded *l = nullptr;
+    if (!core::diag::Enabled(FontFeature())) {
+        why = "switched off after an error";
+    }
+    else if (!FontNameUsable(name)) {
+        why = "not a file in the language's folder";
+    }
+    else if (!known && bytes > kMaxSetBytes) {
+        why = "the fonts read so far are too large together";
+    }
+    else if ((l = FindOrRead(path, &why)) != nullptr && !l->faces[i]) {
+        l->faces[i] = Face::Make(l->file, LevelLook(level), &why);
+    }
+    Face *face = l ? l->faces[i].get() : nullptr;
+    core_log("language font: %d px of %s: %s", LevelLook(level).px, path.c_str(), face ? "read, for names" : why.c_str());
+    return face;
+}
+
 void UseSet(const FontSet *fonts)
 {
     g_inUse = fonts;

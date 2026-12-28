@@ -106,6 +106,12 @@ bool Ours(const char *text);
 // The next text drawn or measured is one of ours: every character is itself.
 void OursNext();
 
+// For name_text.h: a text in a given font of a language, in the colors and on the line of the game's font (its number),
+// whatever language is in use and without a hook. The text has none of the game's codes, and all of it is drawn in face.
+bool CanDrawIn(); // false: not now, or not after an error
+int WidthIn(cjk::Face *face, std::string_view text);
+bool DrawIn(cjk::Face *face, std::string_view text, int x, int y, int font); // false: nothing was drawn
+
 // While one of these is there, what is drawn is on the side panel: the fonts of windows (cjk::Level::Normal) are the side
 // panel's size, as its rows are 12 to 14 pixels apart. One that an error jumped out of counts until the next one is made,
 // or until AfterError() of one outside it: for the code that goes on after the error.

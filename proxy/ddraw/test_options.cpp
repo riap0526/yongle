@@ -207,7 +207,9 @@ void Cutting()
     const std::string e = "\xc3\xa9";
     Check(co::fit::Cut("a" + e + e + e, 6, wide) == "a" + e + "..." && co::fit::Cut("a" + e + e + e, 5, wide) == "a...",
           "cut: between two letters");
-    Check(co::fit::Cut("a" + e + e + e, 5, wide, true) == "a\xc3...", "cut: a file's name between two bytes");
+    Check(co::fit::Cut("a" + e + e + e, 5, wide, true) == "a..." &&
+              co::fit::Cut("\xe5\xa4\xa9\xe5\xa3\x87" "abc", 8, wide, true) == "\xe5\xa4\xa9...",
+          "cut: a file's name the same way, always with three dots");
     std::vector<int> w = {160, 0, 96, 176};
     co::fit::Row(w, 400);
     Check(w[0] == 144 && w[1] == 0 && w[2] == 96 && w[3] == 160, "a row of buttons: the widest made narrower first");

@@ -191,6 +191,7 @@ set(CORE_SOURCES
     src/core/lang/glyphs.cpp
     src/core/lang/made_letters.cpp
     src/core/lang/font_text.cpp
+    src/core/lang/name_text.cpp
     src/core/lang/text_lines.cpp
     src/core/lang/text_cut.cpp
     src/core/lang/message_text.cpp
@@ -271,7 +272,7 @@ target_include_directories(ddraw PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 # With a language's own fonts (stb_truetype is the copy Dear ImGui brings, the header only).
 add_library(language_texts STATIC src/core/lang/strings.cpp src/core/lang/convert.cpp src/core/lang/cjk/utf8.cpp
     src/core/lang/cjk/font_file.cpp src/core/lang/cjk/face.cpp src/core/lang/cjk/font_set.cpp src/core/lang/cjk/text.cpp
-    src/core/lang/cjk/draw.cpp src/core/lang/font_text.cpp src/core/lang/text_lines.cpp src/core/lang/text_cut.cpp src/core/lang/message_text.cpp src/core/lang/text_record.cpp
+    src/core/lang/cjk/draw.cpp src/core/lang/font_text.cpp src/core/lang/name_text.cpp src/core/lang/text_lines.cpp src/core/lang/text_cut.cpp src/core/lang/message_text.cpp src/core/lang/text_record.cpp
     src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(language_texts PRIVATE src third_party/imgui)
 link_libraries(language_texts)

@@ -181,6 +181,9 @@ private:
 
     HitAt At(int x, int y) const;
     void Refilter();          // shown_ from files_ and the filter
+    void ClickRow(int row);
+    // Selects a row; when saving, with its name in the box if it can be saved over. By the keyboard every row can be
+    // passed: one the game cannot open is selected too then, and Save is off on it.
     void Select(int row);     // -1: none; also Save's name
     void ScrollTo(int row);   // the row in view
     void SetFirst(int first);

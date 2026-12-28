@@ -88,26 +88,28 @@ template <typename Wide> std::vector<std::string> Lines(const std::string &text,
     return lines;
 }
 
-// The text cut to a width with "...", measured by wide(text). oneByte: a file's name, one byte a letter; else UTF-8.
-template <typename Wide> std::string Cut(const std::string &text, int width, const Wide &wide, bool oneByte = false)
+// The text cut to a width with "...", measured by wide(text). name: a file's name,
+// not a text of ours: its dots are always three, and nobody has to make it shorter.
+template <typename Wide> std::string Cut(const std::string &text, int width, const Wide &wide, bool name = false)
 {
     if (wide(text) <= width) {
         return text;
     }
-    const auto start = [&](size_t bytes) { return text.substr(0, oneByte ? bytes : core::lang::cjk::CutAt(text, bytes)); };
+    const auto start = [&](size_t bytes) { return text.substr(0, core::lang::cjk::CutAt(text, bytes)); };
+    const auto dotted = [&](const std::string &s) { return name ? s + "..." : Dotted(s); };
     size_t fits = 0, over = text.size(); // halved between them: a language's text may be thousands of letters long
     while (over - fits > 1) {
         const size_t half = fits + (over - fits) / 2;
-        (wide(oneByte ? start(half) + "..." : Dotted(start(half))) > width ? over : fits) = half;
+        (wide(dotted(start(half))) > width ? over : fits) = half;
     }
     std::string s = start(fits);
     while (!s.empty() && s.back() == ' ') {
         s.pop_back();
     }
-    if (!oneByte) {
+    if (!name) {
         core::lang::NoteCut(text, width);
     }
-    return oneByte ? s + "..." : Dotted(s);
+    return dotted(s);
 }
 
 // One of our texts as it is drawn in a width.

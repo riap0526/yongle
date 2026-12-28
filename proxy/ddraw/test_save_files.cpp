@@ -6,6 +6,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -141,8 +142,19 @@ void RealNames()
 {
     const std::wstring dir = L"test_save_files_real\\";
     CreateDirectoryW(L"test_save_files_real", nullptr);
-    const std::wstring grave = L"\u00c0thens.sav", temple = L"\u5929\u58c7.sav", thai = L"\u0e01.sav";
-    const std::wstring lengthy = std::wstring(140, L'\u5929') + L".sav"; // 280 bytes in a code page of two a letter
+    const std::wstring grave = L"\u00c0thens.sav", temple = L"\u5929\u795e.sav", thai = L"\u0e01.sav";
+    // As long as the path of this folder leaves room for (Windows takes 259 letters in all): with 128 letters or more it
+    // is, in a code page of two bytes a letter, too long for the ANSI functions (260 bytes with ".sav").
+    constexpr size_t kPath = 259, kMost = 140, kFewest = 128;
+    wchar_t here[1024];
+    const DWORD length = GetFullPathNameW(dir.c_str(), 1024, here, nullptr);
+    const size_t room = length + 4 < kPath ? std::min<size_t>(kPath - 4 - length, kMost) : 1;
+    const std::wstring lengthy = std::wstring(room, L'\u5929') + L".sav";
+    const bool tooLong = room >= kFewest;
+    if (!tooLong) {
+        std::printf("NOT TESTED: real names: one the ANSI functions cannot hold: this folder's path (%lu letters) leaves "
+                    "room for %u letters, and it takes %u\n", length, static_cast<unsigned>(room), static_cast<unsigned>(kFewest));
+    }
     const std::wstring names[] = {grave, L"Athens.sav", lengthy, temple, thai, L"Zakros.sav"};
     for (const std::wstring &n : names) {
         CloseHandle(CreateFileW((dir + n).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
@@ -162,7 +174,21 @@ void RealNames()
         // The game's name of a file, read as Windows reads it, is that file's; else the game is given none.
         given = given && e && e->openable == !e->gameFile.empty() && (!e->openable || core::save::file_names::Real(e->gameFile) == n);
     }
-    Check(all, "real names: every file listed, also after one of 140 Chinese letters");
+    Check(all, tooLong ? "real names: every file listed, also after one the ANSI functions cannot hold"
+                     : "real names: every file listed");
+    if (tooLong && (GetACP() == 932 || GetACP() == 936 || GetACP() == 949 || GetACP() == 950)) {
+        // What the length is for: the ANSI functions end their list there; the last name comes after it.
+        WIN32_FIND_DATAA found;
+        const HANDLE h = FindFirstFileA("test_save_files_real\\*.sav", &found);
+        int seen = h != INVALID_HANDLE_VALUE;
+        while (h != INVALID_HANDLE_VALUE && FindNextFileA(h, &found)) {
+            ++seen;
+        }
+        if (h != INVALID_HANDLE_VALUE) {
+            FindClose(h);
+        }
+        Check(seen == 4, "real names: ... and that one does end the ANSI functions' list");
+    }
     Check(given, "real names: the name for the game is that very file's, or none");
     std::string grave1;
     const sf::Entry *a = find(L"Athens.sav"), *g = find(grave), *t = find(thai);

@@ -6,6 +6,7 @@
 #include "core/lang/eng_check.h"
 #include "core/lang/font_text.h"
 #include "core/lang/game_texts.h"
+#include "core/lang/name_text.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/settings/ini_text.h"
@@ -422,6 +423,27 @@ const char *FileOf(const Prepared &p, int i)
 
 } // namespace
 
+namespace {
+
+// The folders with fonts, for the names of files (core/lang/name_text.h): Windows' display language first.
+void GiveFolders(const std::vector<Language> &usable, const std::string &base, const std::string &ui)
+{
+    std::vector<std::string> names;
+    std::vector<name_text::Folder> folders;
+    for (const Language &l : usable) {
+        if (l.info.hasFonts) {
+            names.push_back(l.folder);
+            folders.push_back(name_text::Folder{LanguagePath(base, l.folder, ""), l.info.fonts});
+        }
+    }
+    if (const int first = ChooseFolder(names, ui); first > 0) {
+        std::rotate(folders.begin(), folders.begin() + first, folders.begin() + first + 1);
+    }
+    name_text::SetFolders(std::move(folders), g_letters);
+}
+
+} // namespace
+
 const Prepared *Prepare(const GameFiles &files, const std::string &base, const std::string &want, const std::string &ui,
                         const unsigned char *letters, bool check)
 {
@@ -430,6 +452,7 @@ const Prepared *Prepare(const GameFiles &files, const std::string &base, const s
     g_base = base;
     std::vector<Language> usable = Languages(files, base, true);
     g_fontsNamed = std::any_of(usable.begin(), usable.end(), [](const Language &l) { return l.info.hasFonts; });
+    GiveFolders(usable, base, ui);
     if (usable.empty()) {
         return SameText(want.c_str(), kAuto) || SameText(want.c_str(), kEnglish) ? &g_english : nullptr;
     }

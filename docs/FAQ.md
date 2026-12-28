@@ -73,6 +73,8 @@ Some saves can't be exported. For those, the text on the button is red. Point at
 
 The exported file is a copy of the city at that moment. If you save under the same name in Yongle again, that copy goes to the Recycle Bin, so export the save again when you need it.
 
+The exported copy has the same name as the save. If the name has letters your Windows isn't set up for, such as Chinese letters on an English Windows, the original game may not be able to open the copy. In that case, rename the copy in Windows and use only English letters.
+
 Please don't rename a `.svx` file to `.sav`. The original game can't read it and crashes.
 
 ### Does Yongle change how the game plays?

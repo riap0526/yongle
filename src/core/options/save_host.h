@@ -157,6 +157,9 @@ void RegisterSettings();
 
 // Game layer, once, after its Painter's art is checked.
 void Attach(const SaveGame &game);
+// The same when the game's functions that open its dialogs are all hooked; else (false, logged) none opens ours: those
+// that are hooked go on to the game's own.
+bool AttachWhen(bool hooked, const SaveGame &game);
 bool Available(); // attached and not switched off after an error
 // Game layer, once after Attach (game thread): previews from then on. Without it the right side shows the file's name
 // and time only.

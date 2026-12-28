@@ -61,10 +61,19 @@ public:
     virtual void Text(const char *utf8, int x, int y, Font f) = 0; // top of the letters at y
     virtual int TextWidth(const char *utf8, Font f) = 0;
     virtual void TipBox(int x, int y, int w, int h) = 0;       // the tooltip's box (edge and fill)
-    // A file's name as it is, every character drawn (a game whose text drawing turns some character into another,
-    // as Zeus's '_' into a space, draws those itself) and its width measured the same way. The save window's names.
-    virtual void NameText(const char *name, int x, int y, Font f) { Text(name, x, y, f); }
-    virtual int NameTextWidth(const char *name, Font f) { return TextWidth(name, f); }
+    // A file's name (UTF-8) as it is, every character drawn (a game whose text drawing turns some character into another,
+    // as Zeus's '_' into a space, draws those itself), also those the game's fonts do not have (core/lang/name_text.h),
+    // and its width measured the same way. name: all of the whole name, or a part of it, which looks as it does there.
+    virtual void NameText(const std::string &name, const std::string &whole, int x, int y, Font f)
+    {
+        (void)whole;
+        Text(name.c_str(), x, y, f);
+    }
+    virtual int NameTextWidth(const std::string &name, const std::string &whole, Font f)
+    {
+        (void)whole;
+        return TextWidth(name.c_str(), f);
+    }
     // The text cursor in a box, as the game's own text boxes draw it: a short line under where the next letter of text
     // drawn at (x, y) in font f goes, drawn by the program. A painter without one draws none.
     virtual void Caret(int x, int y, Font f) { (void)x, (void)y, (void)f; }

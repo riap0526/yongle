@@ -1,7 +1,6 @@
 #include "core/options/save_window.h"
 
 #include "core/lang/cjk/utf8.h"
-#include "core/lang/convert.h"
 #include "core/lang/strings.h"
 #include "core/options/fit.h"
 #include "core/save/file_names.h"
@@ -101,12 +100,6 @@ std::wstring Wide(const std::u32string &text)
     return out;
 }
 
-// A file's own name (UTF-8) for Painter::NameText: the letters the game's fonts have, '?' for each of the others.
-std::string Drawn(const std::string &name)
-{
-    return core::lang::ForGame(name.c_str()).Get();
-}
-
 // The text in lines no wider than the width, broken at spaces (a word wider than that is cut with "...").
 std::vector<std::string> Wrap(Painter &p, const std::string &text, int width, Font f)
 {
@@ -141,11 +134,11 @@ std::vector<std::string> Wrap(Painter &p, const std::string &text, int width, Fo
     return lines;
 }
 
-// The text cut to a width in every language, measured as it is drawn: a file's name (one byte a letter) or a text (UTF-8).
+// The text cut to a width in every language, measured as it is drawn. name: a file's name.
 std::string Fit(Painter &p, const std::string &text, int width, Font f, bool name)
 {
     const auto wide = [&](const std::string &s) {
-        return name ? p.NameTextWidth(s.c_str(), f) : p.TextWidth(s.c_str(), f);
+        return name ? p.NameTextWidth(s, text, f) : p.TextWidth(s.c_str(), f);
     };
     return fit::Cut(text, width, wide, name);
 }
@@ -298,6 +291,14 @@ void SaveWindow::Select(int row)
             caret_ = box_.size();
             Deselect();
         }
+    }
+}
+
+void SaveWindow::ClickRow(int row)
+{
+    Select(row);
+    if (mode_ == SaveMode::Save && !Row(row).openable) {
+        Edit(); // nothing can be saved over it: the file of the name in the box again
     }
 }
 
@@ -519,18 +520,14 @@ void SaveWindow::MouseDown(int x, int y, unsigned nowMs)
         lastClickRow_ = h.row;
         lastClickMs_ = nowMs;
         if (twice && mode_ != SaveMode::Delete) { // a double click reads or saves; never deletes
-            Select(h.row);
-            if (mode_ == SaveMode::Save) {
-                Edit();
+            ClickRow(h.row);
+            if (mode_ != SaveMode::Save || Row(h.row).openable) { // else the box still has another name: not to it
+                DoAction();
             }
-            DoAction();
             lastClickRow_ = -1;
             break;
         }
-        Select(h.row);
-        if (mode_ == SaveMode::Save) {
-            Edit();
-        }
+        ClickRow(h.row);
         break;
     }
     case Hit::ArrowUp: SetFirst(first_ - 1); break;
@@ -623,12 +620,10 @@ void SaveWindow::Key(int vk, bool ctrl, bool shift)
     case kVkUp:
         Deselect();
         Select(selected_ < 0 ? 0 : std::max(0, selected_ - 1));
-        if (mode_ == SaveMode::Save) Edit();
         break;
     case kVkDown:
         Deselect();
         Select(selected_ < 0 ? 0 : std::min(RowCount() - 1, selected_ + 1));
-        if (mode_ == SaveMode::Save) Edit();
         break;
     case kVkPrior: SetFirst(first_ - VisibleRows()); break;
     case kVkNext: SetFirst(first_ + VisibleRows()); break;
@@ -715,7 +710,7 @@ void SaveWindow::Paste()
 
 bool SaveWindow::Insert(unsigned char c)
 {
-    if (!sf::Typable(c, extra_, acp_) || static_cast<int>(box_.size()) >= maxLength_ || (c == ' ' && box_.empty())) {
+    if (!sf::Typable(c, extra_, acp_) || static_cast<int>(box_.size()) >= maxLength_ || (c == ' ' && caret_ == 0)) {
         return false; // not typable, too long, or a name that would start with a space
     }
     const std::wstring wide = core::save::file_names::FromAnsi(std::string(1, static_cast<char>(c)), acp_);
@@ -768,7 +763,8 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
         }
     }
     else {
-        const auto wide = [&](size_t a, size_t b) { return p.NameTextWidth(Drawn(Part(a, b)).c_str(), Font::Label); };
+        const std::string whole = BoxText();
+        const auto wide = [&](size_t a, size_t b) { return p.NameTextWidth(Part(a, b), whole, Font::Label); };
         // What is in view: from the start, or so that the caret is at the right end when the text is longer.
         size_t from = 0, to = box_.size();
         while (from < caret_ && wide(from, caret_) > inner - 4) {
@@ -786,7 +782,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
                 p.Selection(bx + 11 + x0, kBoxY + 7, x1 - x0 + 2, 18);
             }
         }
-        p.NameText(Drawn(Part(from, to)).c_str(), bx + 12, kBoxY + 10, Font::Label);
+        p.NameText(Part(from, to), whole, bx + 12, kBoxY + 10, Font::Label);
         const int cx = bx + 12 + wide(from, caret_) + 1;
         if (caretOn) {
             p.Caret(cx, kBoxY + 10, Font::Label);
@@ -813,7 +809,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
         else if (hover_.hit == Hit::Row && hover_.row == row) {
             f = Font::Accent;
         }
-        p.NameText(Fit(p, Drawn(e.shownFile), kListW - 24, f, true).c_str(), kListX + 12, ry + 4, f);
+        p.NameText(Fit(p, e.shownFile, kListW - 24, f, true), e.shownFile, kListX + 12, ry + 4, f);
     }
     p.Inset(kScrollX, kListY, kScrollW, kListH);
     auto state = [&](Hit h) {
@@ -830,16 +826,16 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     const sf::Entry *e = SelectedEntry();
     auto centred = [&](const std::string &s, int y, Font f, bool name) {
         const std::string fit = name ? Fit(p, s, kRightW - 16, f, true) : fit::Text(p, s, kRightW - 16, f);
-        const int w = name ? p.NameTextWidth(fit.c_str(), f) : p.TextWidth(fit.c_str(), f);
+        const int w = name ? p.NameTextWidth(fit, s, f) : p.TextWidth(fit.c_str(), f);
         if (name) {
-            p.NameText(fit.c_str(), kRightX + (kRightW - w) / 2, y, f);
+            p.NameText(fit, s, kRightX + (kRightW - w) / 2, y, f);
         }
         else {
             p.Text(fit.c_str(), kRightX + (kRightW - w) / 2, y, f);
         }
     };
     if (e) {
-        centred(Drawn(e->shownFile), ry + 16, Font::Gold, true);
+        centred(e->shownFile, ry + 16, Font::Gold, true);
         if (timeText_) {
             centred(core::lang::FormatPattern(texts_.saved, timeText_(e->written)), ry + (save ? 38 : 40), Font::Normal,
                     false);

@@ -35,6 +35,10 @@ struct FontSet;
 // Loads them, without using them yet. folder: the language's folder with the separator at its end. nullptr (logged, with
 // the reason and the file): they cannot be used.
 const FontSet *LoadFonts(const std::string &folder, const FontNames &names);
+// One level of a language's fonts only, for a use of its own: the fonts in use stay. The font stays valid; a file both
+// use is read once. As in LoadFonts, Normal is the side font (12 px) when the language names none. nullptr (logged): it
+// cannot be used.
+Face *LoadFace(const std::string &folder, const FontNames &names, Level level);
 // In use from now on; nullptr: no language's (the game's own language).
 void UseSet(const FontSet *fonts);
 // Used while no language's fonts are in use: the names of the languages in the list.

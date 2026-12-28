@@ -464,10 +464,9 @@ bool Attach()
         core_log("save window: the options window is not available; the game's own file dialog stays");
         return false;
     }
-    sh::Attach(TheGame());
-    if (!Install(kLoad, &Load_detour, o_Load) || !Install(kSave, &Save_detour, o_Save) ||
-        !Install(kDelete, &Delete_detour, o_Delete)) {
-        core_log("save window: the File menu's functions could not be hooked; the game's own file dialog stays");
+    const bool hooked = Install(kLoad, &Load_detour, o_Load) && Install(kSave, &Save_detour, o_Save) &&
+                        Install(kDelete, &Delete_detour, o_Delete);
+    if (!sh::AttachWhen(hooked, TheGame())) {
         return false;
     }
     // Only a file of ours is ever refused.

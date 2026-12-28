@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace co = core::options;
@@ -131,7 +132,7 @@ const int kCancelX = co::SaveWindow::kX + co::SaveWindow::kW - 24 - 48;
 const int kActionX = kCancelX - 104;
 const int kSortX = co::SaveWindow::kX + 24 + 80;
 
-// A text too long for its line is cut between two letters, a file's name (the game's own letters by then) between two bytes.
+// A text or a file's name too long for its line is cut between two letters, and a name is drawn as one of its whole.
 void CutTexts()
 {
     std::string accents;
@@ -154,13 +155,13 @@ void CutTexts()
             }
             const std::string cut = o.text.substr(0, o.text.size() - 3);
             const bool note = cut[0] == 't';
-            const std::string whole = note ? "t" + text : std::string("n") + core::lang::ForGame(text.c_str()).Get();
+            const std::string whole = (note ? "t" : "n") + text;
             same = same && whole.compare(0, cut.size(), cut) == 0;
             (note ? noteCut : nameCut)[more] = cut.size();
         }
     }
     Check(same && noteCut[0] % 2 == 1 && noteCut[1] % 2 == 0 && noteCut[1] > 0, "a long text is cut between two letters");
-    Check(nameCut[0] > 0 && nameCut[0] == nameCut[1], "a file's name is cut between two bytes");
+    Check(nameCut[0] % 2 == 1 && nameCut[1] % 2 == 0 && nameCut[1] > 0, "... a file's name too");
 }
 
 void Load()
@@ -468,6 +469,20 @@ public:
     void Pixels(int x, int y, int w, int h, const uint16_t *, int) override { pixels.push_back({x, y, w, h}); }
 };
 
+class NamePainter : public FakePainter {
+public:
+    std::vector<std::pair<std::string, std::string>> names;
+    void NameText(const std::string &name, const std::string &whole, int, int, co::Font) override
+    {
+        names.emplace_back(name, whole);
+    }
+    int NameTextWidth(const std::string &name, const std::string &whole, co::Font f) override
+    {
+        names.emplace_back(name, whole);
+        return TextWidth(name.c_str(), f);
+    }
+};
+
 // A name of letters the game has not: in the box as characters, edited one at a time, given back whole.
 void OtherLetters()
 {
@@ -480,6 +495,13 @@ void OtherLetters()
     e.gameName = "file-0123abcd";
     e.gameFile = "file-0123abcd.svx";
     e.openable = true;
+    sf::Entry longer = e;
+    longer.shownName.clear();
+    for (int i = 0; i < 60; ++i) {
+        longer.shownName += "\xe5\xa4\xa9";
+    }
+    longer.shownFile = longer.shownName + ".svx";
+    longer.real = L"longer.svx";
     co::SaveWindow w;
     w.SetNameRules(sf::ExtraLetters{}, 950, 20, 100);
     w.SetClipboard(co::Clipboard{&ClipGet, &ClipSet});
@@ -506,7 +528,20 @@ void OtherLetters()
           "other letters: a new name: the owner's to find the game's for");
     FakePainter p;
     w.Draw(p, 0);
-    Check(p.Find("?2") != nullptr, "other letters: drawn as one unknown letter each");
+    Check(p.Find("\xe5\xa4\xa9" "2") != nullptr, "other letters: drawn as they are");
+    NamePainter names;
+    w.Open(co::SaveMode::Load, {e, longer}, sf::Order::Name, "");
+    w.Draw(names, 0);
+    w.Open(co::SaveMode::Save, {e, longer}, sf::Order::Name, longer.shownName);
+    w.Draw(names, 0);
+    int cut = 0, inBox = 0;
+    bool ofWhole = true;
+    for (const auto &[part, whole] : names.names) {
+        ofWhole = ofWhole && (whole == e.shownFile || whole == longer.shownFile || whole == longer.shownName);
+        cut += part.ends_with("...") && whole == longer.shownFile;
+        inBox += !part.empty() && part != whole && whole == longer.shownName;
+    }
+    Check(ofWhole && cut > 0 && inBox > 0, "other letters: a part of a name is drawn with the whole name given");
     w.SetNameRules(sf::ExtraLetters{}, 1252, 20, 0);
     w.Open(co::SaveMode::Save, {}, sf::Order::Newest, shown);
     w.Key(VK_RETURN, false);
@@ -720,6 +755,71 @@ void LongerTexts()
     }
 }
 
+// The Save window's list by the keyboard past a row the game cannot open and past two files of one name; a double click on
+// such a row; no blank at the start of a name, wherever the caret came from.
+void SaveListKeys()
+{
+    sf::Entry closed = File("Closed", 80, false), ours = File("Twice", 70), theirs = File("Twice", 60);
+    ours.real = L"Twice.svx";
+    ours.shownFile = ours.gameFile = "Twice.svx";
+    const std::vector<sf::Entry> files = {File("Athens", 90), closed, ours, theirs, File("Sparta", 50)};
+    co::SaveWindow w = Make(co::SaveMode::Save);
+    w.Open(co::SaveMode::Save, files, sf::Order::Newest, "Athens");
+    Check(w.Selected() == 0, "save by keys: starts at the file of the name");
+    const auto walk = [&](int vk, int steps) {
+        std::string rows;
+        for (int i = 0; i < steps; ++i) {
+            w.Key(vk, false);
+            rows += static_cast<char>('0' + w.Selected());
+        }
+        return rows;
+    };
+    Check(walk(VK_DOWN, 5) == "12344", "save by keys: Down goes through every row to the last");
+    Check(w.BoxText() == "Sparta", "save by keys: ... the name of the row it stands on");
+    Check(walk(VK_UP, 5) == "32100", "save by keys: Up goes back through every row, also two of one name");
+    Check(w.BoxText() == "Athens", "save by keys: ... and the name with it");
+    walk(VK_DOWN, 1);
+    Check(w.Selected() == 1 && w.BoxText() == "Athens", "save by keys: a row the game cannot open: the name stays");
+    w.Key(VK_RETURN, false);
+    Check(w.Take().kind == co::SaveRequest::None, "save by keys: ... Enter saves nothing on it");
+    walk(VK_DOWN, 1);
+    w.Key(VK_RETURN, false);
+    co::SaveRequest r = w.Take();
+    Check(r.kind == co::SaveRequest::Confirm && r.shown == "Twice" && r.name == "Twice", "save by keys: over one of two of a name");
+    w.Char('x');
+    Check(w.Selected() == -1 && w.BoxText() == "Twicex", "save by keys: a letter typed after it: a new name");
+
+    w.Open(co::SaveMode::Save, files, sf::Order::Newest, "New name");
+    for (unsigned at : {1000u, 1100u}) {
+        w.MouseDown(RowX(), RowY(1), at);
+        w.MouseUp(RowX(), RowY(1));
+    }
+    Check(w.Take().kind == co::SaveRequest::None && w.BoxText() == "New name",
+          "save by a double click on a row the game cannot open: nothing is saved");
+    Check(w.Selected() == -1, "... and it is not selected, as the box has another name");
+    w.MouseDown(RowX(), RowY(2), 3000);
+    w.MouseUp(RowX(), RowY(2));
+    Check(w.Selected() == 2 && w.BoxText() == "Twice", "a click on one of two files of a name: that one");
+    w.MouseDown(RowX(), RowY(4), 5000);
+    w.MouseUp(RowX(), RowY(4));
+    w.MouseDown(RowX(), RowY(4), 5100);
+    r = w.Take();
+    Check(r.kind == co::SaveRequest::Confirm && r.shown == "Sparta", "... on another row: over that file");
+
+    w.Open(co::SaveMode::Save, files, sf::Order::Newest, "ab");
+    w.Key(VK_HOME, false);
+    w.Char(' ');
+    Check(w.BoxText() == "ab" && w.Caret() == 0, "a blank before a name: not taken");
+    w.Key(VK_END, false);
+    w.Char(' ');
+    w.Char('c');
+    Check(w.BoxText() == "ab c", "... one inside it is");
+    w.Key('A', true);
+    w.Char(' ');
+    w.Char('d');
+    Check(w.BoxText() == "d", "... nor in place of the whole name");
+}
+
 int main()
 {
     CutTexts();
@@ -733,6 +833,7 @@ int main()
     ExportMessage();
     Clipboard();
     OtherLetters();
+    SaveListKeys();
     Preview();
     std::printf("%s (%d failure(s))\n", g_failures ? "FAILED" : "PASSED", g_failures);
     return g_failures ? 1 : 0;

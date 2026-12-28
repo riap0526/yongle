@@ -52,6 +52,8 @@ public:
     // measured by, or an exception, after which FontFeature is off).
     static std::unique_ptr<Face> Make(std::shared_ptr<const FontFile> file, const Look &look, std::string *why,
                                       size_t cacheBytes = kCacheBytes);
+    // One that has no characters: a box for each. nullptr: not enough memory.
+    static std::unique_ptr<Face> Boxes(const Look &look);
     ~Face();
     Face(const Face &) = delete;
     Face &operator=(const Face &) = delete;
@@ -78,11 +80,12 @@ private:
     static void RenderNow(void *job);
     bool MeasureRows();
     Entry *Find(char32_t c);
+    int GlyphOf(char32_t c) const { return file_ ? file_->Glyph(c) : 0; }
     bool Render(int glyph, Glyph *out);
     void MakeBox();
     unsigned char *Keep(size_t bytes);
 
-    std::shared_ptr<const FontFile> file_;
+    std::shared_ptr<const FontFile> file_; // nullptr: boxes only
     std::unique_ptr<Outline> outline_;
     Look look_{};
     float scale_ = 0;

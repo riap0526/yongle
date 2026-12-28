@@ -10,6 +10,7 @@
 #include "core/lang/cjk/utf8.h"
 #include "core/lang/convert.h"
 #include "core/lang/message_text.h"
+#include "core/lang/name_text.h"
 #include "core/lang/pack.h"
 #include "core/lang/strings.h"
 #include "core/lang/text_cut.h"
@@ -324,6 +325,7 @@ void TestAttach()
     Check(!font_text::WhyNot(), "attach: the bytes are right: possible");
     Check(font_text::Attach(false) && font_text::WhyNot() && !core_hook_is_installed(reinterpret_cast<void *>(&GameDraw)),
           "attach: no language with fonts: nothing hooked, and none can be used in this run");
+    Check(font_text::CanDrawIn(), "attach: ... a file's name can still be drawn in a given font");
     font_text::Offer(game);
     Check(ForGame(both.c_str()).Get() == std::string("??"), "attach: before it: '?' for the game");
     Check(font_text::Attach(true) && core_hook_is_installed(reinterpret_cast<void *>(&GameDraw)) &&
@@ -1565,6 +1567,161 @@ void TestPack()
     RemoveDirectoryA((base + "languages").c_str());
 }
 
+// ---- The names of files (core/lang/name_text): letters the game's fonts have by the game, the others in one language's.
+
+void TestNames()
+{
+    static const core::site::Site draw = SiteOf("draw", reinterpret_cast<void *>(&GameDraw));
+    static const core::site::Site width = SiteOf("width", reinterpret_cast<void *>(&GameWidth));
+    static const font_text::Game game = GameOf(draw, width);
+    font_text::AttachForTest(&game);
+    font_text::Use(nullptr);
+    font_text::Spare(nullptr);
+    // Another font: every character 9 pixels wide at 14 px, with kUnused, without kZhong.
+    Made other;
+    other.Add(Bytes{}, 1200);
+    for (const char32_t c : kHan) {
+        if (c != 0x4e2d) {
+            other.Add(Box(0, 0, 700, 900), 800, c);
+        }
+    }
+    other.Add(Box(0, 0, 700, 900), 800, kUnused);
+    Bytes file = MakeFile(other);
+    FixSums(&file);
+    const std::string at = "test_font_text_tmp\\", unused = Utf8(kUnused);
+    for (const char *folder : {"n1\\", "n2\\"}) {
+        CreateDirectoryA((at + folder).c_str(), nullptr);
+        CopyFileA((at + "a.ttf").c_str(), (at + folder + "f.ttf").c_str(), FALSE);
+    }
+    WriteFont((at + "n2\\f.ttf").c_str(), file);
+    const cjk::FontNames names{"f.ttf", "f.ttf", "f.ttf", "f.ttf"};
+    const name_text::Folder first{at + "n1\\", names}, second{at + "n2\\", names}, none{at + "n3\\", names};
+    constexpr int kFont = 102, kY = 20, kA = 14, kB = 9, kLetter = 6; // how far a letter goes on in each
+    const name_text::Own own{[](const char *t) { return g_width(t, kFont); },
+                             [](const char *t, int x) { g_draw(t, x, kY, kFont, 0, 0); }};
+    const auto wide = [&](const std::string &t) { return name_text::Width(t, t, own); };
+    const auto drawn = [&](const std::string &t, const std::string &whole) {
+        Clear();
+        return name_text::Draw(t, whole, 100, kY, kFont, own) - 100;
+    };
+    const auto read = [] { return CountInLog("read, for names"); };
+
+    name_text::SetFolders({first, second}, nullptr);
+    const std::string latin = "Caf" + Utf8(0xe9) + "_1.svx";
+    Check(drawn(latin, latin) == 10 * kLetter && g_draws.size() == 1 && g_draws[0].text == "Caf\xe9_1.svx" &&
+              g_draws[0].x == 100 && wide(latin) == 10 * kLetter && read() == 0,
+          "names: letters the game's fonts have: the game's functions, in one piece, and no font is read");
+    Check(wide(kGuo) == kA && read() == 1, "names: another letter: the first language's font is read");
+    const std::string mixed = "a" + kGuo + kZhong + "b";
+    Check(drawn(mixed, mixed) == 2 * kLetter + 2 * kA && g_draws.front().text == "a" && g_draws.front().x == 100 &&
+              g_draws.back().text == "b" && g_draws.back().x == 100 + kLetter + 2 * kA && read() == 1 &&
+              InkOf(kLight).x1 == 100 + kLetter + 2 * kA + 5,
+          "names: both kinds: each where the one before it ends");
+    Check(name_text::Width("a" + kGuo, mixed, own) + name_text::Width(kZhong + "b", mixed, own) == wide(mixed),
+          "names: two parts are as wide as both together");
+    const font_text::Look *look = font_text::LookOf(2);
+    drawn(kGuo, kGuo);
+    Check(look && InkOf().x0 == 100 && InkOf(kLight).x1 > 100 && InkOf(kDark).x1 > 100 && InkOf() == (Ink{100, 21, 114, 35}),
+          "names: in the colors and on the line of the game's font");
+    Check(wide(kGuo + unused) == 2 * kB && read() == 2, "names: a font that lacks one: the next that has all, for the whole name");
+    Check(name_text::Width(kGuo, kGuo + unused, own) == kB && name_text::Width(kGuo, kGuo, own) == kA,
+          "names: a part of a name in the font of the whole");
+    Check(wide(kZhong + unused) == 2 * kA, "names: no font has all, as many missing: the first");
+    Check(wide(kZhong + unused + unused + Utf8(kHan[2])) == 3 * kB + kA && read() == 2,
+          "names: ... the one with the fewest missing, a box for the letter it lacks");
+    font_text::Use(Fonts());
+    const cjk::Face *side = cjk::FontOf(cjk::Level::Side);
+    name_text::SetFolders({second}, nullptr);
+    Check(wide(kGuo) == 12 && wide(unused) == kB && cjk::FontOf(cjk::Level::Side) == side,
+          "names: the language in use first (12 px where it has no 14 px font), else another one, and that stays in use");
+    font_text::Use(nullptr);
+    Check(wide(kGuo) == kB, "names: chosen anew when the language changes");
+    Check(!cjk::FontOf(cjk::Level::Side) && ForGame(kGuo.c_str()).Get() == std::string("?"),
+          "names: other texts are drawn as before");
+
+    name_text::SetFolders({name_text::Folder{at + "n1\\.\\", {"f.ttf", "", "f.ttf", "f.ttf"}}}, nullptr);
+    Check(wide(kGuo) == 12, "names: a language without a 14 px font: its 12 px one, as while it is in use");
+    name_text::SetFolders({none}, nullptr);
+    const int before = CountInLog("n3\\");
+    Check(wide(kGuo) == kA && wide(kZhong) == kA && CountInLog("n3\\") == before + 1, "names: a font that is not there: tried once");
+    name_text::SetFolders({}, nullptr);
+    const std::string boxes = kGuo + "a" + Utf8(0x1f3db);
+    Check(drawn(boxes, boxes) == 2 * kA + kLetter && wide(boxes) == 2 * kA + kLetter && g_draws.size() == 1 &&
+              g_draws.back().text == "a",
+          "names: no font at all: one box a letter, the game's letters between them");
+    drawn(kGuo, kGuo);
+    const Ink box = InkOf(kLight);
+    bool frame = box.x1 - box.x0 == 12 && box.y1 - box.y0 == 13;
+    for (int y = box.y0; y < box.y1; ++y) {
+        for (int x = box.x0; x < box.x1; ++x) {
+            const bool edge = y == box.y0 || y == box.y1 - 1 || x == box.x0 || x == box.x1 - 1;
+            frame = frame && (g_picture[y][x] == kLight) == edge;
+        }
+    }
+    Check(frame, "names: ... a frame, empty inside");
+
+    // Signs the game's fonts have no picture for: the game's as ever in a name of its own letters, else a letter as the
+    // others are.
+    unsigned char letters[224];
+    std::fill_n(letters, 224, static_cast<unsigned char>(1));
+    letters['[' - 0x20] = letters[0] = letters[0xA0 - 0x20] = 0;
+    name_text::SetFolders({first, second}, letters);
+    Check(drawn("[1] a", "[1] a") == 5 * kLetter && g_draws.size() == 1 && g_draws[0].text == "[1] a",
+          "names: a sign without a picture among the game's letters: the game's functions as ever");
+    constexpr int kSign = 7; // '[' in that font
+    const std::string signs = "[1]" + Utf8(0xa0) + kGuo;
+    Check(drawn(signs, signs) == 3 * kLetter + kSign + kA && g_draws.size() == 1 && g_draws[0].text == "1] " &&
+              g_draws[0].x == 100 + kSign && wide(signs) == 3 * kLetter + kSign + kA,
+          "names: ... among others: in the language's font, and what follows is after it");
+    Check(name_text::Width("[1", signs, own) == kSign + kLetter, "names: ... also in a part with only the game's letters");
+    name_text::SetFolders({}, nullptr);
+
+    g_format = 1;
+    Check(drawn(boxes, boxes) == 3 * kLetter && g_draws.size() == 3 && g_draws[0].text == "?" && wide(boxes) == 3 * kLetter,
+          "names: a picture of another kind: '?', as wide as measured");
+    g_format = 2;
+    font_text::AttachForTest(&game);
+    g_faultAt = 'A';
+    drawn(boxes, boxes);
+    g_faultAt = 0;
+    Check(g_draws.back().text == "?" && wide(boxes) == 3 * kLetter && !font_text::CanDrawIn(), "names: an error: '?' from then on");
+    font_text::AttachForTest(&game);
+    static const core::site::Site badDraw = SiteOf("draw", reinterpret_cast<void *>(&GameDraw), true);
+    static const font_text::Game bad = GameOf(badDraw, width);
+    font_text::Offer(bad);
+    Check(!font_text::CanDrawIn() && drawn(boxes, boxes) == 3 * kLetter, "names: a game whose functions do not match: '?'");
+
+    // Which folders: those with fonts, Windows' display language first.
+    font_text::AttachForTest(&game);
+    const std::string base = at, languages = at + "languages\\";
+    CreateDirectoryA(languages.c_str(), nullptr);
+    const std::string head = "[pack]\nformat = 1\nname = X\nname_en = X\n[fonts]\nsmall = f.ttf\nnormal = f.ttf\ntext = f.ttf\nlarge = f.ttf\n";
+    for (const char *folder : {"aa", "ko"}) {
+        CreateDirectoryA((languages + folder).c_str(), nullptr);
+        CopyFileA((at + (folder[0] == 'k' ? "n2\\f.ttf" : "a.ttf")).c_str(), (languages + folder + "\\f.ttf").c_str(), FALSE);
+        Put(languages + folder + "\\pack.ini", head);
+        Put(languages + folder + "\\common.txt", "test.keep - = X\n");
+    }
+    const GameFiles files("test", nullptr, 0, 0, true);
+    Prepare(files, base, "english", "xx", nullptr, false);
+    const int byName = wide(kGuo);
+    Prepare(files, base, "english", "ko-KR", nullptr, false);
+    Check(byName == kA && wide(kGuo) == kB, "names: the languages by their folders' names, Windows' language before them");
+    name_text::SetFolders({}, nullptr);
+    for (const char *folder : {"aa", "ko"}) {
+        for (const char *n : {"\\f.ttf", "\\pack.ini", "\\common.txt"}) {
+            DeleteFileA((languages + folder + n).c_str());
+        }
+        RemoveDirectoryA((languages + folder).c_str());
+    }
+    RemoveDirectoryA(languages.c_str());
+    for (const char *folder : {"n1\\", "n2\\"}) {
+        DeleteFileA((at + folder + "f.ttf").c_str());
+        RemoveDirectoryA((at + folder).c_str());
+    }
+    font_text::AttachForTest(nullptr);
+}
+
 // ---- Lines and cutting.
 
 bool GoodUtf8(const std::string &s)
@@ -1663,6 +1820,7 @@ int main()
     TestParagraphs();
     TestMessages();
     TestPack();
+    TestNames();
     TestLines();
     TestCuts();
     DeleteFileA("test_font_text_tmp\\a.ttf");

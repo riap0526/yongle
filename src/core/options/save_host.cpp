@@ -908,6 +908,17 @@ void Attach(const SaveGame &game)
     core_log("save window: available (%s)", game.pause.logName);
 }
 
+bool AttachWhen(bool hooked, const SaveGame &game)
+{
+    if (hooked) {
+        Attach(game);
+    }
+    else {
+        core_log("save window: the File menu's functions could not be hooked; the game's own file dialog stays");
+    }
+    return hooked;
+}
+
 bool Available()
 {
     return g_attached && core::diag::Enabled(g_feature);

@@ -4,6 +4,7 @@
 #include "core/display/tile_layout.h"
 #include "core/lang/convert.h"
 #include "core/lang/font_text.h"
+#include "core/lang/name_text.h"
 #include "core/log.h"
 #include "core/options/credits_page.h"
 #include "core/options/game_options.h"
@@ -180,20 +181,32 @@ public:
     // screenshots: every font, every row 3 pixels above the mockup).
     void Text(const char *t, int x, int y, co::Font f) override
     {
-        NameText(core::lang::ForGame(t).Get(), x, y, f);
+        Draw(core::lang::ForGame(t).Get(), x, y, f);
     }
     static constexpr int kTextDown = 3;
-    int TextWidth(const char *t, co::Font f) override { return NameTextWidth(core::lang::ForGame(t).Get(), f); }
-    // A file's name: its bytes as they are.
-    void NameText(const char *t, int x, int y, co::Font f) override
+    int TextWidth(const char *t, co::Font f) override { return DrawnWidth(core::lang::ForGame(t).Get(), f); }
+    void Draw(const char *t, int x, int y, co::Font f) // the game's bytes, or what core/lang/font_text takes
     {
         core::lang::font_text::OursNext();
         Function<TextDraw_fn>(kTextDraw)(t, ox + x, oy + y + kTextDown, FontId(f), 0, 0);
     }
-    int NameTextWidth(const char *t, co::Font f) override
+    int DrawnWidth(const char *t, co::Font f)
     {
         core::lang::font_text::OursNext();
         return Function<TextWidth_fn>(kTextWidth)(t, FontId(f));
+    }
+    core::lang::name_text::Own NameLetters(int y, co::Font f)
+    {
+        return {[this, f](const char *t) { return DrawnWidth(t, f); },
+                [this, y, f](const char *t, int x) { Draw(t, x - ox, y, f); }};
+    }
+    void NameText(const std::string &name, const std::string &whole, int x, int y, co::Font f) override
+    {
+        core::lang::name_text::Draw(name, whole, ox + x, oy + y + kTextDown, FontId(f), NameLetters(y, f));
+    }
+    int NameTextWidth(const std::string &name, const std::string &whole, co::Font f) override
+    {
+        return core::lang::name_text::Width(name, whole, NameLetters(0, f));
     }
     void TipBox(int x, int y, int w, int h) override // tooltip_draw 0x50f9e9..0x50fa40
     {

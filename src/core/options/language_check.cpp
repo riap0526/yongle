@@ -56,8 +56,11 @@ public:
     void Text(const char *, int, int, Font) override {}
     int TextWidth(const char *text, Font f) override { return real_.TextWidth(text, f); }
     void TipBox(int, int, int, int) override {}
-    void NameText(const char *, int, int, Font) override {}
-    int NameTextWidth(const char *name, Font f) override { return real_.NameTextWidth(name, f); }
+    void NameText(const std::string &, const std::string &, int, int, Font) override {}
+    int NameTextWidth(const std::string &name, const std::string &whole, Font f) override
+    {
+        return real_.NameTextWidth(name, whole, f);
+    }
     void WasCut(const std::string &whole, const std::string &shown, int room, Font f) override
     {
         for (const check::Cut &c : *cuts_) {

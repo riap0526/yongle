@@ -738,7 +738,10 @@ int main()
     sf::SetRecycleBinAheadForTest(false); // no thread of the shell in this folder, but in its own check below
     sh::RegisterSettings();
     oh::Attach(kOptions);
-    sh::Attach(kSave);
+    Check(!sh::AttachWhen(false, kSave) && !sh::Available() && !sh::Open(co::SaveMode::Load) &&
+              !sh::Open(co::SaveMode::Save) && !sh::Open(co::SaveMode::Delete),
+          "not every function hooked: none opens our window");
+    Check(sh::AttachWhen(true, kSave) && sh::Available(), "all hooked: available");
 
     // The preview's date as the games' top panels write it.
     Check(sh::DateText("Nov", -584, "BC", "AD") == "Nov 584 BC" && sh::DateText("Jan", 0, "BC", "AD") == "Jan AD 0" &&
