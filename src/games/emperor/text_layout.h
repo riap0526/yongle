@@ -4,10 +4,13 @@
 // calls that draw the side panel, whose texts have smaller letters than the windows', and those that draw a date, for the
 // language's order (core/lang/date_order).
 //
-// In English, and in every language the game's fonts can show, all of it is the game's own, byte for byte. Nothing is made
-// smaller or cut: a text that is still too wide is one for the translation to shorten.
+// In English, and in every language the game's fonts can show, all of it is the game's own, byte for byte, but for the
+// titles of the help pages and of the messages without a large picture, which the game puts right of the middle and close
+// to the upper edge: every language gets them in it, and lower. Nothing is made smaller or cut: a text that is still too
+// wide is one for the translation to shorten.
 //
-// Failure: a window whose code is not the known one stays as the game has it.
+// Failure: a window whose code is not the known one stays as the game has it; so do the titles for the rest of the run
+// after an error while one is placed.
 //
 // Threads: the game thread.
 #pragma once
@@ -20,9 +23,12 @@ namespace emperor::text_layout {
 // language.
 void Apply();
 
-// The offline tests: as Apply for a language with fonts of its own (or for one without).
+// The offline tests: as Apply for a language with fonts of its own (or for one without). The tables: what such a language
+// gets, and what every language gets.
 void ApplyForTest(bool ownFonts);
 const core::layout::Table &TheTable();
 const core::layout::Window *Windows(int *count);
+const core::layout::Table &TableOfAll();
+const core::layout::Window *WindowsOfAll(int *count);
 
 } // namespace emperor::text_layout

@@ -1,6 +1,7 @@
 // See text_layout.h.
 #include "games/emperor/text_layout.h"
 
+#include "core/diag/guard.h"
 #include "core/lang/cjk/font_set.h"
 #include "core/lang/date_order.h"
 #include "core/lang/font_text.h"
@@ -8,6 +9,7 @@
 #include "core/options/save_host.h"
 #include "games/emperor/site.h"
 
+#include <algorithm>
 #include <cstdio>
 
 // Evidence (Emperor.exe 1.0.1.0, SHA256 6373328b...53c0e), all by disassembly.
@@ -277,6 +279,87 @@ const Row kPopulationDateRows[] = {
 };
 const Row kYearAloneRows[] = {Jump(0x44681c, {0xe8, 0x7f, 0x21, 0x0e, 0x00}, To(&dates::Year))};
 
+// ---- the titles of the messages, in every language ----
+//
+// city_message_panel_layout 0x50bf10 (screen 5: the help pages, and the messages without a large picture) has the title drawn
+// by text_draw_centered_str 0x5282a0 when the message gives it no x of its own (0x50c452), from two places: 0x50c4ae for the
+// messages of kind 4, 0x50c4dc for all others. The frame it is centered in begins 8 right of the window's left edge
+// (0x50c49f, 0x50c4d6) and is 20 wider than the window (0x50c48f, 0x50c4cf), so its middle is 18 right of the window's. And
+// text_get_width counts a letter of the title's font 1 wider and a blank 2 wider (0x527aa6, 0x527aae) than text_draw goes on
+// (0x528464, 0x528513), so a title is about half of all that further left: a long one looks right, a short one does not. A
+// text in a language's own font is measured as it is drawn. A title that has its own x stays there.
+//
+// How far text_draw goes on: nothing for a control character, 8 for a blank and for a sign without a letter in the table
+// 0x8549ac, the letter's width for the others ('_' has one here). The no-break space 0xa0 has the letter of a in that table,
+// but is a blank wherever it is not the text's first character (0x52870d).
+//
+// Its y is 14 below the window's upper edge (0x50c4d2), but the one the message gives for kind 4: 20 in all the game's own.
+// The window's frame has the rows 0 to 8, the field below the title begins at 48. A letter's accent reaches 8 above the y,
+// a letter's tail ends 22 below it: at 14 an accent lies on the frame, at 20 both are free, in either kind.
+constexpr int kTitleIn = 8, kTitleWider = 20; // the game's frame
+constexpr int kTitleBlank = 8, kTitleOver = 1;
+constexpr char kNoBreakSpace = '\xa0';
+
+using Width_fn = int(__cdecl *)(const char *text, int font);
+using Centered_fn = int(__cdecl *)(const char *text, int x, int y, int width, int font, int color, int flag);
+const Width_fn kTextWidth = reinterpret_cast<Width_fn>(0x527a80);
+const Centered_fn kCentered = reinterpret_cast<Centered_fn>(0x5282a0);
+
+core::diag::Feature g_titles{"the titles of messages (games/emperor/text_layout)"};
+
+struct Title {
+    const char *text;
+    int x, width, font;
+};
+
+int DrawnWidth(const char *text, int font)
+{
+    if (core::lang::font_text::Ours(text)) {
+        return kTextWidth(text, font);
+    }
+    int all = 0;
+    for (const char *c = text; *c; ++c) {
+        if (static_cast<BYTE>(*c) < ' ') {
+            continue; // not drawn
+        }
+        const char one[2] = {*c, 0};
+        const bool blank = *c == ' ' || (*c == kNoBreakSpace && c != text);
+        const int letter = blank ? 0 : kTextWidth(one, font); // 0: no letter in the font
+        all += letter > 0 ? letter - kTitleOver : kTitleBlank;
+    }
+    return all;
+}
+
+// The x that puts the title in the middle of the window. One that is wider than the window stays where the game has it.
+void PlaceTitle(void *p)
+{
+    Title &t = *static_cast<Title *>(p);
+    const int window = t.width - kTitleWider, drawn = DrawnWidth(t.text, t.font);
+    if (drawn > window) {
+        return;
+    }
+    const int gamesPart = std::max((t.width - kTextWidth(t.text, t.font)) / 2, 0);
+    t.x += (window - drawn) / 2 - kTitleIn - gamesPart;
+}
+
+void DropTitles();
+
+int __cdecl MessageTitle(const char *text, int x, int y, int width, int font, int color, int flag)
+{
+    Title t{text, x, width, font};
+    if (!core::diag::Enabled(g_titles) || !core::diag::Guarded(g_titles, &PlaceTitle, &t)) {
+        t.x = x;
+        DropTitles(); // the game's own call is back at once: it has the same place and length
+    }
+    return kCentered(text, t.x, y, width, font, color, flag);
+}
+
+const Row kMessageTitleRows[] = {
+    Byte(0x50c4d2, {0x83, 0xc0, 0x0e}, 20),
+    Jump(0x50c4ae, {0xe8, 0xed, 0xbd, 0x01, 0x00}, To(&MessageTitle)),
+    Jump(0x50c4dc, {0xe8, 0xbf, 0xbd, 0x01, 0x00}, To(&MessageTitle)),
+};
+
 template <int N> constexpr Window Of(const char *name, const Row (&rows)[N])
 {
     return Window{name, rows, N};
@@ -320,10 +403,23 @@ const Window kWindows[] = {
 };
 constexpr int kWindowCount = static_cast<int>(sizeof(kWindows) / sizeof(kWindows[0]));
 Table g_table(kWindows, kWindowCount);
+const Window kWindowsOfAll[] = {
+    Of("the titles of messages", kMessageTitleRows),
+};
+constexpr int kWindowOfAllCount = static_cast<int>(sizeof(kWindowsOfAll) / sizeof(kWindowsOfAll[0]));
+Table g_tableOfAll(kWindowsOfAll, kWindowOfAllCount);
 bool g_on = false; // as asked for last
+
+void DropTitles()
+{
+    g_tableOfAll.Drop(0);
+}
 
 void Set(bool on)
 {
+    core::layout::Want everywhere;
+    everywhere.values = true;
+    g_tableOfAll.Set(everywhere);
     if (!on && !g_on) {
         return;
     }
@@ -359,6 +455,17 @@ const Window *Windows(int *count)
 {
     *count = kWindowCount;
     return kWindows;
+}
+
+const Table &TableOfAll()
+{
+    return g_tableOfAll;
+}
+
+const Window *WindowsOfAll(int *count)
+{
+    *count = kWindowOfAllCount;
+    return kWindowsOfAll;
 }
 
 } // namespace emperor::text_layout
