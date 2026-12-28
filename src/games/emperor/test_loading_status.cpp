@@ -107,6 +107,8 @@ int GamesNumber(unsigned char, int)
 {
     return 0; // none
 }
+bool HasImage(unsigned char, unsigned) { return false; } // asked by a language's own font only
+bool IsMade(unsigned char, unsigned) { return false; }
 } // namespace core::lang::glyphs
 
 namespace core::display::resolution {
@@ -160,6 +162,10 @@ void RenameValue(const char *, const char *, const char *, const char *) {}
 namespace emperor::scroll {
 void SetCityDrawn(CityDrawn) {}
 } // namespace emperor::scroll
+
+namespace core::lang::glyphs { // the letters' hook, which a language's own font shares: not under test here
+TextWidth_fn AskWidthFirst(WidthFirst_fn) { return nullptr; }
+} // namespace core::lang::glyphs
 
 namespace emperor::text {
 void GameToUtf8(const char *game, char *out, size_t size) { std::snprintf(out, size, "%s", game); }

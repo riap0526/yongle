@@ -1142,8 +1142,12 @@ void TestSet()
     Check(UseFonts(folder, {"fonts/a.ttf", "", "fonts/a.ttf", "fonts/b.ttf"}) && Changes() == changes + 1 &&
               FontOf(Level::Side) && FontOf(Level::Normal) == FontOf(Level::Side) &&
               FontOf(Level::Text)->GetLook().px == 16 && FontOf(Level::Title)->GetLook().bold &&
-              FontOf(Level::Title)->GetLook().smooth,
+              FontOf(Level::Title)->GetLook().smooth && FontOf(Level::Title)->GetLook().px == 24,
           "fonts: the four sizes; without a 14 px font the 12 px one");
+    Check(FontOf(Level::Heading) != FontOf(Level::Title) && FontOf(Level::Heading)->GetLook().px == 20 &&
+              FontOf(Level::Heading)->GetLook().smooth && FontOf(Level::Heading)->GetLook().bold &&
+              CountInLog("20 px: fonts/b.ttf") == 1,
+          "fonts: the headings in 20 px, from the file of the titles");
     Face *side = FontOf(Level::Side);
     const unsigned char *kept = side->Get(0x4e2d).mask;
     Check(!UseFonts(folder, {"fonts/bad.ttf", "", "fonts/a.ttf", "fonts/b.ttf"}) && FontOf(Level::Side) == side,
@@ -1479,7 +1483,7 @@ int Time(char **a)
 {
     double t = Now();
     UseReal(a);
-    std::printf("the four fonts loaded: %.1f ms\n", Now() - t);
+    std::printf("the fonts of the five sizes loaded: %.1f ms\n", Now() - t);
     std::string page; // 1,000 different characters, a full message window and more
     for (int i = 0; i < 1000; ++i) {
         page += Utf8(0x4E00 + i * 7);

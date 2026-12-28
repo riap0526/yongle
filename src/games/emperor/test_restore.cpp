@@ -219,6 +219,10 @@ void OnLoop() {}
 void OnPresent() {}
 void OnGameEnd() {}
 } // namespace emperor::fullscreen
+namespace emperor::text_layout { // games/emperor/text_layout: its own test (test_text_layout)
+int g_applied = 0;
+void Apply() { ++g_applied; }
+} // namespace emperor::text_layout
 
 namespace {
 
@@ -5853,6 +5857,7 @@ void LanguageChange()
     Thunk(0x548000, reinterpret_cast<const void *>(&FakeBoxesReset));
     language_change::Start(d, "english");
     core::lang::change::AttachForTest(game, "test_language_change\\");
+    emperor::text_layout::g_applied = 0;
     language_change::Choose("nl");
     for (int screen : {0x54, 0x05}) {
         At<unsigned char>(0x10de045) = static_cast<unsigned char>(screen);
@@ -5866,6 +5871,7 @@ void LanguageChange()
     Check(language_change::NotIn("nl").empty(), "change: closed: changed");
     Check(g_widthsMade == 1 && g_boxesClosed == 1 && At<char>(0x10de036) == 1,
           "change: ... the menus' widths, the notice boxes, the whole screen");
+    Check(emperor::text_layout::g_applied == 1, "change: ... where the windows' texts are");
     Check(g_buildWidthMade == 1 && g_buildWidthIn == "nl", "change: ... the build submenus' width, in the new language");
 
     // The main menu runs in a loop of its own, and the game's loop does not turn until one of its buttons is clicked: only

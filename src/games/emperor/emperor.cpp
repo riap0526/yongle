@@ -44,6 +44,7 @@
 #include "core/display/virtual_display.h"
 #include "core/display/window_key.h"
 #include "core/lang/change.h"
+#include "core/lang/text_record.h"
 #include "core/log.h"
 #include "core/output/sdl_output.h"
 #include "core/platform/timing.h"
@@ -87,6 +88,7 @@
 #include "games/emperor/intro.h"
 #include "core/scroll/drag.h"
 #include "core/scroll/zoom.h"
+#include "games/emperor/text_layout.h"
 #include "games/emperor/zoom.h"
 #include "games/emperor/site.h"
 #include "games/emperor/deterministic.h"
@@ -455,6 +457,7 @@ void __cdecl ScreenPresent_detour(int param)
 {
     emperor::fullscreen::OnPresent();
     emperor::options_window::OnPresent(GameAddress(__builtin_return_address(0))); // over the frame just drawn
+    core::lang::text_record::FrameEnd();
     if (param == 1 || *kPresentForce != 0) {
         core::output::HoldNextFrame(kPresentGateMs);
     }
@@ -684,6 +687,8 @@ extern "C" void emperor_attach(void)
     // After every module that checks the first bytes of text_get_width or text_char_width (game_menu, notice,
     // options_window, message_box).
     emperor::language::AttachGlyphs(); // each font's own images for the accented letters
+    // After every module that checks the game's code: the numbers of its windows for a language with fonts of its own.
+    emperor::text_layout::Apply();
     // Settings this layer applies when they change in our panel (core/settings/settings.h).
     if (scroll) {
         core::settings::OnChange(core::settings::Find("gameplay", "smooth_scroll"), &ApplySmooth);

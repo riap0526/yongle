@@ -135,12 +135,95 @@ bool Preview(const char *name)
     return false;
 }
 
+// The window of a message or a help page, one after the other, to look at every text there is: 0x50b370 (number, 0 or 1,
+// 0: not one of the list's), __cdecl, 3 arguments. The table: 1000 of 80 bytes, the text's place at 0x10c7664 (0x50bf2e); 0:
+// there is none. The screen it goes back to, 0x10bf568, stays the first one's.
+const Site kMessageOpen{"help_window_open", 0x50b370, {0x8a, 0x44, 0x24, 0x0c, 0x53, 0x33, 0xdb, 0x56}};
+constexpr unsigned char kMessageScreen = 5, kInfoScreen = 9;
+
+bool NextMessage(char *why, int size)
+{
+    static int next = 0;
+    const auto text = [](int i) { return *core::site::At<int>(0x10c7664 + 80u * static_cast<DWORD>(i)); };
+    while (next < 1000 && text(next) == 0) {
+        ++next;
+    }
+    if (next >= 1000 || !core::site::Matches(kMessageOpen)) {
+        std::snprintf(why, size, "message_next: there are no more, or not the tested exe");
+        return false;
+    }
+    int *const back = core::site::At<int>(0x10bf568);
+    const int before = *back;
+    const bool open = *kGameScreen == kMessageScreen;
+    core::site::Function<void(__cdecl *)(int, int, int)>(kMessageOpen)(next, 0, 0);
+    if (open) {
+        *back = before;
+    }
+    core_log("emperor: smoke: message %d", next++);
+    return true;
+}
+
+// The window of one building of each kind the city has, one kind after the other, to look at every window there is:
+// info_window_open 0x5a15e0, __cdecl without arguments, which takes the tile the cursor is on (x 0x101d0b8, y 0x101d0bc; the
+// map's first tile is [0x101d0c8], a row is 228 tiles: 0x5a1688 .. 0x5a16b6) and the building there (0xfc3750, two bytes a
+// tile: 0x5a16c9). With a notice open it only closes that (0x5a162a). A building's kind: building_get 0x47f1b0 (this 0x8c7634,
+// its number; ret 4), the two bytes at +0x14 of what the first field points to (0x5a176a).
+const Site kInfoOpen{"info_window_open", 0x5a15e0, {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff}};
+const Site kBuildingGet{"building_get", 0x47f1b0, {0xe8, 0x5b, 0x90, 0x07, 0x00, 0x8b, 0x4c, 0x24}};
+const Var<int> kNotices{0x1192a28};
+
+int KindOf(int building)
+{
+    using Get_fn = const BYTE *const *(__thiscall *)(void *list, int building);
+    const BYTE *const *b = core::site::Function<Get_fn>(kBuildingGet)(core::site::At<void>(0x8c7634), building);
+    return b && *b ? *reinterpret_cast<const short *>(*b + 0x14) : 0;
+}
+
+bool NextWindow(char *why, int size)
+{
+    static bool shown[0x400];
+    if ((*kGameScreen != kCityScreen && *kGameScreen != kInfoScreen) || !core::site::Matches(kInfoOpen) ||
+        !core::site::Matches(kBuildingGet)) {
+        std::snprintf(why, size, "window_next: not on the city screen (screen 0x%02x), or not the tested exe", *kGameScreen);
+        return false;
+    }
+    const int first = *core::site::At<int>(0x101d0c8);
+    for (int y = 0; y < 228; ++y) {
+        for (int x = 0; x < 228; ++x) {
+            const int tile = first + y * 228 + x;
+            if (tile < 0 || tile >= 228 * 228) {
+                continue;
+            }
+            const int building = core::site::At<short>(0xfc3750)[tile];
+            const int kind = building > 0 ? KindOf(building) : 0;
+            if (kind <= 0 || kind >= 0x400 || shown[kind]) {
+                continue;
+            }
+            shown[kind] = true;
+            *kGameScreen = kCityScreen; // what the window goes back to
+            *core::site::At<int>(0x101d0b8) = x;
+            *core::site::At<int>(0x101d0bc) = y;
+            const auto open = core::site::Function<int(__cdecl *)()>(kInfoOpen);
+            for (int i = 0; i < 10 && *kNotices > 0; ++i) {
+                open();
+            }
+            open();
+            core_log("emperor: smoke: the window of building %d, kind 0x%x, at %d, %d (screen 0x%02x)", building, kind, x, y,
+                     *kGameScreen);
+            return true;
+        }
+    }
+    core_log("emperor: smoke: window_next: there are no more"); // the script goes on: how many there are depends on the city
+    return true;
+}
+
 } // namespace
 
 const char kActions[] =
     "win lose side_pause message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
     "colorblind_on colorblind_off save_load save_save save_delete save_export_check save_export_check_once "
-    "leave_city box_ok box_yes_no replay replay_menu display_options options_next pause_menu language_next";
+    "leave_city box_ok box_yes_no replay replay_menu display_options options_next pause_menu language_next "
+    "message_next window_next";
 
 bool Action(const char *name, char *why, int size)
 {
@@ -154,6 +237,12 @@ bool Action(const char *name, char *why, int size)
             return false;
         }
         return true;
+    }
+    if (std::strcmp(name, "message_next") == 0) {
+        return NextMessage(why, size);
+    }
+    if (std::strcmp(name, "window_next") == 0) {
+        return NextWindow(why, size);
     }
     // The next language (core/lang/setting.h), as chosen in the options window; the windows open now stay open.
     if (std::strcmp(name, "language_next") == 0) {

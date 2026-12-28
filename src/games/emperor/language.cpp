@@ -5,7 +5,11 @@
 #include "core/lang/font_text.h"
 #include "core/lang/glyphs.h"
 #include "core/lang/hooks.h"
+#include "core/lang/pack.h"
 #include "core/lang/setting.h"
+#include "core/lang/text_record.h"
+
+#include <iterator>
 
 namespace emperor::language {
 namespace {
@@ -26,7 +30,7 @@ const GameFile kFiles[] = {
 };
 constexpr DWORD kGlyphMap = 0x8549cc; // the letter table (below)
 const core::lang::GameFiles kGameFiles{"emperor", kFiles, static_cast<int>(sizeof(kFiles) / sizeof(kFiles[0])),
-                                       kGlyphMap, false};
+                                       kGlyphMap, true};
 
 // The accented letters (core/lang/glyphs.h). The four functions, __cdecl, the font being its first image's number
 // (a letter's image = font + table value - 1): text_draw_glyph(font, character - 0x20, x, y) and the rich text's
@@ -143,21 +147,22 @@ const core::lang::glyphs::Game kGlyphGame{
 
 // The fonts for texts in a language's own font (core/lang/font_text.h). 1 .. 0x11 are Zeus's (1: a mask in the caller's
 // color; dark letters with a light edge: 2, 6, 7, 9, 0xb); the game's own from 0x12 are light with a soft shadow. The side
-// panel's titles 0x1c and 0x1d are between the others and the large ones.
+// panel's titles 0x1c and 0x1d are between the others and the large ones; text_get_width takes every letter of theirs as a
+// pixel wider (0x527aae, 0x527ad0) than text_draw goes on (0x528513), whose blank is 8 there (0x528464, 0x528492).
 using core::lang::cjk::Level;
 using core::lang::font_text::GameFont;
 using core::lang::font_text::Main;
 constexpr GameFont kFonts[kGroups + 1] = {
     {Level::Normal, Main::Lighter, 6, 0}, {Level::Side, Main::Mask, 4, 0}, {Level::Normal, Main::Darker, 6, 0}, // 0
     {Level::Normal, Main::Lighter, 6, 0}, {Level::Normal, Main::Lighter, 6, 0}, {Level::Normal, Main::Lighter, 6, 0}, // 3
-    {Level::Normal, Main::Darker, 6, 0}, {Level::Title, Main::Darker, 8, 0, 1}, {Level::Title, Main::Lighter, 8, 0, 1}, // 6
+    {Level::Normal, Main::Darker, 6, 0}, {Level::Title, Main::Darker, 6, 0}, {Level::Title, Main::Lighter, 6, 0}, // 6
     {Level::Side, Main::Darker, 6, 0}, {Level::Normal, Main::Lighter, 6, 0}, {Level::Side, Main::Darker, 6, 0}, // 9
     {Level::Side, Main::Lighter, 6, 0}, {Level::Side, Main::Lighter, 6, 0}, {Level::Side, Main::Lighter, 6, 0}, // 0xc
     {Level::Side, Main::Lighter, 6, 0}, {Level::Normal, Main::Lighter, 6, 0}, {Level::Side, Main::Lighter, 4, 2}, // 0xf
     {Level::Title, Main::Soft, 6, 0}, {Level::Title, Main::Soft, 6, 0}, {Level::Normal, Main::Soft, 6, 0}, // 0x12
     {Level::Normal, Main::Soft, 6, 0}, {Level::Side, Main::Soft, 6, 0}, {Level::Side, Main::Soft, 6, 0}, // 0x15
     {Level::Normal, Main::Soft, 6, 0}, {Level::Normal, Main::Soft, 6, 0}, {Level::Side, Main::Soft, 6, 0}, // 0x18
-    {Level::Side, Main::Soft, 6, 0}, {Level::Text, Main::Soft, 6, 0}, {Level::Text, Main::Soft, 6, 0}, // 0x1b
+    {Level::Side, Main::Soft, 6, 0}, {Level::Heading, Main::Soft, 8, 0, 1}, {Level::Heading, Main::Soft, 8, 0, 1}, // 0x1b
 };
 // text_draw 0x528430, __cdecl (text, x, y, font, color, flag): returns 0; a flag that is not 0 only calls a function that
 // does nothing (0x40fc20). Its variables and those of the letters' drawing: 0x10c72c8 .. 0x10c7400 (the clip at
@@ -166,6 +171,94 @@ const Site kTextDraw{"text_draw", 0x528430, {0x51, 0x8a, 0x44, 0x24, 0x1c, 0x84,
 const core::lang::font_text::Game kFontGame{kTextDraw, kTextWidth, &FontNumber, kFonts,    kGroups + 1,
                                             0x10c72c8, 0x138,      0x10c7318,   0x1156df8, 0x10de000,   0x1156ddc,
                                             0x10c73d8, 0x10c73e4,  0x10c72d8,   0x10c72e0, 0x10c72dc};
+
+// The paragraphs (core/lang/text_lines.h), checked by disassembly: text_draw_wrapped 0x528d40 (text, x, y, width, font,
+// color) and 0x528310, the same code with every line drawn by text_draw_centered_str 0x5282a0 (text, x, y, width, font,
+// color, flag) instead of text_draw; all __cdecl, nothing returned is used. Before every line they set 0x10c73e0 = 1,
+// 0x10c73d8 = 0 and the byte 0x10c73f9 = 1; after it 0x10c73cc = the larger of it and 0x10c73d8, and 0x10c73d4 and y go on
+// by 0x10c72c8 + 5.
+const Site kWrapped{"text_draw_wrapped", 0x528d40, {0x51, 0x53, 0x8b, 0x5c, 0x24, 0x14, 0x55, 0x8b}};
+const Site kWrappedCentered{"text_draw_wrapped_centered", 0x528310, {0x51, 0x8b, 0x44, 0x24, 0x10, 0x53, 0x8b, 0x5c}};
+const Site kDrawCentered{"text_draw_centered_str", 0x5282a0, {0x8a, 0x44, 0x24, 0x1c, 0x84, 0xc0, 0x74, 0x12}};
+const core::lang::text_lines::Game kLinesGame{kWrapped, kWrappedCentered, kTextDraw, kDrawCentered, 0x10c72c8,
+                                              0x10c73d8, 0x10c73cc,       0x10c73d4, 0x10c73e0,     0x10c73f9};
+
+// The messages' text (core/lang/message_text.h), checked by disassembly: 0x50e1c0 (text, x, y, width, mode; __cdecl, its
+// callers add esp, 0x14). Mode 1 sets the count of rows 0x10bf518 to 0 and adds one per line (0x50e20a, 0x50e658); mode 0
+// draws those from 0x10bf510 on, 0x10bf51c of them (0x50e431 .. 0x50e44c), 16 pixels each. The fonts of the text and of a
+// link: 0x10bf554, 0x10bf550 (0x50e83c, 0x50e82f). A link: 0x50e120, five numbers from 0x10bead8 on, at most 50. A picture
+// (0x50e3ad .. 0x50e62a): the group 0xa and the number less 1; in the middle of the 0x10bf52c tiles of the frame.
+//
+// "@H" and "@B" (0x50e301, 0x50e305): the line is drawn in the font 0x1e15 or 0x1e1c, the latter when it has both
+// (0x50e462 .. 0x50e4e1). A line of the font 0x1e16 is drawn once more, a pixel up and to the left (0x50e501 .. 0x50e560).
+// 0x10bf578 grows by the pictures' rows once a help page was open (0x50e5b9), and the scroll bar counts it, divided by 16, on
+// top of the rows (0x50b310).
+const Site kMessage{"rich_text", 0x50e1c0, {0x83, 0xec, 0x30, 0x8b, 0x4c, 0x24, 0x3c, 0x33}};
+const Site kImageDraw{"image_draw", 0x413960, {0x8b, 0x44, 0x24, 0x18, 0x8b, 0x4c, 0x24, 0x14}};
+using ImageDraw_fn = void(__cdecl *)(int id, int x, int y, int a, int b, int c);
+
+int IdOf(int group) // a group of the packs: its first image's number
+{
+    return Function<ImageGetId_fn>(Site{"image_get_id", kImageGetId, {}})(core::site::At<void>(kImages), group);
+}
+
+bool MessagePictureSize(int number, int *width, int *height)
+{
+    const int first = number > 0 ? IdOf(0xa) : 0;
+    const unsigned char *entry =
+        first > 0 ? Function<ImageGet_fn>(Site{"image_get", kImageGet, {}})(core::site::At<void>(kImages), first + number - 1)
+                  : nullptr;
+    if (!entry) {
+        return false;
+    }
+    *width = *reinterpret_cast<const short *>(entry + 0x14);
+    *height = *reinterpret_cast<const short *>(entry + 0x16);
+    return *width > 0 && *height > 0;
+}
+
+void DrawMessagePicture(int number, int x, int y)
+{
+    Function<ImageDraw_fn>(kImageDraw)(IdOf(0xa) + number - 1, x, y, 0, 0, 0);
+}
+
+int HeadingFont(char letter)
+{
+    return IdOf(letter == 'B' ? 0x1e1c : 0x1e15);
+}
+
+bool DrawnTwice(int font)
+{
+    return FontNumber(font) == 0x16;
+}
+
+const core::lang::message_text::Game kMessageGame{
+    kMessage,   0x10bf554, 0x10bf550, 0x10bf510, 0x10bf51c, 0x10bf518, 0x10bf52c,           0x10c73d4,
+    0x10c73d8,  0x10c73e0, 0x10c73f9, 0x10beacc, 0x10bead0, 0x10bead8, &MessagePictureSize, &DrawMessagePicture,
+    "BH",       &HeadingFont, &DrawnTwice, 0x10bf578};
+
+// Where a text is cut at a number of bytes (core/lang/text_cut.h), checked by disassembly. text_length 0x527b70 (text;
+// __cdecl): the two that make a notice call it (0x547deb, 0x547f63), and copy that many bytes into one of 0x78 bytes whose
+// text starts at +0x12, after setting its first 100 bytes to 0; the first cuts the text at 99 bytes itself (0x547d80).
+// keyed_text_expand 0x526350 (this 0xc7f6ac; sentence, buffer, size; ret 0xc): as Zeus's. city_name_get 0x4451e0 (this: the
+// city; font, width; ret 8): a city whose byte +7 is 0xfe has its own name at +8, cut for any width below 0; it comes back
+// at 0xa4f538, of which it clears 32 bytes.
+const Site kTextLength{"text_length", 0x527b70, {0x56, 0x8b, 0x74, 0x24, 0x08, 0xba, 0x10, 0x27}};
+const Site kExpand{"keyed_text_expand", 0x526350, {0x51, 0x53, 0x55, 0x56, 0x57, 0x8b, 0x7c, 0x24}};
+const Site kCityName{"city_name_get", 0x4451e0, {0x56, 0x8b, 0xf1, 0x57, 0xb9, 0x08, 0x00, 0x00}};
+const core::lang::text_cut::Game kCutGame{kTextLength, 99, kExpand, kTextWidth, &kCityName, 7, 8, 0xa4f538, nullptr,
+                                         0xfe, true};
+
+// Boxes and lines, for the tests' record (core/lang/text_record.h), by disassembly; the same arguments as Zeus's: a button
+// 0x5bf360 (a number, x, y, width, height, a number); a dialog's ground 0x5bed30 and a sunken panel 0x5bf080 (x, y, width,
+// height) and a line 0x5bf250 (x, y, width) in tiles of 16 pixels; a frame 0x529440 (x, y, width, height, color).
+const Site kButtonDraw{"button_frame_draw", 0x5bf360, {0x53, 0x55, 0x56, 0x8b, 0x74, 0x24, 0x1c, 0x8b}};
+const Site kDialogDraw{"panel_draw_tiles", 0x5bed30, {0x83, 0xec, 0x08, 0x8b, 0x4c, 0x24, 0x18, 0x55}};
+const Site kSunkenDraw{"inset_panel_draw_tiles", 0x5bf080, {0x83, 0xec, 0x08, 0x8b, 0x4c, 0x24, 0x18, 0x55}};
+const Site kLineDraw{"hline_draw", 0x5bf250, {0x8b, 0x44, 0x24, 0x08, 0x56, 0x57, 0x8b, 0x7c}};
+const Site kFrameRect{"rect_outline", 0x529440, {0x53, 0x55, 0x56, 0x57, 0x8b, 0x7c, 0x24, 0x14}};
+const core::lang::text_record::Shape kShapes[] = {
+    {kButtonDraw, 'B', 1, 2, 3, 4, 1}, {kDialogDraw, 'P', 0, 1, 2, 3, 16}, {kSunkenDraw, 'P', 0, 1, 2, 3, 16},
+    {kLineDraw, 'L', 0, 1, 2, -1, 16}, {kFrameRect, 'R', 0, 1, 2, 3, 1}};
 
 // The texts that are names to the game: 9: its window's title, by which it finds itself already running, the name a new
 // player starts with (a folder's name later), names of files, web addresses; 53: the autosaves; 95: the fields of a
@@ -190,9 +283,33 @@ void Attach()
 void AttachGlyphs()
 {
     core::lang::glyphs::Attach(kGlyphSites, kGlyphGame);
-    if (!core::lang::font_text::Attach(core::lang::FontsNamed())) {
+    namespace font = core::lang::font_text;
+    bool all = font::Attach(core::lang::FontsNamed());
+    const bool fonts = all && !font::WhyNot();
+    all = (!fonts || (core::lang::text_lines::Attach(kLinesGame) && core::lang::message_text::Attach(kMessageGame))) && all;
+    if (!core::lang::text_cut::Attach(kCutGame, fonts && all, !core::lang::setting::Offered().empty())) {
+        font::Refuse("the game's functions that cut a text could not be hooked");
+        all = false;
+    }
+    if (!all) {
         core::lang::FontsFailed();
     }
+    core::lang::text_record::Attach(kShapes, static_cast<int>(std::size(kShapes)), 0x10de045);
+}
+
+const core::lang::text_lines::Game &LinesGame()
+{
+    return kLinesGame;
+}
+
+const core::lang::message_text::Game &MessageGame()
+{
+    return kMessageGame;
+}
+
+const core::lang::text_cut::Game &CutGame()
+{
+    return kCutGame;
 }
 
 const core::lang::font_text::Game &FontGame()

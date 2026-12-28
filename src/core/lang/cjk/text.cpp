@@ -4,6 +4,7 @@
 #include "core/lang/cjk/utf8.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace core::lang::cjk {
 namespace {
@@ -47,10 +48,11 @@ bool Opening(char32_t c)
     return In(kSigns, c);
 }
 
-// A sentence's signs end a link: its text is up to a blank, the next code or one of these.
+// A sentence's signs end a link: its text is up to a blank, the next code or one of these. Emperor's texts have the byte
+// 0x0E where a link ends and the sentence goes on.
 bool EndsLink(char32_t c)
 {
-    static constexpr char32_t kSigns[] = {' ', kIdeographicSpace, 0xFF0C, 0x3002, 0x3001, 0xFF1B, 0xFF1A, 0xFF01, 0xFF1F};
+    static constexpr char32_t kSigns[] = {' ', 0x0E, kIdeographicSpace, 0xFF0C, 0x3002, 0x3001, 0xFF1B, 0xFF1A, 0xFF01, 0xFF1F};
     return In(kSigns, c);
 }
 
@@ -139,7 +141,11 @@ bool Walk::Next(Item *item)
     int width = 0;
     if (c == '@' && format_.codes == Codes::Rich) {
         const char next = at_ + 1 < text_.size() ? text_[at_ + 1] : '\0';
-        size_t end = at_ + 1 + (next == 'P' || next == 'L' || next == 'G' ? 1 : 0);
+        const bool mark = next && std::strchr(format_.marks, next);
+        size_t end = at_ + 1 + (next == 'P' || next == 'L' || next == 'G' || mark ? 1 : 0);
+        if (mark) {
+            i.character = static_cast<char32_t>(next);
+        }
         const bool numbered = next == 'G' || Digit(next);
         while (numbered && end < text_.size() && Digit(text_[end])) {
             i.number = std::min(i.number * 10 + (text_[end++] - '0'), 99999999);

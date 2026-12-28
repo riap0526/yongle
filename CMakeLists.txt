@@ -194,6 +194,7 @@ set(CORE_SOURCES
     src/core/lang/text_lines.cpp
     src/core/lang/text_cut.cpp
     src/core/lang/message_text.cpp
+    src/core/lang/date_order.cpp
     src/core/lang/text_record.cpp
     src/core/lang/cjk/utf8.cpp
     src/core/lang/cjk/font_file.cpp

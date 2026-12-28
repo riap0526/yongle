@@ -59,6 +59,8 @@ Look LevelLook(Level level)
         return {14, false, false};
     case Level::Text:
         return {16, false, false};
+    case Level::Heading:
+        return {20, true, true};
     case Level::Title:
         break;
     }
@@ -67,7 +69,7 @@ Look LevelLook(Level level)
 
 const FontSet *LoadFonts(const std::string &folder, const FontNames &names)
 {
-    const std::string *files[kLevels] = {&names.side, &names.normal, &names.text, &names.title};
+    const std::string *files[kLevels] = {&names.side, &names.normal, &names.text, &names.title, &names.title};
     Face *faces[kLevels] = {};
     const size_t before = g_loaded.size();
     std::vector<const FontFile *> counted;

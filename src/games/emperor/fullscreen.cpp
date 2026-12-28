@@ -26,6 +26,9 @@
 #include "core/config.h"
 #include "core/display/framed_screens.h"
 #include "core/display/resolution_switch.h"
+#include "core/lang/cjk/draw.h"
+#include "core/lang/cjk/font_set.h"
+#include "core/lang/font_text.h"
 #include "core/lang/glyphs.h"
 #include "core/log.h"
 #include "core/settings/settings.h"
@@ -36,6 +39,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <string>
 #include <vector>
 
 namespace emperor::fullscreen {
@@ -73,7 +77,7 @@ bool g_installed = false;
 
 // ---------------------------------------------------------------------------------------------
 // The game's own bitmap font (China_Fonts, group 0x1e15), decoded from the player's file per glyph, in memory only.
-// Chinese text comes later through the text layer (emperor::text) and a font atlas of our own.
+// A line with letters it does not have is drawn in the language's own font (DrawOwnFontText).
 
 struct Glyph {
     int w = 0, h = 0;
@@ -143,6 +147,43 @@ const Glyph *GlyphFor(BYTE c)
     return g_glyphs[g].w > 0 ? &g_glyphs[g] : nullptr;
 }
 
+int Luminance(WORD p)
+{
+    int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, b = (p & 31) * 255 / 31;
+    return (r * 299 + g * 587 + b * 114) / 1000;
+}
+
+// The same in the language's own font, light letters with a dark edge right and below in the colors of the game's 'M'.
+// Nothing of the game's is called for it: its drawing functions cannot be used yet while it loads.
+bool DrawOwnFontText(Canvas &im, const char *text, int x0, int y0, int w, int h)
+{
+    namespace cjk = core::lang::cjk;
+    const Glyph *like = GlyphFor('M');
+    cjk::Face *face = like ? cjk::FontOf(cjk::Level::Normal) : nullptr;
+    if (!face) {
+        return false;
+    }
+    cjk::Style style{0, 0, 1, 1};
+    int light = -1, dark = 256;
+    for (const WORD p : like->px) {
+        const int l = p == framed::kTransparent ? -1 : Luminance(p);
+        if (l >= 0 && l > light) {
+            light = l;
+            style.main = p;
+        }
+        if (l >= 0 && l < dark) {
+            dark = l;
+            style.edge = p;
+        }
+    }
+    const cjk::Format format(face, cjk::Codes::Plain, 1, kSpaceWidth);
+    const std::string line = cjk::Shorten(core::lang::font_text::Whole(text, *face), w, format);
+    const cjk::Band rows = face->Rows();
+    cjk::DrawLine(cjk::Canvas(im.px.data(), im.w, im.w, im.h), line, x0 + (w - cjk::Measure(line, format)) / 2,
+                  y0 + (h - (rows.end - rows.top)) / 2 - rows.top, format, style);
+    return true;
+}
+
 bool IsSpace(BYTE c)
 {
     return c == ' ' || c == 0xa0; // the no-break space too, as text_draw does it
@@ -154,6 +195,9 @@ bool IsSpace(BYTE c)
 // available.
 bool DrawGameText(Canvas &im, const char *text, int x0, int y0, int w, int h)
 {
+    if (core::lang::font_text::Takes(text)) {
+        return DrawOwnFontText(im, text, x0, y0, w, h);
+    }
     int width = 0, height = 0;
     for (const BYTE *c = reinterpret_cast<const BYTE *>(text); *c; ++c) {
         if (IsSpace(*c)) {
@@ -207,12 +251,6 @@ int g_stageLines = 0;       // ... and how many status lines it has drawn (the l
 bool g_pending = false;     // a loading picture whose real area is still to be found ...
 int g_pendingX = 0, g_pendingY = 0, g_pendingIndex = 0; // ... drawn at (x, y)
 bool g_statusKept = false;  // the core holds a status line, and no picture after the loading ones has cleared it
-
-int Luminance(WORD p)
-{
-    int r = (p >> 11) * 255 / 31, g = ((p >> 5) & 63) * 255 / 63, b = (p & 31) * 255 / 31;
-    return (r * 299 + g * 587 + b * 114) / 1000;
-}
 
 // The real area of an 800x600 loading picture drawn at (x, y) on the back buffer; false (whole area) while it does
 // not look drawn.

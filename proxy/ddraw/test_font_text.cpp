@@ -1046,6 +1046,70 @@ void TestMessages()
     say(many, 100, 0);
     Check(g_message.count == 50 && g_message.next == 50 && g_message.links[50][4] == 0, "... at most 50");
 
+    // What only one of the games has: headings, a line drawn twice, rows left over for the scroll bar.
+    static int left = 0;
+    static message_text::Game more = messages;
+    more.headings = "BH";
+    more.headingFont = [](char letter) { return letter == 'B' ? 102 : 101; }; // small light letters, small dark ones
+    more.twice = [](int font) { return font == 102; };
+    more.pictureRows = Address(&left);
+    int hooks = 0;
+    const auto rowsOf = [](int from, int to) { // in these rows of the text: how wide, and whether its letters are dark
+        int end = 0, dark = 0, light = 0;
+        for (int y = 10 + from; y < 10 + to; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                end = g_picture[y][x] != kBack ? std::max(end, x + 1) : end;
+                dark += g_picture[y][x] == kDark;
+                light += g_picture[y][x] == kLight;
+            }
+        }
+        return std::pair<int, bool>(end - 20, dark > light);
+    };
+    clear(103);
+    say("@H" + kGuo, 200, 0);
+    const auto letterH = rowsOf(0, 20);
+    clear(103);
+    say(kGuo, 200, 0);
+    const auto plain = rowsOf(0, 20);
+    Check(letterH.first > plain.first && !letterH.second, "messages: a game without headings: \"@H\" is no code");
+    message_text::Detours(more, &hooks);
+    clear(103);
+    left = 50;
+    say("@H" + kGuo + "@L" + kGuo, 200, 0);
+    const auto title = rowsOf(0, 20), after = rowsOf(20, 40);
+    Check(title.second && title.first < plain.first && title.first > 5 && after == plain && left == 0,
+          "messages: a heading: its line in the heading's font, the next one in the text's; no rows left for the scroll bar");
+    clear(103);
+    say("@H@B" + kGuo, 200, 0);
+    const auto both = rowsOf(0, 20);
+    clear(103);
+    say("@B" + kGuo + "@H" + kGuo, 200, 0);
+    const auto turned = rowsOf(0, 20);
+    Check(!both.second && both.first == title.first && !turned.second && turned.first > both.first,
+          "... with two marks: the stronger one's, whichever is first and wherever in the line");
+    std::string row;
+    for (int i = 0; i < 6; ++i) {
+        row += kGuo;
+    }
+    clear(103);
+    say("@H" + row + "@L" + kGuo, 40, 0); // three small characters a line, two of the text's
+    const bool goesOn = rowsOf(0, 20).second && rowsOf(20, 40) == rowsOf(0, 20) && rowsOf(40, 60) == plain && rowsOf(60, 80).first < 0;
+    clear(103);
+    say("@H" + row + "@L" + kGuo, 40, 1);
+    Check(goesOn && g_message.total == 4, "... longer than its line: all its lines, broken by its own font's width");
+    clear(103);
+    say("@H" + kGuo + "@P" + kGuo, 200, 0);
+    Check(rowsOf(0, 20) == title && !rowsOf(20, 40).second, "... a paragraph ends it");
+    clear(102);
+    g_draw(kGuo.c_str(), 20, 13, 102, 0, 0);
+    const Ink one = InkOf();
+    clear(102);
+    say("@4" + kGuo, 200, 0);
+    const Ink two = InkOf();
+    Check(two.x0 == one.x0 - 1 && two.y0 == one.y0 - 1 && two.x1 == one.x1 && two.y1 == one.y1 && g_message.count == 1,
+          "messages: a font the game draws twice: once more, a pixel up and to the left, its link once");
+    message_text::Detours(messages, &hooks);
+
     // Not possible: the game's function.
     clear(555);
     say(kGuo + kGuo + "@L" + kGuo, 100, 0);
@@ -1161,6 +1225,12 @@ void TestCuts()
     }
     Check(g_length(han.c_str()) == 99 && g_length(("x" + han).c_str()) == 97 && g_length((han.substr(0, 90) + "Ren\xe9 " + han).c_str()) == 99,
           "cuts: ... at a whole character");
+    const std::string inside = ("x" + han).substr(0, 99), oneByte = std::string(98, 'x') + "\xe9";
+    Check(g_length(inside.c_str()) == 99, "cuts: ... one the game has cut itself, in English: as it is");
+    font_text::Use(Fonts());
+    Check(g_length(inside.c_str()) == 97 && g_length(han.substr(0, 99).c_str()) == 99 && g_length(oneByte.c_str()) == 99,
+          "cuts: ... in a language with fonts: without the character it was cut in");
+    font_text::Use(nullptr);
     Check(CountInLog("the game has room for 99") == 1, "cuts: ... the log says so once");
 
     // The other two are not there without a language.
@@ -1224,6 +1294,15 @@ void TestCuts()
               named(three, 101, -100) == kGuo + kZhong && named(three, 101, 0) == three,
           "cuts: ... no column given: whole; asked for the short one: short");
     Check(named(han, 101, -1) == han.substr(0, 30), "cuts: ... a name without an end: not past its place");
+    static text_cut::Game other = game;
+    other.nameOwn = 0xfe;
+    other.nameBelowZero = true;
+    int hooks = 0;
+    text_cut::Detours(other, &hooks);
+    Check(named(three, 101, -1, 0xfe) == kGuo + kZhong && named(three, -100, wide + 1, 0xfe) == three &&
+              named(three, 101, wide + 1, 0xfe) == three && named(three, 101, 5, 0xff) == "game101,5",
+          "cuts: the other game's: its own mark, short for any width below 0");
+    text_cut::Detours(game, &hooks);
     font_text::Use(nullptr);
     Check(named(three, 101, 5) == "game101,5", "cuts: no language with fonts in use: the game's function");
     font_text::Use(Fonts());

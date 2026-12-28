@@ -1,6 +1,7 @@
 #include "games/emperor/side_extras.h"
 
 #include "core/diag/guard.h"
+#include "core/lang/font_text.h"
 #include "core/log.h"
 #include "core/ui/side_extras.h"
 #include "games/emperor/options_original.h"
@@ -173,8 +174,10 @@ int __cdecl BottomInput_detour()
     return (r & 0xff) == 0 && se::Input() ? 1 : r;
 }
 
+// EveryDraw, by way of the content's function, is drawn as on the side panel already (games/emperor/text_layout).
 void AfterSidebar(bool below, bool controls)
 {
+    const core::lang::font_text::OnSide side;
     se::SpaceDrawn(below ? se::Box{*kSidebarX + kPanelX, kPanelTop, kPanelW, *kDdHeight - kPanelTop - kPanelBottom}
                          : se::Box{},
                    controls);

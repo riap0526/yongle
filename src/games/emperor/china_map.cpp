@@ -3,6 +3,7 @@
 #include "core/diag/guard.h"
 #include "core/diag/perf.h"
 #include "core/display/map_screen.h"
+#include "core/lang/font_text.h"
 #include "core/log.h"
 #include "core/settings/settings.h"
 #include "core/sim/ui_anim.h"
@@ -167,7 +168,10 @@ void __cdecl CampaignDraw_detour()
 
 void __cdecl FrameDraw_detour()
 {
-    Original(o_FrameDraw, kFrameDraw)();
+    {
+        const core::lang::font_text::OnSide side; // its texts: the letters of the side panel (games/emperor/text_layout)
+        Original(o_FrameDraw, kFrameDraw)();
+    }
     emperor::resolution::DrawSidebarFiller(true);
 }
 

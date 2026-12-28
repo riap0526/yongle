@@ -1,6 +1,7 @@
 #include "games/emperor/message_box.h"
 
 #include "core/diag/guard.h"
+#include "core/lang/text_lines.h"
 #include "core/log.h"
 #include "core/ui/message_rows.h"
 
@@ -225,6 +226,7 @@ struct Call {
     int y, w, font;
     bool draw;
     int lines, rows;
+    int pitch, lineHeight; // from one line to the next, and the game's line height when that was asked for
 };
 
 // Whether this message is drawn: not after one that did not fit; the first one always (as the game draws it).
@@ -236,8 +238,13 @@ void Decide(void *p)
         return;
     }
     int font = c.font;
-    c.lines = mr::WrapLines(reinterpret_cast<const unsigned char *>(c.text), c.w, &CharWidth, &font);
-    if (g_draw.drawn > 0 && !mr::Fits(c.y, c.lines, *kLineHeight, g_draw.bottom)) {
+    c.lineHeight = *kLineHeight;
+    c.pitch = 5 + c.lineHeight;
+    c.lines = core::lang::text_lines::Count(c.text, c.w, c.font, c.lineHeight, &c.pitch); // the language's font
+    if (c.lines == 0) {
+        c.lines = mr::WrapLines(reinterpret_cast<const unsigned char *>(c.text), c.w, &CharWidth, &font);
+    }
+    if (g_draw.drawn > 0 && !mr::Fits(c.y, c.lines, c.pitch - 5, g_draw.bottom)) {
         Stop();
         return;
     }
@@ -248,7 +255,7 @@ void Drawn(void *p)
 {
     Call &c = *static_cast<Call *>(p);
     const int lineHeight = *kLineHeight;
-    if (!g_loggedMeasure && c.rows != c.lines * (5 + lineHeight)) {
+    if (!g_loggedMeasure && c.rows != c.lines * (c.pitch + lineHeight - c.lineHeight)) {
         g_loggedMeasure = true;
         core_log("message box: a message measured %d lines but drew %d rows (line height %d)", c.lines, c.rows,
                  lineHeight);
@@ -274,7 +281,7 @@ void __cdecl TextCall(const char *text, int x, int y, int w, int font, int flags
         draw(text, x, y, w, font, flags);
         return;
     }
-    Call c{text, y, w, font, false, 0, 0};
+    Call c{text, y, w, font, false, 0, 0, 0, 0};
     if (!core::diag::Guarded(g_feature, &Decide, &c)) {
         FallBack("measuring a message");
         draw(text, x, y, w, font, flags); // as the game draws it (and its loop stops after it)

@@ -18,10 +18,11 @@ enum class Level {
     Normal, // 14 px: windows, reports, buttons (12 px in a language without a 14 px font)
     Text,   // 16 px: the text of messages
     Title,  // 24 px
+    Heading, // 20 px, from the same file as Title: the titles of a game whose own are between Text and Title
 };
-constexpr int kLevels = 4;
+constexpr int kLevels = 5;
 
-// How a level is drawn: 12, 14 and 16 px without shades; 24 px with shades and one pixel heavier.
+// How a level is drawn: 12, 14 and 16 px without shades; 20 and 24 px with shades and one pixel heavier.
 Look LevelLook(Level level);
 
 // A language's font files, relative to its folder ("fonts/x.ttf"); normal may be empty (the side font is used).

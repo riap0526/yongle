@@ -28,7 +28,8 @@ enum class Codes {
     None,  // our own strings: every character is itself
     Plain, // the common text functions: '_' and '#' are blanks, '$' a place to break without a width, '@' a blank of
            // a width of its own (the games put one before a number)
-    Rich,  // the messages: "@P" a new paragraph, "@L" a new line, "@G" and a number a picture, "@" and a number a link
+    Rich,  // the messages: "@P" a new paragraph, "@L" a new line, "@G" and a number a picture, "@" and a number a link;
+           // "@" and a letter of Format::marks: nothing drawn, for the caller to find (Item::Code, character: the letter)
 };
 
 constexpr int kNoLink = -1;
@@ -46,6 +47,7 @@ struct Format {
     Codes codes;
     int atWidth;  // Codes::Plain: the width of '@'
     int tail;     // what the drawing has right of the last character's advance: the heavier stroke and the edge
+    const char *marks = ""; // Codes::Rich
     const LetterWidths *letters = nullptr; // nullptr: all from the language's font
     // edgeX: the edge's shift to the side (draw.h Style).
     Format(Face *face, Codes codes, int edgeX, int atWidth)

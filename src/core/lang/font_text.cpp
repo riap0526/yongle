@@ -376,6 +376,9 @@ cjk::Level LevelOf(const GameFont &font, bool body)
     if (size && size->all) {
         return *size->all;
     }
+    if (font.level == cjk::Level::Heading && body) {
+        return cjk::Level::Text; // the lines of a body are as far apart as a heading is high, edge included
+    }
     if (font.level != cjk::Level::Normal) {
         return font.level;
     }

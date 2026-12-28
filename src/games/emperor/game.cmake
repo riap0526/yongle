@@ -55,6 +55,7 @@ set(GAME_SOURCES
     src/games/emperor/language.cpp
     src/games/emperor/language_texts.cpp
     src/games/emperor/language_change.cpp
+    src/games/emperor/text_layout.cpp
     src/games/emperor/game_menu.cpp
     src/games/emperor/mp_entry.cpp
     src/games/emperor/save_window.cpp
@@ -124,6 +125,23 @@ macro(game_add_tests)
     target_compile_options(test_replay PRIVATE -fno-exceptions)
     target_link_options(test_replay PRIVATE -static)
     target_link_libraries(test_replay PRIVATE minhook julius_zip zlib_inflate)
+    # games/emperor/text_layout: the numbers of the windows' texts for a language with fonts of its own, on your own
+    # Emperor.exe's image at its own address (this program lies elsewhere; no game, no DLL).
+    add_executable(test_text_layout src/games/emperor/test_text_layout.cpp src/games/emperor/text_layout.cpp
+        src/core/lang/date_order.cpp
+        src/core/hook/layout_table.cpp src/core/hook/hook.cpp src/core/diag/guard.cpp src/core/platform/files.cpp
+        src/core/platform/exe_identity.cpp src/games/emperor/relocation.cpp
+        src/core/log.cpp src/core/game.cpp)
+    target_include_directories(test_text_layout PRIVATE src)
+    target_link_options(test_text_layout PRIVATE -static -Wl,--image-base=0x60000000 -Wl,--disable-dynamicbase)
+    target_link_libraries(test_text_layout PRIVATE minhook)
+    # The texts in a language's own font next to the game's own code (games/emperor/language, core/lang), the same way.
+    add_executable(test_game_text src/games/emperor/test_game_text.cpp src/games/emperor/language.cpp
+        src/core/lang/glyphs.cpp src/core/lang/made_letters.cpp src/core/assets/sg3.cpp src/core/hook/hook.cpp src/core/diag/guard.cpp src/core/platform/files.cpp
+        src/core/platform/exe_identity.cpp src/core/log.cpp src/core/game.cpp)
+    target_include_directories(test_game_text PRIVATE src)
+    target_link_options(test_game_text PRIVATE -static -Wl,--image-base=0x60000000 -Wl,--disable-dynamicbase)
+    target_link_libraries(test_game_text PRIVATE minhook)
     # The failure fallbacks of scrolling, resolution and panel pause: the real detours of games/emperor on a copy of the game's address
     # range with fake game functions. The parts of the DLL they call that are not under test (output, panel,
     # virtual display) are stubbed in the test.

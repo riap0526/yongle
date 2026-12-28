@@ -34,8 +34,11 @@ bool g_loggedNotice = false, g_loggedSentence = false;
 int __cdecl Length_detour(const char *text)
 {
     const int length = Original(o_length, g_game->length)(text);
-    if (length <= g_game->most) {
+    if (length < g_game->most) {
         return length;
+    }
+    if (length == g_game->most) {
+        return cjk::LanguageHasFonts() ? static_cast<int>(cjk::CutAt(text, static_cast<size_t>(length))) : length;
     }
     if (!g_loggedNotice) {
         g_loggedNotice = true;
@@ -76,7 +79,7 @@ struct NameJob {
 void NameNow(void *p)
 {
     NameJob &job = *static_cast<NameJob *>(p);
-    if (job.city[g_game->nameKind] != 0xff) {
+    if (job.city[g_game->nameKind] != g_game->nameOwn) {
         return; // one of the game's own names
     }
     const char *at = reinterpret_cast<const char *>(job.city + g_game->nameAt);
@@ -88,7 +91,7 @@ void NameNow(void *p)
     else if (!cjk::LanguageHasFonts() || !font_text::Takes(name)) {
         return;
     }
-    const bool always = job.font == kAlwaysShort || job.width == kAlwaysShort;
+    const bool always = g_game->nameBelowZero ? job.width < 0 : job.font == kAlwaysShort || job.width == kAlwaysShort;
     const bool shorter = always || (job.font > 0 && job.width > 0 &&
                                     Function<Width_fn>(g_game->width)(name.c_str(), job.font) >= job.width);
     const std::string out = shorter ? ShortName(name) : name.substr(0, cjk::CutAt(name, kNameSize - 1));

@@ -12,6 +12,9 @@
 // says how many rows the whole has. The game's function adds the links also while it counts; the callers clear them before
 // they draw.
 //
+// A heading: the whole line has the font of its letter, and so have the lines it goes on in, up to the next code that ends a
+// line. Its width is measured in that font (the game measures it in the text's).
+//
 // Failure: as in text_lines.h. A window that counted before an error and draws after it has another number of rows than
 // its scroll bar thinks, until it is opened again.
 //
@@ -35,6 +38,11 @@ struct Game {
     DWORD links;                  // for each: left, right, top, bottom, number
     bool (*pictureSize)(int number, int *width, int *height); // of "@G" and the number; false: there is none
     void (*drawPicture)(int number, int x, int y);
+    // What only one of the games has.
+    const char *headings = "";                    // "@" and one of these letters: the line is a heading; the strongest first
+    int (*headingFont)(char letter) = nullptr;    // the game's number for its font
+    bool (*twice)(int font) = nullptr;            // the game draws a line of this font once more, a pixel up and to the left
+    DWORD pictureRows = 0;                        // what the scroll bar adds to total: what the game's own function left there
 };
 constexpr int kRow = 16;
 constexpr int kMostLinks = 50;

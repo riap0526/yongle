@@ -11,7 +11,13 @@ A pack can have two kinds of files, and each kind works without the other:
 - **Yongle's own text**: the Options window, the Pause menu, the load and save windows, and the messages that Yongle adds. This is about 460 short lines in two plain text files, `common.txt` and `game.txt`. Most of this page is about them.
 - **The game's own text**: everything the original game says. This is much more, and it is in the game's own file format. See [The game's own files](#the-games-own-files).
 
-Yongle uses the fonts that come with the game. With Yongle, they show every letter, quotation mark and dash of Catalan, Danish, Dutch, Estonian, Finnish, French, German, Icelandic, Italian, Norwegian, Portuguese, Spanish and Swedish. If a line has a letter or sign that the fonts can't show, such as the Polish letter ł, a Chinese character or €, the whole line stays in English. So languages such as Polish or Chinese can't be fully translated yet.
+Most packs use the fonts that come with the game. With Yongle, these fonts show every letter, quotation mark and dash of Catalan, Danish, Dutch, Estonian, Finnish, French, German, Icelandic, Italian, Norwegian, Portuguese, Spanish and Swedish. If a translated line has a letter or sign that the fonts can't show, such as the Polish letter ł or €, the game shows the English line instead, so languages such as Polish aren't supported yet.
+
+This is how the letters look in the game:
+
+![The letters of Western European languages in the game](../screenshots/language-letters.webp)
+
+A pack can also have its own font files in its folder. Yongle then uses them for the letters that the game's fonts don't have, in its own text and in the game's text. So far this has only been made for Chinese. There is no Chinese pack for Yongle yet.
 
 ## Your first line
 
@@ -93,7 +99,7 @@ These go in the same folder, with the same names as the English ones: `EmperorTe
 `Model\EmperorEventmsg.txt` is a text file. The `.eng` files are not: you need a program that can edit them. Yongle doesn't have one for you yet. We plan a simpler format for them: one line for each text, as in `common.txt`.
 
 - Start from the files of the English edition. Yongle only uses a file that has the same groups with the same number of texts. If something doesn't match, that whole file stays in English and the report says why.
-- The letters have to be saved in Windows-1252, not in UTF-8.
+- If the pack has its own fonts, save the text in these files in UTF-8. Otherwise, save it in Windows-1252, not in UTF-8.
 - The original game needs some of the texts in English, for example because it uses them as file names. You don't need to translate these: even if your pack changes them, Yongle uses the English ones. Players can see a few of them: the title of the game's window, the name a new player starts with, and the file names of the autosaves. In `EmperorText.eng`, the texts that stay in English are numbers 0, 5, 7 and 10 to 16 in group 9, all of groups 53 and 95, text 0 in group 96, and text 21 in group 197. Groups and texts are counted from 0. The report lists the ones your pack changed.
 
 ## Before you share it

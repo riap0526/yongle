@@ -11,6 +11,7 @@
 #include "games/emperor/notice.h"
 #include "games/emperor/options_entry.h"
 #include "games/emperor/site.h"
+#include "games/emperor/text_layout.h"
 
 namespace emperor::language_change {
 namespace {
@@ -49,6 +50,7 @@ void Rebuilt()
 {
     using Void_fn = void(__cdecl *)();
     *kRedraw = 1; // first: also when something below fails
+    text_layout::Apply();
     if (g_widthsKnown) {
         Function<Void_fn>(kMenuWidths)();
     }

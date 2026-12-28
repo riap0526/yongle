@@ -3,8 +3,11 @@
 
 #include "core/lang/font_text.h"
 #include "core/lang/glyphs.h"
+#include "core/lang/message_text.h"
 #include "core/lang/originals.h"
 #include "core/lang/pack.h"
+#include "core/lang/text_cut.h"
+#include "core/lang/text_lines.h"
 #include "games/emperor/site.h"
 
 namespace emperor::language {
@@ -27,6 +30,9 @@ void AttachGlyphs();
 
 // The game's fonts as the texts in a language's own font need them (core/lang/font_text.h), for the offline tests.
 const core::lang::font_text::Game &FontGame();
+const core::lang::text_lines::Game &LinesGame();
+const core::lang::message_text::Game &MessageGame();
+const core::lang::text_cut::Game &CutGame();
 
 // The offline tests (src/games/emperor/test_restore.cpp): the two detours (lang_load's, keyed_text_load's), and the
 // game's files as the core is told them; the four detours of the letters (core/lang/glyphs.h Detours).

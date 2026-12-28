@@ -13,6 +13,10 @@
 #   test_relocation games/emperor/relocation and larger_tables: the larger tables' list and hooks on a copy of the
 #               player's own Emperor.exe's image (no DLL; the exe is only read); the saves in our own format
 #               (save_svx): written, read, refused, every failure (no DLL)
+#   test_text_layout games/emperor/text_layout: the numbers of the windows' texts for a language with fonts of its own,
+#               on the player's own Emperor.exe's image (--exe; no DLL; the exe is only read)
+#   test_game_text games/emperor/language and core/lang: messages, paragraphs, notices and names in a language's own font
+#               next to the game's own code, on the same image and with the player's EmperorMM.eng (no DLL; only read)
 Run 'test_save_preview' 'emulated' @()
 # With the player's own campaigns and city maps when -GamePath has them (read only).
 if ($GamePath -and (Test-Path (Join-Path $GamePath 'Campaigns'))) { Run 'test_replay' 'emulated' @((Resolve-Path $GamePath).Path) }
@@ -29,6 +33,13 @@ else {
     Run 'test_relocation' 'emulated' @()
     $script:notRun += "test_relocation's list and hooks on Emperor.exe: no Emperor.exe"
 }
+if ($emperorExe -and (Test-Path $emperorExe)) { Run 'test_text_layout' 'emulated' @('--exe', (Resolve-Path $emperorExe).Path) }
+else { $script:notRun += "test_text_layout: no Emperor.exe" }
+$messages = if ($GamePath) { Join-Path $GamePath 'EmperorMM.eng' } else { '' }
+if ($emperorExe -and (Test-Path $emperorExe) -and (Test-Path $messages)) {
+    Run 'test_game_text' 'emulated' @('--exe', (Resolve-Path $emperorExe).Path, '--messages', (Resolve-Path $messages).Path)
+}
+else { $script:notRun += "test_game_text: no Emperor.exe or EmperorMM.eng" }
 # The sidebar edge scenario of test_restore reads the player's own China_Interface pack (run_tests.ps1 -GamePath).
 $pack = if ($GamePath) { Join-Path $GamePath 'DATA\China_Interface.sg3' } else { '' }
 if ($pack -and (Test-Path $pack)) { $env:TEST_RESTORE_PACK = (Resolve-Path $pack).Path; "  the game's pack: $pack" }

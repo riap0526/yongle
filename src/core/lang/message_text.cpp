@@ -9,6 +9,8 @@
 #include "core/log.h"
 
 #include <algorithm>
+#include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -35,28 +37,61 @@ struct Block {
     int indent;
     int picture; // 0: a line
     int width;   // of the picture
+    int heading; // which of the fonts: 0 the text's, else a heading's
 };
 
-// The blocks from top to bottom, and the height of all.
-std::vector<Block> LayOut(std::string_view text, int width, const cjk::Format &format, int pitch, int *height)
+// The fonts of a text: its own, then one for each letter of Game::headings.
+struct Fonts {
+    std::vector<font_text::Drawing> all;
+    int pitch;
+};
+
+// Which heading a line is: before, or a stronger one it has a mark for.
+int HeadingOf(std::string_view line, const cjk::Format &format, int before)
 {
+    int heading = before;
+    cjk::Walk walk(line, format);
+    cjk::Item i;
+    while (walk.Next(&i)) {
+        const char *mark = i.type == cjk::Item::Code && i.character < 0x80 && i.character > ' ' && i.bytes == 2
+                               ? std::strchr(g_game->headings, static_cast<char>(i.character))
+                               : nullptr;
+        if (mark) {
+            const int found = static_cast<int>(mark - g_game->headings) + 1;
+            heading = heading ? std::min(heading, found) : found;
+        }
+    }
+    return heading;
+}
+
+// The blocks from top to bottom, and the height of all.
+std::vector<Block> LayOut(std::string_view text, int width, const Fonts &fonts, int *height)
+{
+    const int pitch = fonts.pitch;
     std::vector<Block> blocks;
-    int top = 0, indent = 0, link = cjk::kNoLink;
+    int top = 0, indent = 0, link = cjk::kNoLink, heading = 0;
     for (size_t at = 0; at < text.size() && blocks.size() < kMostLines;) {
-        const cjk::Line line = cjk::NextLine(text, at, width, indent, format, link);
+        cjk::Line line = cjk::NextLine(text, at, width, indent, fonts.all[heading].format, link);
+        if (fonts.all.size() > 1) { // the mark is in the line whose width depends on it; only a stronger one changes it again
+            for (int found; (found = HeadingOf(text.substr(line.begin, line.end - line.begin), fonts.all[0].format, heading)) != heading;) {
+                heading = found;
+                line = cjk::NextLine(text, at, width, indent, fonts.all[heading].format, link);
+            }
+        }
         // A picture stands under the line it is written in, but at the very start of a text there is no line before it.
         if (line.stop != cjk::Stop::Picture || line.end > line.begin || !blocks.empty()) {
-            blocks.push_back(Block{top, pitch, line, indent, 0, 0});
+            blocks.push_back(Block{top, pitch, line, indent, 0, 0, heading});
             top += pitch;
         }
         int pictureWidth = 0, pictureHeight = 0;
         if (line.stop == cjk::Stop::Picture && g_game->pictureSize(line.picture, &pictureWidth, &pictureHeight)) {
             const int rows = pictureHeight / kRow + 1; // as many of the game's lines are left free for it
-            blocks.push_back(Block{top, rows * kRow, line, 0, line.picture, pictureWidth});
+            blocks.push_back(Block{top, rows * kRow, line, 0, line.picture, pictureWidth, 0});
             top += rows * kRow;
         }
         indent = line.stop == cjk::Stop::Paragraph ? cjk::kParagraphIndent : 0;
         link = line.linkAtNext;
+        heading = line.stop == cjk::Stop::Full ? heading : 0;
         at = line.next;
     }
     *height = top;
@@ -87,22 +122,51 @@ void AddLinks(std::string_view line, const cjk::Format &format, int link, int x,
     }
 }
 
+// Counting needs no picture of the game's to draw to, and gives the same lines.
+std::optional<font_text::Drawing> FontOf(int font, bool draws)
+{
+    auto d = draws ? font_text::DrawingFor(font, cjk::Codes::Rich, true) : font_text::FormatFor(font, cjk::Codes::Rich, true);
+    if (d) {
+        d->format.marks = g_game->headings;
+    }
+    return d;
+}
+
 void Message(void *p)
 {
     Job &job = *static_cast<Job *>(p);
     const int font = *At<int>(g_game->font);
     const bool draws = job.mode == 0;
-    // Counting needs no picture of the game's to draw to, and gives the same lines.
-    const auto d = draws ? font_text::DrawingFor(font, cjk::Codes::Rich, true) : font_text::FormatFor(font, cjk::Codes::Rich, true);
+    auto d = FontOf(font, draws);
     cjk::Canvas canvas(nullptr, 0, 0, 0);
     if (!d || (draws && !font_text::CanvasNow(&canvas))) {
         return;
     }
-    const cjk::Format &format = d->format;
-    const std::string text = font_text::Whole(job.text, *format.face);
-    const int pitch = format.face->GetLook().px >= kLargeFrom ? kLargePitch : kRow;
+    // The game draws the letters of a line that is there twice a pixel further apart: the second one is left of the first.
+    const bool twice = g_game->twice && g_game->twice(font);
+    cjk::LetterWidths apart;
+    if (twice && d->format.letters) {
+        apart = *d->format.letters;
+        for (unsigned char &w : apart.of) {
+            w = static_cast<unsigned char>(w ? w + 1 : 0);
+        }
+        d->format.letters = &apart;
+    }
+    const std::string text = font_text::Whole(job.text, *d->format.face);
+    const int pitch = d->format.face->GetLook().px >= kLargeFrom ? kLargePitch : kRow;
+    Fonts fonts{{*d}, pitch};
+    if (*g_game->headings && text.find('@') != std::string::npos) {
+        for (const char *letter = g_game->headings; *letter; ++letter) {
+            const auto h = FontOf(g_game->headingFont(*letter), draws);
+            const bool fits = h && (h->format.face->GetLook().px >= kLargeFrom ? kLargePitch : kRow) <= pitch;
+            fonts.all.push_back(fits ? *h : *d);
+        }
+    }
     int height = 0;
-    const std::vector<Block> blocks = LayOut(text, job.width, format, pitch, &height);
+    const std::vector<Block> blocks = LayOut(text, job.width, fonts, &height);
+    if (g_game->pictureRows) {
+        *At<int>(g_game->pictureRows) = 0;
+    }
     *At<int>(g_game->insert) = 1;
     *At<int>(g_game->pen) = 0;
     *At<BYTE>(g_game->blanks) = 1;
@@ -133,9 +197,12 @@ void Message(void *p)
         }
         const std::string_view line = std::string_view(text).substr(b.line.begin, b.line.end - b.line.begin);
         const int x = job.x + b.indent, top = up + b.top;
-        cjk::DrawLine(canvas, line, x, top + (pitch - kRow) / 2 + kLower + d->baseline, format, d->style, &linkStyle,
-                      b.line.linkAtStart);
-        AddLinks(line, format, b.line.linkAtStart, x, top, pitch);
+        const font_text::Drawing &own = fonts.all[b.heading];
+        const int baseline = top + (pitch - kRow) / 2 + kLower + own.baseline;
+        for (int k = 0; k <= (twice ? 1 : 0); ++k) {
+            cjk::DrawLine(canvas, line, x - k, baseline - k, own.format, own.style, &linkStyle, b.line.linkAtStart);
+        }
+        AddLinks(line, own.format, b.line.linkAtStart, x, top, pitch);
     }
     job.done = core::diag::Enabled(cjk::FontFeature());
 }
