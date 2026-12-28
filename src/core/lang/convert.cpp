@@ -1,6 +1,7 @@
 // See convert.h.
 #include "core/lang/convert.h"
 
+#include "core/lang/cjk/font_set.h"
 #include "core/lang/cjk/utf8.h"
 
 #include <map>
@@ -42,6 +43,11 @@ std::string FromGame(std::string_view game)
     return out;
 }
 
+std::string FromGameFile(std::string_view text)
+{
+    return cjk::LanguageHasFonts() && cjk::Classify(text) != cjk::Kind::OneByte ? std::string(text) : FromGame(text);
+}
+
 int GameByte(char32_t character)
 {
     if (character < 0x80 || (character >= 0xA0 && character <= 0xFF)) {
@@ -55,22 +61,30 @@ int GameByte(char32_t character)
     return -1;
 }
 
+std::string GameBytes(std::string_view text)
+{
+    std::string bytes;
+    for (size_t at = 0; at < text.size();) {
+        const cjk::Decoded d = cjk::Decode(text, at);
+        if (d.character != cjk::kCutOff && d.character != cjk::kOwnFontMark) {
+            const int byte = GameByte(d.character);
+            bytes += byte < 0 ? '?' : static_cast<char>(byte);
+        }
+        at += static_cast<size_t>(d.bytes);
+    }
+    return bytes;
+}
+
 ForGame::ForGame(const char *text) : given_(text)
 {
     const std::string_view all = text ? text : "";
     const cjk::Kind kind = cjk::Classify(all);
-    if (kind == cjk::Kind::Plain || kind == cjk::Kind::OneByte) {
+    if (kind == cjk::Kind::Plain || kind == cjk::Kind::OneByte ||
+        (kind == cjk::Kind::NeedsFont && g_drawnInOwnFont.load(std::memory_order_acquire))) {
         return;
     }
     given_ = nullptr;
-    for (size_t at = 0; at < all.size();) {
-        const cjk::Decoded d = cjk::Decode(all, at);
-        if (d.character != cjk::kCutOff) {
-            const int byte = GameByte(d.character);
-            bytes_ += byte < 0 ? '?' : static_cast<char>(byte);
-        }
-        at += static_cast<size_t>(d.bytes);
-    }
+    bytes_ = GameBytes(all);
 }
 
 const char *KeptForGame(const char *text)

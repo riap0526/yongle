@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace core::lang {
 namespace {
@@ -18,6 +19,7 @@ struct Entry {
     // 0: not asked for yet, 1: used, -1: the English. The English is only known when a text is first asked for, so what
     // depends on it is judged then; every thread comes to the same answer.
     mutable std::atomic<int> verdict{0};
+    mutable std::atomic<const char *> english{nullptr}; // once it is used
 };
 using Texts = std::map<std::string, Entry, std::less<>>;
 
@@ -33,6 +35,7 @@ namespace {
 
 // Never freed: texts of an earlier table may still be on a screen or in another thread's hands.
 std::atomic<const Table *> g_table{nullptr};
+constexpr size_t kCutsLogged = 100;
 
 // The {values} of a text, sorted, and each brace that belongs to none.
 std::vector<std::string> Values(std::string_view text)
@@ -93,6 +96,9 @@ const char *Translation(const Str &s)
     if (verdict == 0) {
         const char *why = Misfit(e, s.english);
         verdict = why ? -1 : 1;
+        if (!why) {
+            e.english.store(s.english);
+        }
         int before = 0;
         if (e.verdict.compare_exchange_strong(before, verdict) && why) {
             LogMisfit(*table, s.key, why);
@@ -198,7 +204,7 @@ struct Count {
 };
 
 // Why a line's translation cannot be used whatever its English is ("": it can). text: may change (Showable).
-std::string Unusable(std::string *text, const unsigned char *letters)
+std::string Unusable(std::string *text, const unsigned char *letters, bool ownFont)
 {
     if (text->empty()) {
         return "no translation";
@@ -210,7 +216,7 @@ std::string Unusable(std::string *text, const unsigned char *letters)
         return "not UTF-8";
     }
     char32_t missing = 0;
-    if (!Showable(text, letters, &missing)) {
+    if (!(ownFont && cjk::Classify(*text) == cjk::Kind::NeedsFont) && !Showable(text, letters, &missing)) {
         char code[16];
         std::snprintf(code, sizeof(code), "U+%04lX", static_cast<unsigned long>(missing));
         return std::string("the game's fonts do not have ") + code;
@@ -218,7 +224,7 @@ std::string Unusable(std::string *text, const unsigned char *letters)
     return {};
 }
 
-void Read(const StringFile &file, const unsigned char *letters, Texts *table)
+void Read(const StringFile &file, const unsigned char *letters, bool ownFont, Texts *table)
 {
     std::string_view rest = file.text;
     if (rest.substr(0, 3) == "\xEF\xBB\xBF") {
@@ -242,7 +248,7 @@ void Read(const StringFile &file, const unsigned char *letters, Texts *table)
         }
         // The key's later line counts, also when it cannot be used.
         table->erase(l.key);
-        const std::string why = Unusable(&l.text, letters);
+        const std::string why = Unusable(&l.text, letters, ownFont);
         if (!why.empty()) {
             count.Refuse(number, l.key, why);
             continue;
@@ -339,11 +345,11 @@ bool Showable(std::string *text, const unsigned char *letters, char32_t *missing
     return true;
 }
 
-const Table *ReadStrings(const std::vector<StringFile> &files, const unsigned char *letters)
+const Table *ReadStrings(const std::vector<StringFile> &files, const unsigned char *letters, bool ownFont)
 {
     Table *table = new Table;
     for (const StringFile &file : files) {
-        Read(file, letters, &table->texts);
+        Read(file, letters, ownFont, &table->texts);
     }
     return table;
 }
@@ -370,6 +376,39 @@ void UseStrings(const std::vector<StringFile> &files, const unsigned char *lette
 void UseEnglish()
 {
     UseTable(nullptr);
+}
+
+void NoteCut(std::string_view text, int width)
+{
+    static std::mutex s_mutex;
+    static std::set<std::string, std::less<>> s_noted;
+    static const Table *s_of = nullptr;
+    const Table *table = g_lookup.load() == &Translation ? g_table.load() : nullptr;
+    const std::lock_guard<std::mutex> lock(s_mutex);
+    if (table != s_of) {
+        s_noted.clear();
+        s_of = table;
+    }
+    if (!table || s_noted.size() >= kCutsLogged || s_noted.count(text)) {
+        return;
+    }
+    s_noted.emplace(text);
+    const std::string s(text);
+    core_log("language: too wide for its place (%d pixels), cut: %s%s", width, s.c_str(),
+             s_noted.size() == kCutsLogged ? " (the last one logged)" : "");
+}
+
+const char *EnglishOf(std::string_view shown)
+{
+    const Table *table = g_table.load(std::memory_order_acquire);
+    if (table) {
+        for (const auto &[key, e] : table->texts) {
+            if (e.english.load() && e.text == shown) {
+                return e.english.load();
+            }
+        }
+    }
+    return nullptr;
 }
 
 void UsePretended(int longer)

@@ -2,6 +2,7 @@
 // by disassembly: lang_load's callers add esp, 8; keyed_text_load ends in ret 8 and returns ecx).
 #include "games/emperor/language.h"
 
+#include "core/lang/font_text.h"
 #include "core/lang/glyphs.h"
 #include "core/lang/hooks.h"
 #include "core/lang/setting.h"
@@ -25,7 +26,7 @@ const GameFile kFiles[] = {
 };
 constexpr DWORD kGlyphMap = 0x8549cc; // the letter table (below)
 const core::lang::GameFiles kGameFiles{"emperor", kFiles, static_cast<int>(sizeof(kFiles) / sizeof(kFiles[0])),
-                                       kGlyphMap};
+                                       kGlyphMap, false};
 
 // The accented letters (core/lang/glyphs.h). The four functions, __cdecl, the font being its first image's number
 // (a letter's image = font + table value - 1): text_draw_glyph(font, character - 0x20, x, y) and the rich text's
@@ -41,29 +42,28 @@ const core::lang::glyphs::Sites kGlyphSites{kDrawGlyph, kRichDrawGlyph, kTextWid
 // order; only the fonts' switches.
 
 // The fonts: China_Fonts groups 1 .. 0x1d, a font's number being image_get_id(0x1e00 + group) (__thiscall, this =
-// the image manager 0x1c42130, ret 4; the game's own calls for its fonts, e.g. 0x1e1c). Which pairs each has the
-// other way round, judged by the accents' shapes: the circumflex is the image whose accent rises to a point in the
-// middle. In the small groups (9, 0xb, 0xc, 0xe, 0x11) and the ones whose accents are thick (0x16 .. 0x1d) the
-// accents are read pixel by pixel; groups 0xb and 0x11 have their lower case from one pair or by the same reading.
+// the image manager 0x1c42130, ret 4; the game's own calls for its fonts, e.g. 0x1e1c). Which images each has in
+// another order, judged by looking at every one of them and by the accents' pixels.
 constexpr DWORD kImageGetId = 0x408170, kImages = 0x1c42130;
 using ImageGetId_fn = int(__thiscall *)(void *images, int id);
-using core::lang::glyphs::kCapitalE;
-using core::lang::glyphs::kCapitalO;
-using core::lang::glyphs::kLower;
 constexpr int kGroups = 0x1d;
-constexpr unsigned L = kLower, E = kCapitalE, O = kCapitalO;
+constexpr unsigned L = core::lang::glyphs::kLower, E = core::lang::glyphs::kCapitalE, O = core::lang::glyphs::kCapitalO,
+                   P = core::lang::glyphs::kPlainE, D = core::lang::glyphs::kDark,
+                   B = core::lang::glyphs::kEdged, S = core::lang::glyphs::kShortCapitals;
 constexpr unsigned kFontSwitches[kGroups + 1] = {
-    0,         // 0: not a font
-    L | E, 0, L | E, 0, L, 0, L | E, L | E, L | E, L, L | E, L | E | O, L | E | O, L | E | O, L | E | O, // 1 .. 0xf
-    0, L, L | O, L | O, L | O, L | O, L | O, L | O, L | O, L | O, L | O, L | O, L | O, L | O,             // 0x10 .. 0x1d
+    0,                                                                   // 0: not a font
+    L | E, D, L | E, 0, L, D, L | E | D, L | E, L | E | D, L, L | E | D, // 1 .. 0xb
+    L | E | O, L | E | O, L | E | O, L | E | O, 0, L | E | O | P,        // 0xc .. 0x11
+    L | O | B, L | O | B, L | O | B | S, L | O | B | S, L | O | B, L | O | B, // 0x12 .. 0x17
+    L | O | B | S, L | O | B | S, L | O | B, L | O | B, L | O | B, L | O | B, // 0x18 .. 0x1d
 };
 
-unsigned FontSwitches(int font)
+// Which group a font is, -1: none.
+int FontNumber(int font)
 {
     static int ids[kGroups + 1] = {};
     static bool haveIds = false;
-    static int lastFont = -1;
-    static unsigned last = 0;
+    static int lastFont = -1, last = -1;
     if (font == lastFont && haveIds) {
         return last;
     }
@@ -74,16 +74,23 @@ unsigned FontSwitches(int font)
         }
         haveIds = ids[1] > 0;
     }
-    unsigned s = 0;
+    int number = -1;
     for (int g = 1; g <= kGroups; ++g) {
         if (ids[g] == font) {
-            s = kFontSwitches[g];
+            number = g;
             break;
         }
     }
     lastFont = font;
-    last = s;
-    return s;
+    last = number;
+    return number;
+}
+
+// ... as core/lang/glyphs.h counts them: 0: none.
+int FontGroup(int font)
+{
+    const int g = FontNumber(font);
+    return g < 0 ? 0 : g;
 }
 
 // The heights, as text_draw_glyph and rich_text_draw_glyph read them (disassembly 0x5287e1 .. 0x528828 and
@@ -92,14 +99,12 @@ unsigned FontSwitches(int font)
 // text_line_height 0x10c72c8 (text_draw sets it for the font), rich_text_draw_glyph's 11; no characters with a
 // fixed lift.
 constexpr DWORD kImageGet = 0x408100;
-using ImageGet_fn = const unsigned char *(__thiscall *)(void *images, int image);
+using ImageGet_fn = unsigned char *(__thiscall *)(void *images, int image);
 const Var<int> kLineHeight{0x10c72c8};
 
-int ImageHeight(int image)
+unsigned char *ImageEntry(int image)
 {
-    const unsigned char *entry =
-        Function<ImageGet_fn>(Site{"image_get", kImageGet, {}})(core::site::At<void>(kImages), image);
-    return entry ? *reinterpret_cast<const short *>(entry + 0x16) : -1;
+    return Function<ImageGet_fn>(Site{"image_get", kImageGet, {}})(core::site::At<void>(kImages), image);
 }
 
 int DrawLineHeight()
@@ -131,10 +136,36 @@ const core::lang::glyphs::FontFile kEnglishFonts[] = {
 };
 
 const core::lang::glyphs::Game kGlyphGame{
-    kGlyphMap, nullptr, 0, &FontSwitches,
-    core::lang::glyphs::Heights{&ImageHeight, &DrawLineHeight, 11, nullptr, 0},
+    kGlyphMap, nullptr, 0, core::lang::glyphs::Fonts{kFontSwitches, kGroups + 1, &FontGroup},
+    core::lang::glyphs::Heights{&ImageEntry, &DrawLineHeight, 11, nullptr, 0},
     core::lang::glyphs::English{kEnglishFonts, static_cast<int>(sizeof(kEnglishFonts) / sizeof(kEnglishFonts[0])),
                                 kEnglishTable}};
+
+// The fonts for texts in a language's own font (core/lang/font_text.h). 1 .. 0x11 are Zeus's (1: a mask in the caller's
+// color; dark letters with a light edge: 2, 6, 7, 9, 0xb); the game's own from 0x12 are light with a soft shadow. The side
+// panel's titles 0x1c and 0x1d are between the others and the large ones.
+using core::lang::cjk::Level;
+using core::lang::font_text::GameFont;
+using core::lang::font_text::Main;
+constexpr GameFont kFonts[kGroups + 1] = {
+    {Level::Normal, Main::Lighter, 6, 0}, {Level::Side, Main::Mask, 4, 0}, {Level::Normal, Main::Darker, 6, 0}, // 0
+    {Level::Normal, Main::Lighter, 6, 0}, {Level::Normal, Main::Lighter, 6, 0}, {Level::Normal, Main::Lighter, 6, 0}, // 3
+    {Level::Normal, Main::Darker, 6, 0}, {Level::Title, Main::Darker, 8, 0, 1}, {Level::Title, Main::Lighter, 8, 0, 1}, // 6
+    {Level::Side, Main::Darker, 6, 0}, {Level::Normal, Main::Lighter, 6, 0}, {Level::Side, Main::Darker, 6, 0}, // 9
+    {Level::Side, Main::Lighter, 6, 0}, {Level::Side, Main::Lighter, 6, 0}, {Level::Side, Main::Lighter, 6, 0}, // 0xc
+    {Level::Side, Main::Lighter, 6, 0}, {Level::Normal, Main::Lighter, 6, 0}, {Level::Side, Main::Lighter, 4, 2}, // 0xf
+    {Level::Title, Main::Soft, 6, 0}, {Level::Title, Main::Soft, 6, 0}, {Level::Normal, Main::Soft, 6, 0}, // 0x12
+    {Level::Normal, Main::Soft, 6, 0}, {Level::Side, Main::Soft, 6, 0}, {Level::Side, Main::Soft, 6, 0}, // 0x15
+    {Level::Normal, Main::Soft, 6, 0}, {Level::Normal, Main::Soft, 6, 0}, {Level::Side, Main::Soft, 6, 0}, // 0x18
+    {Level::Side, Main::Soft, 6, 0}, {Level::Text, Main::Soft, 6, 0}, {Level::Text, Main::Soft, 6, 0}, // 0x1b
+};
+// text_draw 0x528430, __cdecl (text, x, y, font, color, flag): returns 0; a flag that is not 0 only calls a function that
+// does nothing (0x40fc20). Its variables and those of the letters' drawing: 0x10c72c8 .. 0x10c7400 (the clip at
+// 0x10c7318; the pen 0x10c73d8, the characters 0x10c73e4; how a mask is drawn 0x10c72d8, 0x10c72e0, 0x10c72dc).
+const Site kTextDraw{"text_draw", 0x528430, {0x51, 0x8a, 0x44, 0x24, 0x1c, 0x84, 0xc0, 0x74}};
+const core::lang::font_text::Game kFontGame{kTextDraw, kTextWidth, &FontNumber, kFonts,    kGroups + 1,
+                                            0x10c72c8, 0x138,      0x10c7318,   0x1156df8, 0x10de000,   0x1156ddc,
+                                            0x10c73d8, 0x10c73e4,  0x10c72d8,   0x10c72e0, 0x10c72dc};
 
 // The texts that are names to the game: 9: its window's title, by which it finds itself already running, the name a new
 // player starts with (a folder's name later), names of files, web addresses; 53: the autosaves; 95: the fields of a
@@ -151,12 +182,22 @@ void RegisterSettings()
 
 void Attach()
 {
+    core::lang::UseLetters(core::lang::glyphs::Prepare(kGlyphSites, kGlyphGame));
+    core::lang::font_text::Offer(kFontGame); // before a language with fonts of its own is read
     core::lang::hooks::Attach(kLangLoad, kKeyedLoad, kGameFiles);
 }
 
 void AttachGlyphs()
 {
     core::lang::glyphs::Attach(kGlyphSites, kGlyphGame);
+    if (!core::lang::font_text::Attach(core::lang::FontsNamed())) {
+        core::lang::FontsFailed();
+    }
+}
+
+const core::lang::font_text::Game &FontGame()
+{
+    return kFontGame;
 }
 
 const core::lang::glyphs::English &GlyphEnglish()

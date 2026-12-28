@@ -14,7 +14,7 @@
 // a key's later line replaces an earlier one, also one in the file read before.
 //
 // A translation that does not fit is not shown at all, the English is: made from another English text, other {values}
-// than the English, a letter the game's fonts do not have, not UTF-8, too long, empty. A translation is never a format
+// than the English, a letter the game's fonts do not have (in a language without fonts of its own), not UTF-8, too long, empty. A translation is never a format
 // string of the C library: its only special parts are the {values}, and Str does not turn into a const char * by itself.
 //
 // Everything but loading is in this header, so a file that only holds texts needs nothing else linked.
@@ -131,8 +131,8 @@ enum class LineKind { Skipped, Text, NotUnderstood }; // Skipped: blank or a com
 LineKind ReadLine(std::string_view line, Line *out);
 
 // Whether the game's fonts can show the text: every character is in Windows-1252 and has an image in the game's letter
-// table (character - 0x20 -> the number of its image, 0: none; nullptr: only Windows-1252 is asked), or is a space or a
-// new line. The {values} are not looked at. A no-break space the fonts do not have becomes a plain one. missing: the first character they do not have.
+// table (character - 0x20 -> the number of its image, 0: none; or a list of our own made like it, core/lang/pack.h
+// UseLetters; nullptr: only Windows-1252 is asked), or is a space or a new line. The {values} are not looked at. A no-break space the fonts do not have becomes a plain one. missing: the first character they do not have.
 bool Showable(std::string *text, const unsigned char *letters, char32_t *missing);
 
 // The longest translation, in bytes.
@@ -144,14 +144,20 @@ struct StringFile {
 };
 
 // The strings of these files (a later file's line replaces an earlier one's), not in use yet; logs how many of each file
-// are usable and why others are not. Never freed.
+// are usable and why others are not. Never freed. ownFont: the language has fonts, for the texts with a character that
+// Windows-1252 does not have; the others are drawn in the game's.
 struct Table;
-const Table *ReadStrings(const std::vector<StringFile> &files, const unsigned char *letters);
+const Table *ReadStrings(const std::vector<StringFile> &files, const unsigned char *letters, bool ownFont = false);
 int Count(const Table *table); // how many texts it has
 // The strings from now on (nullptr: English). Texts handed out before stay valid.
 void UseTable(const Table *table);
 void UseStrings(const std::vector<StringFile> &files, const unsigned char *letters); // both
 void UseEnglish();
+// The English of a translation as it is shown, when it was asked for before and has nothing put in; else nullptr. For a
+// language whose font was lost.
+const char *EnglishOf(std::string_view shown);
+// For the translator: a text of a language that had to be cut on the screen, logged once (at most 100 of a language).
+void NoteCut(std::string_view text, int width);
 
 // For looking at the windows without a translation (kPretendVariable, core/lang/pack.h): every text of ours as "\u00bf",
 // the English, letters that make each of its lines `longer` percent longer, "\u00a1". A text on the screen without the two

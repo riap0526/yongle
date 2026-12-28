@@ -160,7 +160,7 @@ macro(game_add_tests)
         src/games/emperor/preview_colors.cpp src/core/display/preview_colors.cpp
         src/games/emperor/zoom.cpp src/games/emperor/player_city.cpp src/games/emperor/game_load.cpp src/core/display/city_zoom.cpp
         src/games/emperor/city_picture.cpp src/games/emperor/notice.cpp src/games/emperor/keys.cpp src/core/input/keys.cpp
-        src/games/emperor/language.cpp src/games/emperor/language_change.cpp src/games/emperor/language_texts.cpp src/core/options/language_check.cpp src/core/lang/check.cpp src/core/lang/change.cpp src/core/lang/originals.cpp src/core/lang/hooks.cpp src/core/lang/setting.cpp src/core/options/language_row.cpp src/core/options/credits_page.cpp src/core/lang/pack.cpp src/core/lang/eng_check.cpp src/core/lang/glyphs.cpp
+        src/games/emperor/language.cpp src/games/emperor/language_change.cpp src/games/emperor/language_texts.cpp src/core/options/language_check.cpp src/core/lang/check.cpp src/core/lang/change.cpp src/core/lang/originals.cpp src/core/lang/hooks.cpp src/core/lang/setting.cpp src/core/options/language_row.cpp src/core/options/credits_page.cpp src/core/lang/pack.cpp src/core/lang/game_texts.cpp src/core/lang/eng_check.cpp src/core/lang/glyphs.cpp src/core/lang/made_letters.cpp
         src/core/ui/notice.cpp src/core/ui/notice_text.cpp src/core/diag/state_line.cpp
         src/core/display/city_strips.cpp
         src/core/capture/big_picture.cpp

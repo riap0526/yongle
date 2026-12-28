@@ -91,7 +91,7 @@ volatile int &Int(DWORD address)
 std::string Lang(int group, int index) // UTF-8
 {
     const char *s = Function<Lang_fn>(kLangString)(group, index);
-    return core::lang::FromGame(s ? s : "");
+    return core::lang::FromGameFile(s ? s : "");
 }
 
 int Speed(int which)

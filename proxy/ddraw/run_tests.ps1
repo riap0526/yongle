@@ -37,9 +37,15 @@
 #   test_display_dialog core/options/display_dialog: the Display options dialog on a fake game layer (scale steps,
 #               what it draws, its buttons, Cancel / OK / closed without OK) (no DLL; writes and removes engine.ini)
 #   test_ini   core/settings/ini_text: changing values in the ini, keeping everything else (no DLL)
+#   test_game_texts core/lang/game_texts: the game's own texts out of a language's files in lines (writes
+#              test_game_texts.log, makes and removes test_game_texts_tmp\)
 #   test_lang  core/lang: the language folder's file checks, pack.ini, the choice of a folder, the redirection; our own
 #              texts and their translations, the conversion to and from the game's bytes (no DLL; writes
 #              test_lang.log, makes and removes test_lang_tmp\)
+#   test_made_letters core/lang/made_letters: the letters a font has no image of, put together from a small font's images;
+#              an image missing, images of anything (no DLL, no files)
+#   test_layout_table core/hook/layout_table: numbers of made-up code changed for a language and back, windows that
+#              grow, bytes that are not the known ones, numbers with no room (no DLL; writes test_layout_table.log)
 #   test_lang_check core/lang/check and core/options/language_check: the check of a language for whoever makes it: the
 #              report, the files to go on with, what does not fit in the windows, where it is written (no DLL; writes
 #              test_lang_check.log, makes and removes test_lang_check_tmp\)
@@ -47,6 +53,10 @@
 #              tables and outlines that do not fit), the pictures and the cache, the line the letters stand on,
 #              widths, line breaks, links, drawing, the language's four fonts and an error (no DLL; writes
 #              test_cjk.log, makes and removes test_cjk_tmp\)
+#   test_font_text core/lang/font_text: texts in a language's own font through the game's two text functions, on a small
+#              game made here: the place, the colors, the clip, what cannot be drawn, an error; a language folder with
+#              fonts; how a text without blanks is broken and cut (no DLL; writes test_font_text.log, makes and
+#              removes test_font_text_tmp\)
 #   test_settings the settings model: load, requests, callbacks, saving (no DLL; rewrites the ini next to it,
 #               which is put back to the default at the end)
 #   test_scroll core/scroll: cruise speed, easing, stop (no DLL; ~4 s)
@@ -341,8 +351,12 @@ Run 'test_save_minimap' 'emulated' @()
 Run 'test_display_dialog' 'emulated' @()
 Run 'test_ini' 'emulated' @()
 Run 'test_lang' 'emulated' @()
+Run 'test_made_letters' 'emulated' @()
+Run 'test_game_texts' 'emulated' @()
+Run 'test_layout_table' 'emulated' @()
 Run 'test_lang_check' 'emulated' @()
 Run 'test_cjk' 'emulated' @()
+Run 'test_font_text' 'emulated' @()
 Run 'test_settings' 'emulated' @()
 Run 'test_scroll' 'emulated' @()
 Run 'test_camera' 'emulated' @()

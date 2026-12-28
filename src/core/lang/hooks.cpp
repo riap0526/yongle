@@ -2,6 +2,7 @@
 #include "core/lang/hooks.h"
 
 #include "core/diag/guard.h"
+#include "core/lang/game_texts.h"
 #include "core/lang/originals.h"
 #include "core/lang/setting.h"
 #include "core/log.h"
@@ -66,7 +67,7 @@ void Choose(Names *n)
         n->out[1] = n->in[1];
         n->gaps = false;
     }
-    g_given = g_given || n->out[0] != n->in[0] || n->out[1] != n->in[1];
+    g_given = g_given || n->out[0] != n->in[0] || n->out[1] != n->in[1] || (game_texts::Supported() && !Current().empty());
 }
 
 void *CallKeyed(void *self, const char *file, const void *names)
@@ -97,6 +98,12 @@ int __cdecl LangLoad_detour(const char *text, const char *messages)
     if (n.out[0] != n.in[0]) { // also when only the texts were read: the game has them then
         originals::Keep(n.in[0]);
     }
+    else {
+        game_texts::Texts(n.in[0]);
+    }
+    if (n.out[1] == n.in[1]) {
+        game_texts::Messages(n.in[1]);
+    }
     return r;
 }
 
@@ -105,8 +112,12 @@ void *__fastcall KeyedLoad_detour(void *self, void *, const char *file, const vo
 {
     Names n{{file, nullptr}, {file, nullptr}, false};
     Choose(&n);
-    if (n.out[0] == file || LoadEvents(self, n.out[0], file, n.gaps, names)) {
-        return n.out[0] == file ? CallKeyed(self, file, names) : self;
+    if (n.out[0] == file) {
+        LoadEvents(self, nullptr, file, false, names);
+        return self;
+    }
+    if (LoadEvents(self, n.out[0], file, n.gaps, names)) {
+        return self;
     }
     core_log("language: the event messages could not be loaded; the English ones");
     return CallKeyed(self, file, names);
@@ -127,6 +138,10 @@ bool LoadEvents(void *events, const char *language, const char *english, bool ga
     Events &e = *static_cast<Events *>(events);
     if (!language) {
         CallKeyed(events, english, names);
+        if (Loaded(e)) {
+            game_texts::Events(english, static_cast<const game_texts::EventName *>(names), e.sentences, e.count);
+            game_texts::PutRight(static_cast<const game_texts::EventName *>(names), e.sentences, e.count);
+        }
         return Loaded(e);
     }
     Events other{};
@@ -146,6 +161,7 @@ bool LoadEvents(void *events, const char *language, const char *english, bool ga
             e.sentences[i] = other.sentences[i];
         }
     }
+    game_texts::PutRight(static_cast<const game_texts::EventName *>(names), e.sentences, e.count);
     return true;
 }
 
@@ -193,8 +209,8 @@ void Attach(const Site &langLoad, const Site &keyedLoad, const GameFiles &files)
         Use(nullptr);
         return;
     }
-    if (g_languages == 0) {
-        return; // no language to choose: no hooks
+    if (g_languages == 0 && !game_texts::PutsRight()) {
+        return; // no language to choose and nothing to put right: no hooks
     }
     if (langOk && !core::site::Install(langLoad, &LangLoad_detour, o_langLoad)) {
         core_log("language: %s could not be hooked; the game's English interface and message texts", langLoad.name);

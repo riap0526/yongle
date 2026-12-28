@@ -33,15 +33,29 @@ enum class Codes {
 
 constexpr int kNoLink = -1;
 
+// The letters, digits and signs of ASCII as a game's font has them, for the ones that stand among the language's
+// characters: how far each goes on. 0: not from there (the font has none, or the character is one of the games' codes).
+struct LetterWidths {
+    static constexpr char32_t kFirst = 0x21, kEnd = 0x7F;
+    unsigned char of[kEnd - kFirst] = {};
+    int Of(char32_t c) const { return c >= kFirst && c < kEnd ? of[c - kFirst] : 0; }
+};
+
 struct Format {
     Face *face;   // never nullptr
     Codes codes;
     int atWidth;  // Codes::Plain: the width of '@'
     int tail;     // what the drawing has right of the last character's advance: the heavier stroke and the edge
+    const LetterWidths *letters = nullptr; // nullptr: all from the language's font
     // edgeX: the edge's shift to the side (draw.h Style).
     Format(Face *face, Codes codes, int edgeX, int atWidth)
         : face(face), codes(codes), atWidth(atWidth), tail((face->GetLook().bold ? 1 : 0) + (edgeX ? 1 : 0))
     {
+    }
+    int Advance(char32_t c) const
+    {
+        const int game = letters ? letters->Of(c) : 0;
+        return game ? game : face->Advance(c);
     }
 };
 
@@ -115,6 +129,10 @@ std::vector<LinkSpan> Links(std::string_view line, const Format &format, int lin
 
 // text when it fits in room, else as many of its characters as fit with an ellipsis after them ("": not even that).
 std::string Shorten(std::string_view text, int room, const Format &format);
+
+// The text with the accented letters of Western Europe that the font does not have as their plain ones: a name in a
+// Chinese sentence reads better so than with a box in it.
+std::string WithPlainLetters(std::string_view text, const Face &face);
 
 // Whether a line may break between two characters that stand next to each other (a ' ' counts as one).
 bool MayBreak(char32_t before, char32_t after);

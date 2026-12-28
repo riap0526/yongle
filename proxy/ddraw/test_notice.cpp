@@ -237,6 +237,37 @@ int main()
     Check(g_boxes.size() == 3 && g_boxes[2].text == "at once", "still on the city: the next text at once");
     Clear();
 
+    // A text in a language's own font that waits while the language changes.
+    const auto settle = [] {
+        g_shows = true;
+        for (int k = 0; k < notice::kSettleFrames; ++k) {
+            notice::OnFrame();
+        }
+    };
+    static const std::string two = "\xe5\x9c\x8b\xe5\x9c\x8b";
+    for (const bool changed : {false, true}) {
+        g_shows = false;
+        core::lang::g_drawnInOwnFont.store(true);
+        core::lang::g_lookup.store([](const core::lang::Str &) { return two.c_str(); });
+        notice::Post(notice::kPictureUnavailable, true);
+        notice::Post(two.c_str());
+        notice::Post((two + two).c_str());
+        notice::OnFrame();
+        core::lang::g_drawnInOwnFont.store(!changed);
+        core::lang::g_lookup.store(nullptr);
+        settle();
+        if (!changed) {
+            Check(g_boxes.size() == 2 && g_boxes[0].text == two && g_boxes[1].text == two + two,
+                  "a language's own font: the box gets the text as it is");
+        }
+        else {
+            Check(g_boxes.size() == 1 && g_boxes[0].text == notice::kPictureUnavailable.english && g_boxes[0].red,
+                  "... another language while it waited: the English, nothing without one");
+        }
+        core::lang::g_drawnInOwnFont.store(false);
+        Clear();
+    }
+
     // A screen without boxes in between: the count starts again.
     g_shows = false;
     notice::Post("twice", true);

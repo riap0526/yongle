@@ -49,6 +49,7 @@ struct GameFileFound {
     bool there = false;
     Verdict verdict{false, {}, {}};
     std::vector<std::string> changedNames;
+    std::string lines = {}; // the language's file with the same texts in lines ("text.txt"), when there is one
 };
 
 // A text that was longer than its place.

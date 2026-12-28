@@ -3,6 +3,7 @@
 #include "core/diag/guard.h"
 #include "core/display/tile_layout.h"
 #include "core/lang/convert.h"
+#include "core/lang/font_text.h"
 #include "core/log.h"
 #include "core/options/credits_page.h"
 #include "core/options/game_options.h"
@@ -186,9 +187,14 @@ public:
     // A file's name: its bytes as they are.
     void NameText(const char *t, int x, int y, co::Font f) override
     {
+        core::lang::font_text::OursNext();
         Function<TextDraw_fn>(kTextDraw)(t, ox + x, oy + y + kTextDown, FontId(f), 0, 0);
     }
-    int NameTextWidth(const char *t, co::Font f) override { return Function<TextWidth_fn>(kTextWidth)(t, FontId(f)); }
+    int NameTextWidth(const char *t, co::Font f) override
+    {
+        core::lang::font_text::OursNext();
+        return Function<TextWidth_fn>(kTextWidth)(t, FontId(f));
+    }
     void TipBox(int x, int y, int w, int h) override // tooltip_draw 0x50f9e9..0x50fa40
     {
         bool rgb565 = *kColourMode == 2;

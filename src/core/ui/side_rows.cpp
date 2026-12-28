@@ -1,9 +1,11 @@
 // The rows of information below the side panel's speed and pause (side_rows.h).
 #include "core/ui/side_rows.h"
 
+#include "core/lang/cjk/font_set.h"
 #include "core/options/fit.h"
 #include "core/options/menu_text.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace core::ui::side_rows {
@@ -150,8 +152,9 @@ Layout Choose(const Data &data, const Look &look, int width, int room, const Mea
     }
     steps.push_back(Top(data, true, nullptr));
     steps.push_back(Top(data, false, nullptr));
+    const int high = core::lang::cjk::LanguageHasFonts() ? std::max(look.pitch, kOwnFontPitch) : look.pitch;
     for (Items &s : steps) {
-        for (const int pitch : {look.pitch, look.lowPitch}) {
+        for (const int pitch : {high, look.lowPitch}) {
             int height = 0;
             if (!s.empty() && Fits(&s, look, pitch, width, room, measure, &height)) {
                 return Layout{s, pitch, height};

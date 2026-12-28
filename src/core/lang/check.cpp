@@ -353,13 +353,16 @@ std::vector<std::string> GameFiles(const Given &given)
     std::vector<std::string> out;
     for (const GameFileFound &f : given.gameFiles) {
         if (!f.there) {
-            out.push_back(f.name + ": not there; the English one is used.");
+            out.push_back(f.name + ": " + (given.info.gameFilesOk ? "not there; " : "") +
+                          (f.lines.empty() ? "the English one is used."
+                                           : "the texts in " + f.lines + " are used (ddraw_proxy.log says how many)."));
         }
         else if (!f.verdict.ok) {
-            out.push_back(f.name + ": NOT USED, the English one is: " + f.verdict.why + ".");
+            out.push_back(f.name + ": NOT USED, " +
+                          (f.lines.empty() ? "the English one is: " : "the texts in " + f.lines + " are: ") + f.verdict.why + ".");
         }
         else {
-            out.push_back(f.name + ": used.");
+            out.push_back(f.name + ": used" + (f.lines.empty() ? "." : ", and not the texts in " + f.lines + "."));
         }
         if (!f.verdict.missing.empty()) {
             out.push_back(f.name + ": " + std::to_string(f.verdict.missing.size()) +

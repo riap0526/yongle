@@ -5,8 +5,11 @@
 #pragma once
 
 #include "core/display/virtual_display.h"
+#include "core/diag/guard.h"
 #include "core/hook/site.h"
 #include "core/lang/change.h"
+#include "core/lang/font_text.h"
+#include "core/lang/game_texts.h"
 #include "core/lang/hooks.h"
 #include "core/lang/originals.h"
 #include "core/lang/pack.h"
@@ -20,6 +23,7 @@
 
 #include "credits_window.h"
 #include "draw_accents.h"
+#include "made_font.h"
 
 #include <algorithm>
 #include <atomic>
@@ -220,7 +224,7 @@ inline void *__fastcall KeyedLoad(void *self, void *, const char *file, const vo
 // last of 341 is the one a new emperor starts with).
 constexpr int kLastOfWindow = 17, kLastOfNames = 21;
 constexpr DWORD kStrings = 2 + 17 + 2 + 4 + 2 + 2 + (kLastOfNames + 1) + (kLastOfWindow + 1) + 3;
-inline std::string TextFile(const std::string &what, int pad)
+inline std::map<int, std::vector<std::string>> Groups(const std::string &what)
 {
     const std::string of = what.substr(what.find(':')); // ":" and the language
     std::vector<std::string> window;
@@ -233,7 +237,7 @@ inline std::string TextFile(const std::string &what, int pad)
         names.push_back("name " + std::to_string(i) + of);
     }
     names.push_back("-DONE-" + of);
-    const std::map<int, std::vector<std::string>> groups = {
+    return {
         {0, {what, "second"}},
         {9, {"title" + of, "", "b" + of, "c" + of, "d" + of, "Your Name Here" + of, "e" + of, "map" + of, "editor" + of,
              "demo" + of, "web" + of, of == ":fr" ? "no zero" + of : "", "n12" + of, "n13" + of, "n14" + of, "n15" + of, "n16" + of}},
@@ -244,6 +248,12 @@ inline std::string TextFile(const std::string &what, int pad)
         {197, names},
         {341, window},
         {342, {"Names" + of, "Olga" + of, "Vera" + of}}};
+}
+
+inline std::string TextFile(const std::string &what, int pad)
+{
+    const std::string of = what.substr(what.find(':'));
+    const std::map<int, std::vector<std::string>> groups = Groups(what);
     std::string s(0x1f5c, '\0'), texts(static_cast<size_t>(pad), ' ');
     std::memcpy(&s[0], "Test textfile", 13);
     const DWORD count = static_cast<DWORD>(groups.size());
@@ -279,20 +289,27 @@ inline const char *GameText(int group, int index)
     return p;
 }
 
+// A language with nothing but its texts in lines (core/lang/game_texts.h). Its files' start and index are the English ones':
+// the last letter of its name is the one of "en" (NotIn).
+constexpr const char *kLines = "ln";
+inline bool g_linesRun = false; // the game layer has them, and the cases below ran
+
 // The texts that are names to the game are the English ones, the others of their groups the language's. What is wrong, or
 // "". Emperor has more of them.
+// In a language in lines the text after an empty name is English too: the game finds that one for the name.
 inline std::string NamesNotIn(const std::string &lang)
 {
     const std::string more = std::strstr(g_world.game->text, "Emperor") ? "en" : lang;
+    const bool lines = lang == kLines, english = lang == "en" || lines; // the files' numbers of texts are the English ones'
     const struct {
         int group, index;
         std::string want;
     } rows[] = {{9, 0, "title:en"}, {9, 2, "b:" + lang}, {9, 4, "d:" + lang}, {9, 5, "Your Name Here:en"}, {9, 6, "e:" + lang},
                 {9, 7, "map:en"}, {9, 8, "editor:" + lang}, {9, 9, "demo:" + lang}, {9, 10, "web:en"},
                 {9, 11, "n12:en"}, // empty in English and nl, not in fr: what the game finds for it in the English file
-                {9, 12, "n12:" + more}, {9, 13, "n13:" + more}, {9, 14, "n14:" + more}, {9, 15, "n15:" + more},
+                {9, 12, "n12:" + (lines ? "en" : more)}, {9, 13, "n13:" + more}, {9, 14, "n14:" + more}, {9, 15, "n15:" + more},
                 {9, 16, "n16:" + more},
-                {9, 17, lang == "en" ? "Sparta:en" : "more"}, {53, 4, lang == "en" ? "Its_Title:en" : "more"}, // past their numbers
+                {9, 17, english ? "Sparta:" + lang : "more"}, {53, 4, english ? "Its_Title:en" : "more"}, // past their numbers
                 {53, 0, "autosave:en.sav"}, {53, 1, "replay:en.SAV"}, {53, 3, "last:en"},
                 {95, 0, "Its_Title:en"}, {95, 1, "Its_Introduction:en"}, {96, 0, "Template:en"}, {96, 1, "not found:" + lang},
                 {21, 1, "Athens:" + lang}, {197, 0, "Ivan:" + lang}, {197, 20, "name 20:" + lang},
@@ -359,6 +376,37 @@ inline void PutLanguage(const std::string &lang, int pad, int skipped)
         put(at + "pack.ini", "[pack]\nformat = 1\nname = " + lang + "\n");
         put(at + "common.txt", "test.language - = ours:" + lang + "\n");
     }
+}
+
+// The language in lines: every English text of the game with the language's name in the place of "en".
+inline void PutLines()
+{
+    const std::string at = Folder(kLines);
+    CreateDirectoryA(at.c_str(), nullptr);
+    g_kept.folders.push_back(at);
+    const auto put = [&at](const char *name, const std::string &data) {
+        Write(at + name, data);
+        g_kept.files.push_back(at + name);
+    };
+    const auto line = [](const std::string &key, const std::string &english) {
+        const size_t from = english.rfind(":en");
+        const std::string text = from == std::string::npos ? english : english.substr(0, from) + ":" + kLines + english.substr(from + 3);
+        return key + " " + core::lang::Fingerprint(english) + " = " + text + "\n";
+    };
+    std::string texts, events;
+    for (const auto &[group, all] : Groups("text:en")) {
+        for (size_t i = 0; i < all.size(); ++i) {
+            texts += line(std::to_string(group) + "." + std::to_string(i), all[i]);
+        }
+    }
+    for (const char *name : kNames) {
+        events += line(name, std::string(name) + ":en");
+    }
+    put("text.txt", texts);
+    put("mm.txt", line("0.title", "messages:en"));
+    put("eventmsg.txt", events);
+    put("pack.ini", "[pack]\nformat = 1\nname = ln\n");
+    put("common.txt", std::string("test.language - = ours:") + kLines + "\n");
 }
 
 inline void RemoveAll()
@@ -474,7 +522,9 @@ inline void Rebuilt()
 }
 
 // game: the game layer's; its two functions are LangLoad and KeyedLoad above by now. logged: whether text is in the log.
-inline void Run(const Game &real, const Detours &d, Check_fn check, bool (*logged)(const char *text))
+// fonts: the game layer's text functions, for a language with fonts of its own.
+inline void Run(const Game &real, const Detours &d, Check_fn check, bool (*logged)(const char *text),
+                const core::lang::font_text::Game &fonts)
 {
     static const Game game(real.files, real.text, real.messages, real.events, real.memory, real.names, &Ready, &Rebuilt);
     g_world.game = &game;
@@ -489,9 +539,24 @@ inline void Run(const Game &real, const Detours &d, Check_fn check, bool (*logge
         Write(Folder("zz") + real.files.files[i].name, "none of these");
     }
     DeleteFileA((Folder("zz") + "common.txt").c_str());
+    PutLanguage("zh", 7, -1); // with fonts of its own
+    made_font::Bytes font = made_font::MakeFile(made_font::MakeGlyphs());
+    made_font::FixSums(&font);
+    made_font::WriteFont((Folder("zh") + "a.ttf").c_str(), font);
+    g_kept.files.push_back(Folder("zh") + "a.ttf");
+    Write(Folder("zh") + "pack.ini", "[pack]\nformat = 1\nname = zh\nencoding = 1252\n[fonts]\nsmall = a.ttf\ntext = a.ttf\nlarge = a.ttf\n");
+    const bool lines = core::lang::game_texts::Supported();
+    if (lines) {
+        PutLines();
+        core::lang::game_texts::EventName *table = core::site::At<core::lang::game_texts::EventName>(real.memory.eventNames);
+        for (int i = 0; i <= kNameCount; ++i) {
+            table[i] = {i, i < kNameCount ? kNames[i] : nullptr};
+        }
+    }
+    core::lang::font_text::AttachForTest(&fonts);
     std::memset(core::site::At<char>(real.files.letters), 1, 224); // the game's fonts have every letter
     core::lang::setting::RegisterForTest(real.files, g_world.base);
-    check(core::lang::setting::Offered().size() == 3, "change: three languages offered");
+    check(core::lang::setting::Offered().size() == (lines ? 5u : 4u), "change: every language offered");
     const auto is = [check](const std::string &lang, int missing, const char *what) {
         const std::string wrong = NotIn(lang, missing);
         check(wrong.empty(), what);
@@ -612,6 +677,47 @@ inline void Run(const Game &real, const Detours &d, Check_fn check, bool (*logge
     }
     check(logged("language: English from now on"), "change: a failure: logged");
 
+    // The same with a language in lines: its texts are made from the English files, which the game loads then.
+    if (lines) {
+        Start(d, kLines);
+        is(kLines, -1, "lines: started in a language in lines");
+        check(!core::lang::SomeEnglish(), "lines: ... all of it");
+        for (int i = 0; i < real.files.count; ++i) {
+            if (std::strstr(real.files.files[i].name, "Editor")) {
+                d.langLoad(real.files.files[i].name, "");
+                check(std::strcmp(GameText(0, 0), "editor:en") == 0 && std::strcmp(GameText(21, 1), "Athens:en") == 0,
+                      "lines: the editor's text file: by the English of that one; the cities, which it would store, in English");
+                d.langLoad(game.text, "");
+                is(kLines, -1, "lines: leaving the editor");
+            }
+        }
+        g_linesRun = true;
+        const char *const waysOfLines[][2] = {{"english", kLines}, {kLines, "english"}, {kLines, "nl"}, {"nl", kLines}, {"fr", kLines}, {"zh", kLines}};
+        for (const auto &way : waysOfLines) {
+            const std::string from = way[0], to = way[1];
+            Start(d, from.c_str());
+            Choose(to.c_str());
+            Loop();
+            is(to == "english" ? "en" : to, -1, ("lines: " + from + " -> " + to).c_str());
+            d.langLoad(game.text, "");
+            is(to == "english" ? "en" : to, -1, "lines: ... and when the game loads its texts again");
+            for (int f = 1; f < static_cast<int>(Fail::kCount); ++f) {
+                for (int times : {1, 99}) {
+                    Start(d, from.c_str());
+                    g_world.fail = static_cast<Fail>(f);
+                    g_world.failures = times;
+                    Choose(to.c_str());
+                    Loop();
+                    const std::string now = from == "english" || (times == 1 && to != "english") ? "en" : from;
+                    char what[160];
+                    std::snprintf(what, sizeof(what), "lines: %s -> %s, %s, %s: all %s", from.c_str(), to.c_str(), names[f],
+                                  times == 1 ? "once" : "always", now.c_str());
+                    is(now, missing(now), what);
+                }
+            }
+        }
+    }
+
     // The language is gone, or cannot be read: nothing changes.
     Start(d, "nl");
     MoveFileA((Folder("fr") + "pack.ini").c_str(), (Folder("fr") + "pack.off").c_str());
@@ -624,7 +730,7 @@ inline void Run(const Game &real, const Detours &d, Check_fn check, bool (*logge
 
     // An error while the language is read: the same, and no change after it in this run.
     const core::lang::GameFiles bad(real.files.game, real.files.files, real.files.count,
-                                    16 - core::site::g_imageShift);
+                                    16 - core::site::g_imageShift, real.files.utf8);
     const Game unreadable(bad, real.text, real.messages, real.events, real.memory, real.names, &Ready, &Rebuilt);
     Start(d, "nl");
     core::lang::change::AttachForTest(unreadable, g_world.base.c_str());
@@ -688,6 +794,68 @@ inline void Run(const Game &real, const Detours &d, Check_fn check, bool (*logge
     Loop();
     check(!core::options::fit::On(), "change: ... and not in English again");
     Write(Folder("nl") + "common.txt", "test.language - = ours:nl\n");
+
+    // A language with fonts of its own: they come and go with its texts.
+    namespace cjk = core::lang::cjk;
+    const auto hasFonts = [] { return cjk::FontOf(cjk::Level::Side) != nullptr; };
+    core::diag::Feature &fontFeature = cjk::FontFeature();
+    Choose("zh");
+    check(!hasFonts(), "fonts: chosen: not at once");
+    Loop();
+    is("zh", -1, "fonts: a language with fonts of its own");
+    check(hasFonts(), "fonts: ... and its fonts");
+    Choose("nl");
+    Loop();
+    check(NotIn("nl").empty() && !hasFonts(), "fonts: another language: none");
+    for (const Fail f : {Fail::NoText, Fail::FaultMessages, Fail::EventsFault}) {
+        Start(d, "zh");
+        g_world.fail = f;
+        g_world.failures = 99;
+        Choose("nl");
+        Loop();
+        check(NotIn("zh").empty() && hasFonts(), "fonts: another language that fails: they stay with their texts");
+        Start(d, "nl");
+        g_world.fail = f;
+        g_world.failures = 99;
+        Choose("zh");
+        Loop();
+        check(NotIn("nl").empty() && !hasFonts(), "fonts: the change to it fails: neither its texts nor its fonts");
+    }
+    // An error in them: English at the next pass that allows it, once.
+    Start(d, "zh");
+    core::diag::Disable(fontFeature, "the test");
+    g_world.ready = false;
+    Loop();
+    check(NotIn("zh").empty(), "fonts: an error while a window is open: nothing changed yet");
+    g_world.ready = true;
+    Loop();
+    is("en", -1, "fonts: an error: everything in English");
+    check(Setting() == "english" && g_world.rebuilt == 1 && logged("its fonts had an error"), "fonts: ... the setting too, logged");
+    Loop();
+    check(g_world.rebuilt == 1, "fonts: ... once");
+    Choose("zh");
+    Loop();
+    check(NotIn("en").empty() && Setting() == "english", "fonts: ... it cannot be chosen again in this run");
+    fontFeature.off = false;
+    Start(d, "zh");
+    core::diag::Disable(fontFeature, "the test");
+    g_world.fail = Fail::NoText;
+    g_world.failures = 99;
+    Loop();
+    Loop();
+    check(core::lang::Current().empty() && core::lang::Tr(kOurs) == std::string("ours:en") && g_world.rebuilt == 1 &&
+              Setting() == "english",
+          "fonts: an error, and the English files cannot be loaded: our own texts at least, once");
+    fontFeature.off = false;
+    // ... and another language is chosen before the window is closed: that one.
+    Start(d, "zh");
+    core::diag::Disable(fontFeature, "the test");
+    Choose("nl");
+    Loop();
+    Loop();
+    check(NotIn("nl").empty() && Setting() == "nl" && g_world.rebuilt == 1, "fonts: an error, another language is chosen: that one");
+    fontFeature.off = false;
+    Start(d, "english");
 
     // A folder that looks usable and has nothing that is: not used, nothing loaded.
     g_world.opened.clear();

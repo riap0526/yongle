@@ -49,4 +49,10 @@ std::vector<std::string> KeyedNames(const std::string &english);
 // - none of the names.
 Verdict CheckKeyed(const std::string &lang, const std::string &english);
 
+// Where the strings start in the two kinds of file with an index.
+constexpr unsigned kTextStrings = 0x1f5c, kMessageStrings = 0x13898;
+// A file that is meant to be UTF-8, from byte `from` on: ok (the verdict it had) when every character is whole. One saved
+// in another encoding would show as boxes all through the game.
+Verdict CheckUtf8(const std::string &lang, unsigned from, Verdict ok);
+
 } // namespace core::lang

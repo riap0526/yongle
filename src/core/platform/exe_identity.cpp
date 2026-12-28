@@ -2,6 +2,7 @@
 #include "core/platform/exe_identity.h"
 
 #include "core/game.h"
+#include "core/lang/cjk/utf8.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/output/sdl_output.h"
@@ -131,7 +132,11 @@ void TellUntested()
                                                         "some features may not work."};
     const char *const target =
         game->exe_label_key ? core::lang::Tr(core::lang::Str(game->exe_label_key, game->exe_label)) : game->exe_label;
-    core::output::SetNoticeFromFirstFrame(core::lang::Format(notice, g_untested, game->product, target).c_str(), 20000);
+    std::string shown = core::lang::Format(notice, g_untested, game->product, target);
+    if (core::lang::cjk::Classify(shown) == core::lang::cjk::Kind::NeedsFont) { // letters the output's line does not have
+        shown = core::lang::FormatPattern(notice.english, g_untested, game->product, game->exe_label);
+    }
+    core::output::SetNoticeFromFirstFrame(shown.c_str(), 20000);
 }
 
 bool Tested()

@@ -2,12 +2,20 @@
 #include "core/lang/cjk/font_set.h"
 
 #include "core/diag/guard.h"
+#include "core/lang/cjk/utf8.h"
 #include "core/log.h"
 
+#include <algorithm>
+#include <iterator>
 #include <memory>
 #include <vector>
 
 namespace core::lang::cjk {
+
+struct FontSet {
+    Face *faces[kLevels];
+};
+
 namespace {
 
 constexpr size_t kMaxSetBytes = 64u * 1024 * 1024; // of one language's files
@@ -19,7 +27,8 @@ struct Loaded {
 };
 
 std::vector<std::unique_ptr<Loaded>> g_loaded; // every font file loaded so far
-Face *g_inUse[kLevels] = {};
+std::vector<std::unique_ptr<FontSet>> g_sets;
+const FontSet *g_inUse = nullptr, *g_spare = nullptr;
 unsigned g_changes = 0;
 
 Loaded *FindOrRead(const std::string &path, std::string *why)
@@ -56,7 +65,7 @@ Look LevelLook(Level level)
     return {24, true, true};
 }
 
-bool UseFonts(const std::string &folder, const FontNames &names)
+const FontSet *LoadFonts(const std::string &folder, const FontNames &names)
 {
     const std::string *files[kLevels] = {&names.side, &names.normal, &names.text, &names.title};
     Face *faces[kLevels] = {};
@@ -100,31 +109,74 @@ bool UseFonts(const std::string &folder, const FontNames &names)
             core_log("language font: %d px, %s: %s; this language's fonts are not used", look.px,
                      files[i]->empty() ? "(none)" : files[i]->c_str(), why.c_str());
             g_loaded.resize(before); // what this call read is in nobody's hands yet
-            return false;
+            return nullptr;
+        }
+    }
+    for (const auto &s : g_sets) {
+        if (std::equal(std::begin(faces), std::end(faces), std::begin(s->faces))) {
+            return s.get(); // loaded before
         }
     }
     for (int i = 0; i < kLevels; ++i) {
-        g_inUse[i] = faces[i];
         const Band &b = faces[i]->Rows();
         core_log("language font: %d px: %s%s, rows %d..%d", LevelLook(static_cast<Level>(i)).px,
                  files[i]->empty() ? names.side.c_str() : files[i]->c_str(),
                  files[i]->empty() ? " (no font of its own)" : "", b.top, b.end);
     }
+    auto set = std::make_unique<FontSet>();
+    std::copy(std::begin(faces), std::end(faces), std::begin(set->faces));
+    g_sets.push_back(std::move(set));
+    return g_sets.back().get();
+}
+
+void UseSet(const FontSet *fonts)
+{
+    g_inUse = fonts;
     ++g_changes;
-    return true;
+}
+
+void UseSpare(const FontSet *fonts)
+{
+    g_spare = fonts;
+    ++g_changes;
+}
+
+bool UseFonts(const std::string &folder, const FontNames &names)
+{
+    const FontSet *fonts = LoadFonts(folder, names);
+    if (fonts) {
+        UseSet(fonts);
+    }
+    return fonts != nullptr;
 }
 
 void UseNoFonts()
 {
-    for (Face *&f : g_inUse) {
-        f = nullptr;
-    }
-    ++g_changes;
+    UseSet(nullptr);
 }
 
 Face *FontOf(Level level)
 {
-    return core::diag::Enabled(FontFeature()) ? g_inUse[static_cast<int>(level)] : nullptr;
+    const FontSet *fonts = g_inUse ? g_inUse : g_spare;
+    return fonts && core::diag::Enabled(FontFeature()) ? fonts->faces[static_cast<int>(level)] : nullptr;
+}
+
+bool LanguageHasFonts()
+{
+    return g_inUse && core::diag::Enabled(FontFeature());
+}
+
+bool HasAll(Level level, std::string_view text)
+{
+    const Face *face = FontOf(level);
+    for (size_t at = 0; face && at < text.size();) {
+        const Decoded d = Decode(text, at);
+        if (!face->Has(d.character)) {
+            return false;
+        }
+        at += static_cast<size_t>(d.bytes);
+    }
+    return face != nullptr;
 }
 
 unsigned Changes()

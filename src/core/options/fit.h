@@ -2,9 +2,13 @@
 // nothing is measured or changed here. In a language a button is made wider for its label, a row of buttons that no longer
 // fits is made narrower again, and a text that has no room is cut with "...".
 //
+// A text that needs a language's own font (cjk::Kind::NeedsFont) has no blanks to break at: it may break after nearly every
+// character, and is cut with one sign for the three dots.
+//
 // Threads: the drawing thread (the game thread in the DLL).
 #pragma once
 
+#include "core/lang/cjk/text.h"
 #include "core/lang/cjk/utf8.h"
 #include "core/lang/strings.h"
 #include "core/options/window.h"
@@ -26,6 +30,64 @@ inline bool On()
            core::lang::g_folder.load(std::memory_order_acquire);
 }
 
+inline bool NeedsFont(const std::string &text)
+{
+    return core::lang::cjk::Classify(text) == core::lang::cjk::Kind::NeedsFont;
+}
+
+// A text with "..." after it, as its font has it.
+inline std::string Dotted(const std::string &text)
+{
+    return text + (NeedsFont(text) ? "\u2026" : "...");
+}
+
+// A text that needs a language's own font, in lines no wider than width (at least one character each); "\n" ends a line,
+// empty lines are left out. wide(text): its width as it is drawn. All lines are drawn in that font: one with letters of the
+// game's fonts only has cjk::kOwnFontMark at its end.
+template <typename Wide> std::vector<std::string> Lines(const std::string &text, int width, const Wide &wide)
+{
+    namespace cjk = core::lang::cjk;
+    std::vector<std::string> lines;
+    static_assert(cjk::kOwnFontMark == 0x200B);
+    const auto own = [](std::string line) { return NeedsFont(line) ? line : line + "\u200b"; };
+    const auto add = [&lines, &own](std::string line) {
+        while (!line.empty() && line.back() == ' ') {
+            line.pop_back();
+        }
+        if (!line.empty()) {
+            lines.push_back(own(std::move(line)));
+        }
+    };
+    size_t start = 0, breakAt = 0; // the line's first byte; where it may end (start: nowhere yet)
+    char32_t before = 0;
+    for (size_t at = 0; at < text.size();) {
+        const cjk::Decoded d = cjk::Decode(text, at);
+        const size_t next = at + static_cast<size_t>(d.bytes);
+        if (d.character == '\n' || (d.character == ' ' && at == start)) {
+            if (d.character == '\n') {
+                add(text.substr(start, at - start));
+            }
+            start = breakAt = at = next;
+            before = 0;
+            continue;
+        }
+        if (before && cjk::MayBreak(before, d.character)) {
+            breakAt = at;
+        }
+        if (at > start && d.character != ' ' && wide(own(text.substr(start, next - start))) > width) {
+            const size_t end = breakAt > start ? breakAt : at;
+            add(text.substr(start, end - start));
+            start = breakAt = at = end; // from there again: what was after the break is measured anew
+            before = 0;
+            continue;
+        }
+        before = d.character;
+        at = next;
+    }
+    add(text.substr(start));
+    return lines;
+}
+
 // The text cut to a width with "...", measured by wide(text). oneByte: a file's name, one byte a letter; else UTF-8.
 template <typename Wide> std::string Cut(const std::string &text, int width, const Wide &wide, bool oneByte = false)
 {
@@ -36,13 +98,16 @@ template <typename Wide> std::string Cut(const std::string &text, int width, con
     size_t fits = 0, over = text.size(); // halved between them: a language's text may be thousands of letters long
     while (over - fits > 1) {
         const size_t half = fits + (over - fits) / 2;
-        (wide(start(half) + "...") > width ? over : fits) = half;
+        (wide(oneByte ? start(half) + "..." : Dotted(start(half))) > width ? over : fits) = half;
     }
     std::string s = start(fits);
     while (!s.empty() && s.back() == ' ') {
         s.pop_back();
     }
-    return s + "...";
+    if (!oneByte) {
+        core::lang::NoteCut(text, width);
+    }
+    return oneByte ? s + "..." : Dotted(s);
 }
 
 // One of our texts as it is drawn in a width.

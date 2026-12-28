@@ -1,6 +1,8 @@
 // See eng_check.h.
 #include "core/lang/eng_check.h"
 
+#include "core/lang/cjk/utf8.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -12,10 +14,10 @@ namespace core::lang {
 namespace {
 
 constexpr size_t kTitle = 16;
-constexpr size_t kTextIndexEnd = 0x1f5c; // lang_load: the strings start here
+constexpr size_t kTextIndexEnd = kTextStrings; // lang_load: the strings start here
 constexpr size_t kTextIndex = 0x1c;      // 1000 entries of (offset, count)
 constexpr int kTextGroups = 1000;
-constexpr size_t kMessagesIndexEnd = 0x13898;
+constexpr size_t kMessagesIndexEnd = kMessageStrings;
 constexpr size_t kMessagesIndex = 0x18; // 1000 entries of 80 bytes
 constexpr int kMessages = 1000;
 constexpr size_t kMessageSize = 80;
@@ -229,6 +231,18 @@ Verdict CheckKeyed(const std::string &lang, const std::string &english)
         }
     }
     return v;
+}
+
+Verdict CheckUtf8(const std::string &lang, unsigned from, Verdict ok)
+{
+    for (size_t at = from; at < lang.size();) {
+        const cjk::Decoded d = cjk::Decode(lang, at);
+        if (d.character == cjk::kBadByte || d.character == cjk::kCutOff) {
+            return Bad("not UTF-8 (byte %ld)", static_cast<long>(at));
+        }
+        at += static_cast<size_t>(d.bytes);
+    }
+    return ok;
 }
 
 } // namespace core::lang

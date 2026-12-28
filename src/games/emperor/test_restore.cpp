@@ -5830,7 +5830,21 @@ void LanguageChange()
     d.langLoad = reinterpret_cast<decltype(d.langLoad)>(detours[0].detour);
     d.keyedLoad = reinterpret_cast<decltype(d.keyedLoad)>(detours[1].detour);
     const core::lang::change::Game &game = emperor::language_change::TheGame();
-    language_change::Run(game, d, &Check, &LogContains);
+    language_change::Run(game, d, &Check, &LogContains, emperor::language::FontGame());
+    // The game's own fonts (from group 0x12) have a soft shadow in their images, those it has from Zeus a plain edge.
+    const core::lang::font_text::Game &fonts = emperor::language::FontGame();
+    bool soft = fonts.count == 0x1e;
+    for (int i = 0; i < fonts.count; ++i) {
+        soft = soft && (fonts.fonts[i].main == core::lang::font_text::Main::Soft) == (i >= 0x12);
+    }
+    Check(soft, "language: which of the game's fonts have a soft shadow");
+    bool right = true; // of the two large ones from Zeus the first only
+    for (int i = 2; i < 0x12; ++i) {
+        const bool dark = i == 2 || i == 6 || i == 7 || i == 9 || i == 0xb;
+        right = right && fonts.fonts[i].main ==
+                             (dark ? core::lang::font_text::Main::Darker : core::lang::font_text::Main::Lighter);
+    }
+    Check(right, "language: which of the game's fonts are dark letters");
 
     // The game layer's own part: not while a question or a message is open; then the menus' widths, the boxes and the
     // whole screen again.
@@ -6014,6 +6028,16 @@ void AccentedLetters()
           "letters: group 0x16 (read pixel by pixel): Ô 122, Ê as the table 115");
     Check(charWidth(0x85, font(1)) == 6 && g_glyphSeen == 83, "letters: punctuation (…) as the game has it");
     Check(draw(5, 0xe0 - 0x20, 0, 0) == 9 && g_glyphSeen == 83, "letters: not one of the fonts: as the table");
+    // The four O and the three E of the capitals: Ó Ô Ò Ö are the table's 120 .. 123; É's 106 is a plain E in one font.
+    At<unsigned char>(aCharMap + 0xd3 - 0x20) = 120;
+    At<unsigned char>(aCharMap + 0xd6 - 0x20) = 123;
+    At<unsigned char>(aCharMap + 0xc9 - 0x20) = 106;
+    const auto number = [&](int c, int group) { return charWidth(c, font(group)) == 6 ? static_cast<int>(g_glyphSeen) : -1; };
+    Check(number(0xd6, 0x13) == 120 && number(0xd3, 0x13) == 121 && number(0xd4, 0x13) == 122 && number(0xd2, 0x13) == 123,
+          "letters: Ö Ó Ô Ò where they are the first to the fourth");
+    Check(number(0xd6, 2) == 123 && number(0xd3, 2) == 120 && number(0xd4, 2) == 121 && number(0xd2, 2) == 122,
+          "letters: ... and where they are as in the table");
+    Check(number(0xc9, 0x11) == 115 && number(0xca, 0x11) == 116 && number(0xc9, 2) == 106, "letters: É 115 in the font whose 106 has no accent");
     // The heights: every image 12 high but group 1's à (84 after its switch), 15;
     // text_line_height 11, a's image 1.
     *reinterpret_cast<short *>(g_glyphEntry[0] + 0x16) = 12;

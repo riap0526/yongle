@@ -308,11 +308,18 @@ void CheckUnusable()
     FindClose(h);
 }
 
-check::GameFileFound GameFileIn(const std::string &folder, const core::lang::GameFile &file)
+// whole: whether the language's whole files are used at all.
+check::GameFileFound GameFileIn(const std::string &folder, const core::lang::GameFile &file, bool whole)
 {
     check::GameFileFound out;
     out.name = file.name;
     std::string lang, english;
+    if (const char *lines = core::lang::LinesFile(file.kind); lines && ReadWhole(PathIn(folder, lines), &lang)) {
+        out.lines = lines;
+    }
+    if (!whole) {
+        return out;
+    }
     out.there = ReadWhole(PathIn(folder, file.name), &lang);
     if (!out.there) {
         return out;
@@ -415,8 +422,11 @@ void RunNow(void *p)
             file.there = ReadWhole(PathIn(folder, name), &file.text);
             given.ours.push_back(std::move(file));
         }
-        for (int i = 0; given.info.gameFilesOk && i < g_files->count; ++i) {
-            given.gameFiles.push_back(GameFileIn(folder, g_files->files[i]));
+        for (int i = 0; i < g_files->count; ++i) {
+            check::GameFileFound file = GameFileIn(folder, g_files->files[i], given.info.gameFilesOk);
+            if (given.info.gameFilesOk || !file.lines.empty()) {
+                given.gameFiles.push_back(std::move(file));
+            }
         }
         struct Measuring {
             Painter &real;

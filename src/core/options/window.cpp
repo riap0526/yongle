@@ -1128,6 +1128,9 @@ void Window::Scrollbar(Painter &p)
 
 std::vector<std::string> WrapText(Painter &p, const std::string &text, int maxW, Font f)
 {
+    if (fit::NeedsFont(text)) {
+        return fit::Lines(text, maxW, [&p, f](const std::string &s) { return p.TextWidth(s.c_str(), f); });
+    }
     std::vector<std::string> lines;
     std::string cur;
     size_t i = 0;

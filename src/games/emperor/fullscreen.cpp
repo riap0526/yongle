@@ -26,6 +26,7 @@
 #include "core/config.h"
 #include "core/display/framed_screens.h"
 #include "core/display/resolution_switch.h"
+#include "core/lang/glyphs.h"
 #include "core/log.h"
 #include "core/settings/settings.h"
 #include "games/emperor/scroll.h"
@@ -57,7 +58,7 @@ constexpr wchar_t kInterfacePack[] = L"DATA\\China_Interface.sg3"; // next to Em
 constexpr int kPanelFirst = 348; // group 0x20b in that pack
 constexpr int kInsetFirst = 492; // group 0x20c: the inset panel (inset_panel_draw_tiles 0x5bf080)
 constexpr wchar_t kFontPack[] = L"DATA\\China_Fonts.sg3";
-constexpr int kFontFirst = 3283; // group 0x1e15 of China_Fonts: the font inside the message box's inset panel
+constexpr int kFontFirst = 3283, kFontGroup = 0x15; // group 0x1e15 of China_Fonts: the font inside the message box's inset panel
 const BYTE *const kCharMap = reinterpret_cast<const BYTE *>(0x8549ac); // font_char_map: byte -> glyph (0: none)
 // The loading screen's block below the picture (mockup v5): parchment, the inset panel with the status line, parchment.
 constexpr int kGapAbove = 8, kInsetHeight = 40, kGapBelow = 8;
@@ -77,15 +78,41 @@ bool g_installed = false;
 struct Glyph {
     int w = 0, h = 0;
     std::vector<WORD> px;
+    bool placed = false; // `raise` is how many rows it starts above a plain letter's; else as the game does it
+    int raise = 0;
 };
 core::assets::Sg3Pack g_fonts;
 int g_fontsState = 0; // 0: not opened, 1: open, -1: failed
 Glyph g_glyphs[256];  // by glyph number (font_char_map), decoded on first use
 bool g_glyphTried[256];
 
+// A character from 0x80 as everywhere in the game (core/lang/glyphs.h), when that is in use.
+const Glyph *AccentedFor(BYTE c)
+{
+    static Glyph glyphs[128];
+    static bool tried[128];
+    Glyph &gl = glyphs[c - 0x80];
+    core::lang::made_letters::Picture p;
+    int up = 0;
+    if (!tried[c - 0x80] && core::lang::glyphs::Letter(kFontGroup, c, &p, &up)) {
+        tried[c - 0x80] = true;
+        gl.w = p.width;
+        gl.h = p.height;
+        gl.placed = true;
+        gl.raise = up;
+        for (const WORD v : p.pixels) {
+            gl.px.push_back(v == core::lang::made_letters::kNone ? framed::kTransparent : v);
+        }
+    }
+    return gl.w > 0 ? &gl : nullptr;
+}
+
 const Glyph *GlyphFor(BYTE c)
 {
-    const int g = kCharMap[c];
+    if (const Glyph *accented = c >= 0x80 ? AccentedFor(c) : nullptr) {
+        return accented;
+    }
+    const int g = c >= 0x80 ? core::lang::glyphs::GamesNumber(c, kCharMap[c]) : kCharMap[c];
     if (g == 0) {
         return nullptr;
     }
@@ -116,14 +143,20 @@ const Glyph *GlyphFor(BYTE c)
     return g_glyphs[g].w > 0 ? &g_glyphs[g] : nullptr;
 }
 
+bool IsSpace(BYTE c)
+{
+    return c == ' ' || c == 0xa0; // the no-break space too, as text_draw does it
+}
+
 // Draws the game's string (Windows-1252 bytes) centred in w x h at (x0, y0), as text_draw does it: a space advances
-// 6 px, a letter its width; glyphs hang from a common top, characters from 0x80 that are taller than the line are
-// raised by the difference (text_draw_glyph 0x5287c0). False when the font is not available.
+// 6 px, a letter its width; glyphs hang from a common top, characters from 0x80 start as far above it as Letter says, or
+// without that those taller than the line by the difference (text_draw_glyph 0x5287c0). False when the font is not
+// available.
 bool DrawGameText(Canvas &im, const char *text, int x0, int y0, int w, int h)
 {
     int width = 0, height = 0;
     for (const BYTE *c = reinterpret_cast<const BYTE *>(text); *c; ++c) {
-        if (*c == ' ') {
+        if (IsSpace(*c)) {
             width += kSpaceWidth;
         }
         else if (const Glyph *g = GlyphFor(*c)) {
@@ -137,11 +170,11 @@ bool DrawGameText(Canvas &im, const char *text, int x0, int y0, int w, int h)
     int x = x0 + (w - width) / 2;
     const int top = y0 + (h - height) / 2;
     for (const BYTE *c = reinterpret_cast<const BYTE *>(text); *c; ++c) {
-        if (*c == ' ') {
+        if (IsSpace(*c)) {
             x += kSpaceWidth;
         }
         else if (const Glyph *g = GlyphFor(*c)) {
-            const int raise = *c >= 0x80 && g->h > kLineHeight ? g->h - kLineHeight : 0;
+            const int raise = g->placed ? g->raise : *c >= 0x80 && g->h > kLineHeight ? g->h - kLineHeight : 0;
             im.Paste(g->px.data(), g->w, g->h, x, top - raise, false);
             x += g->w;
         }

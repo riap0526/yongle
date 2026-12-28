@@ -27,6 +27,7 @@ constexpr int kQueue = 4;
 constexpr size_t kQueuedBytes = 3 * (kTextSize - 1); // a character of the game's is at most 3 bytes in UTF-8
 struct Posted {
     char text[kQueuedBytes + 1];
+    char english[kTextSize]; // the start of it: shown when the language of text is no longer in use
     bool red;
     DWORD at; // GetTickCount when posted
 };
@@ -40,13 +41,24 @@ bool g_waiting = false; // the last frame did not show the boxes (logged once pe
 int g_shownFrames = kSettleFrames; // frames in a row that show the boxes, up to kSettleFrames
 
 // As much as a box holds; a language's text that is longer ends in "..." (the English is left as it always was).
+// A text in the language's own font is still UTF-8 here: cut between two of its characters.
 std::string InGameBytes(const std::string &text)
 {
     const std::string all = core::lang::ForGame(text.c_str()).Get();
     if (all.size() < kTextSize || !core::options::fit::On()) {
         return all.substr(0, kTextSize - 1);
     }
-    return all.substr(0, kTextSize - 4) + "...";
+    return core::options::fit::Dotted(all.substr(0, core::lang::cjk::CutAt(all, kTextSize - 4)));
+}
+
+// Its box's text; "": it cannot be shown any more.
+std::string BoxText(const Posted &p)
+{
+    using core::lang::cjk::Kind;
+    if (core::lang::cjk::Classify(p.text) != Kind::NeedsFont || core::lang::g_drawnInOwnFont.load()) {
+        return InGameBytes(p.text);
+    }
+    return core::lang::cjk::Classify(p.english) != Kind::NeedsFont ? InGameBytes(p.english) : "";
 }
 
 void Flush(void *)
@@ -88,7 +100,12 @@ void Flush(void *)
     g_queued = 0;
     ReleaseSRWLockExclusive(&g_lock);
     for (int k = 0; k < n && core::diag::Enabled(g_feature); ++k) { // SwitchOff from a box stops the rest
-        g_game.newBox(InGameBytes(posted[k].text).c_str(), posted[k].red);
+        const std::string text = BoxText(posted[k]);
+        if (text.empty() && posted[k].text[0]) {
+            core_log("%s: a message in the language before is not shown", g_game.logPrefix);
+            continue;
+        }
+        g_game.newBox(text.c_str(), posted[k].red);
     }
     const int zoom = g_zoom.exchange(-1);
     if (zoom >= 0 && core::diag::Enabled(g_feature)) {
@@ -125,11 +142,17 @@ void OnFrame()
 
 namespace {
 
+// The output's own line has only the letters of Windows-1252.
+const char *OnLine(const char *text, const char *english)
+{
+    return core::lang::cjk::Classify(text) == core::lang::cjk::Kind::NeedsFont ? english : text;
+}
+
 void PostText(const char *all, const char *logged, bool red)
 {
     core_log("%s%s: %s", g_game.logPrefix, red ? " (red)" : "", logged);
     if (!g_attached.load() || !core::diag::Enabled(g_feature)) {
-        core::output::SetNotice(all, 5000);
+        core::output::SetNotice(OnLine(all, logged), 5000);
         return;
     }
     const std::string text(all, core::lang::cjk::CutAt(all, kQueuedBytes)), shown = InGameBytes(text);
@@ -144,6 +167,7 @@ void PostText(const char *all, const char *logged, bool red)
     }
     if (!waiting && g_queued < kQueue) {
         std::snprintf(g_queue[g_queued].text, sizeof(g_queue[g_queued].text), "%s", text.c_str());
+        std::snprintf(g_queue[g_queued].english, sizeof(g_queue[g_queued].english), "%s", logged);
         g_queue[g_queued].at = GetTickCount();
         g_queue[g_queued++].red = red;
     }
@@ -177,7 +201,7 @@ void PostAnywhere(const core::lang::Str &text, const core::lang::Str *then)
         english += std::string(" ") + then->english;
     }
     core_log("%s (red): %s", g_game.logPrefix, english.c_str());
-    core::output::SetNotice(all.c_str(), 10000);
+    core::output::SetNotice(OnLine(all.c_str(), english.c_str()), 10000);
 }
 
 std::string ZoomText(int percent)

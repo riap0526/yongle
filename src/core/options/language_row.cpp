@@ -43,6 +43,7 @@ void Names(std::vector<Row> &rows)
     Row &r = rows.back();
     // The choices are the setting's: "auto", "english", then the languages in their order.
     const auto &languages = setting::Offered();
+    core::lang::LoadFontsForNames(languages);
     const size_t before = r.choices.size() - languages.size();
     for (size_t i = 0; i < languages.size(); ++i) {
         const core::lang::PackInfo &info = languages[i].info;

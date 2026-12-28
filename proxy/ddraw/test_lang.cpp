@@ -3,6 +3,7 @@
 // names in a languages folder of the test's own; our own texts and their translations (the lines, what does not fit, the
 // values, letters the fonts do not have, several threads) and the conversion to and from the game's bytes (makes and
 // removes test_lang_tmp\, writes test_lang.log).
+#include "core/diag/guard.h"
 #include "core/lang/cjk/utf8.h"
 #include "core/lang/convert.h"
 #include "core/lang/eng_check.h"
@@ -12,6 +13,7 @@
 #include "core/options/menu_text.h"
 #include "core/ui/notice.h"
 #include "core/log.h"
+#include "letters_font.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -20,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -188,8 +191,37 @@ void Keyed()
     Check(refused("; niets\n", "none of the English") && refused("", "none of the English"), "event messages: no name at all: not used");
 }
 
+void Utf8Files()
+{
+    const std::string chinese = "\xe5\x9c\x8b", index(kTextStrings, '\xff');
+    const auto refused = [](const std::string &file, unsigned from, const char *why) {
+        const Verdict v = CheckUtf8(file, from, Verdict{true, {}, {}});
+        return !v.ok && v.why.find(why) != std::string::npos;
+    };
+    const Verdict before{true, {}, {"PHRASE_x"}};
+    const Verdict v = CheckUtf8(index + chinese + '\0' + "Pause" + '\0' + chinese, kTextStrings, before);
+    Check(v.ok && v.missing.size() == 1, "UTF-8: whole characters, the index is not looked at: as it was");
+    Check(refused(index + chinese + '\0' + "Caf\xe9 x", kTextStrings, "byte 8035"), "UTF-8: a letter in another encoding: not used");
+    Check(refused(index + chinese.substr(0, 2) + '\0' + chinese, kTextStrings, "not UTF-8"), "UTF-8: a character cut off by the text's end: not used");
+    Check(refused(chinese + chinese.substr(0, 2), 0, "byte 3"), "UTF-8: ... by the file's end: not used");
+    Check(CheckUtf8("", 0, before).ok, "UTF-8: an empty file: as it was");
+}
+
 void Packs()
 {
+    const std::string fonts = "[fonts]\nsmall = a.ttf\ntext = a.ttf\nlarge = a.ttf\n";
+    PackInfo u = ReadPack("[pack]\nformat = 1\n" + fonts, "zeus");
+    Check(u.ok && u.utf8 && u.gameFilesOk, "pack.ini: a language with fonts: the game's files in UTF-8");
+    u = ReadPack("[pack]\nformat = 1\nencoding = UTF-8\n" + fonts, "zeus");
+    Check(u.ok && u.utf8 && u.gameFilesOk, "pack.ini: ... said so");
+    u = ReadPack("[pack]\nformat = 1\nencoding = 1252\n" + fonts, "zeus");
+    Check(u.ok && !u.utf8 && u.gameFilesOk, "pack.ini: ... in 1252");
+    u = ReadPack("[pack]\nformat = 1\nencoding = big5\n" + fonts, "zeus");
+    Check(u.ok && !u.utf8 && !u.gameFilesOk && u.gameFilesWhy.find("only utf-8 or 1252") != std::string::npos,
+          "pack.ini: ... in another encoding: only the game's own files are not used");
+    u = ReadPack("[pack]\nformat = 1\nencoding = utf-8\n", "zeus");
+    Check(u.ok && !u.utf8 && !u.gameFilesOk && u.gameFilesWhy.find("needs [fonts]") != std::string::npos,
+          "pack.ini: UTF-8 without fonts: they are not used");
     Check(ReadPack("[pack]\nformat = 1\nname = Nederlands\n", "zeus").ok, "pack.ini: format 1");
     Check(ReadPack("[pack]\nformat = 1\nencoding = 1252\ngame = Zeus\n", "zeus").ok,
           "pack.ini: encoding 1252, this game (any case)");
@@ -258,7 +290,7 @@ void Folder()
     const GameFile files[] = {{"Game_Text.eng", FileKind::Text},
                               {"Game_MM.eng", FileKind::Messages},
                               {"Model\\Game eventmsg.txt", FileKind::Keyed}};
-    const GameFiles game{"zeus", files, 3, 0};
+    const GameFiles game{"zeus", files, 3, 0, false};
     const std::string base = kTmp;
     RemoveTree(base);
     CreateDirectoryA(kTmp, nullptr);
@@ -779,12 +811,29 @@ void Glyphs()
               value(n, 0xec) == 92 && value(n, 0xee) == 91 && value(n, 0xf2) == 96 && value(n, 0xf4) == 95 &&
               value(n, 0xf9) == 100 && value(n, 0xfb) == 99 && value(n, 0xe4) == 81 && value(n, 0xc8) == -1,
           "glyphs: lower case switched: the five pairs exchanged on the fixed values, capitals as they are");
+    at(0xc9) = 106; // É
+    at(0xd3) = 120; // Ó
+    at(0xd6) = 123; // Ö
     n = Changes(table, nullptr, 0, kCapitalE | kCapitalO, c);
-    Check(n == 4 && value(n, 0xc8) == 115 && value(n, 0xca) == 116 && value(n, 0xd2) == 121 && value(n, 0xd4) == 122,
-          "glyphs: capital E and O switched");
+    Check(n == 6 && value(n, 0xc8) == 115 && value(n, 0xca) == 116 && value(n, 0xd6) == 120 && value(n, 0xd3) == 121 &&
+              value(n, 0xd4) == 122 && value(n, 0xd2) == 123,
+          "glyphs: capital E, and the four O in their other order");
+    n = Changes(table, nullptr, 0, kCapitalE | kPlainE, c);
+    Check(n == 3 && value(n, 0xc9) == 115 && value(n, 0xca) == 116, "glyphs: 106 a plain E: É is 115");
+    // Which are the font's own and which are made: never both; È by the font.
+    int own = 0, ours = 0;
+    bool both = false;
+    for (int ch = 0x80; ch < 0x100; ++ch) {
+        const unsigned char k = static_cast<unsigned char>(ch);
+        own += HasImage(k, 0) ? 1 : 0;
+        ours += IsMade(k, 0) ? 1 : 0;
+        both = both || (HasImage(k, kCapitalE) && IsMade(k, kCapitalE)) || (HasImage(k, 0) && IsMade(k, 0));
+    }
+    Check(own == 53 && ours == 35 && !both && HasImage(0xc8, 0) && IsMade(0xc8, kCapitalE) && !IsMade('a', 0) && !IsMade(0x80, 0),
+          "glyphs: the fonts' own letters and the made ones");
     // Which characters have an image never changes (the per-string functions only ask that).
     bool same = true;
-    for (unsigned s = 0; s < 8; ++s) {
+    for (unsigned s = 0; s < 16; ++s) {
         n = Changes(table, fixes, 2, s, c);
         for (int i = 0; i < n; ++i) {
             same = same && (c[i].value != 0) == (table[c[i].index] != 0);
@@ -804,6 +853,397 @@ void Glyphs()
               GameLift(0xe6, 5, 11, two, 2) == 2 && GameLift(0xea, 20, 11, nullptr, 0) == 9,
           "glyphs: the game's lift: height - line (at least 0), none below 0x80 or for ç, 2 for the listed ones");
 }
+
+// --- The letters the fonts do not have, as the game draws and measures them: the four functions as the games have them, on
+// a table and image entries here. ---
+namespace in_game {
+
+using letters_font::Font;
+using letters_font::Picture;
+using made_letters::kNone;
+
+constexpr int kFontFirst[3] = {0, 40, 300}, kLine = 9;
+Font g_font[3]; // by group
+unsigned char g_table[224];
+unsigned char g_entries[600 * 72];
+std::map<int, std::vector<BYTE>> g_pixels; // plain rows, as the game holds an image that is not packed
+struct Drawing {
+    int x = 0, y = 0;
+    Picture picture;
+};
+Drawing g_drawn;
+int g_drawings = 0;
+bool g_reads = true;
+bool g_drawFaults = false; // the game's own drawing fails, in the middle
+bool g_longRun = false;    // more pixels at a time than the font of one color is drawn with
+
+unsigned char *Entry(int image)
+{
+    return image >= 0 && image < 600 ? g_entries + 72 * image : nullptr;
+}
+
+int LineHeight()
+{
+    return kLine;
+}
+
+Picture Shown(const unsigned char *e)
+{
+    const int w = *reinterpret_cast<const short *>(e + 0x14), h = *reinterpret_cast<const short *>(e + 0x16);
+    const BYTE *from = *reinterpret_cast<BYTE *const *>(e);
+    Picture p(w, h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w;) {
+            int n = 1, step = 1;
+            if (e[0x33]) {
+                step = *from++;
+                n = step;
+                g_longRun = g_longRun || (step != 0xff && step > 16);
+                if (step == 0xff) { // nothing there
+                    x += *from++;
+                    continue;
+                }
+            }
+            for (; n > 0; --n, ++x, from += 2) {
+                p.At(x, y) = static_cast<uint16_t>(from[0] | from[1] << 8); // over the edge: caught by At in a checked build
+            }
+        }
+    }
+    return p;
+}
+
+int Draw(int font, int character, int x, int y, int line, bool measure)
+{
+    const int number = g_table[character & 0xff];
+    if (number == 0) {
+        return 0;
+    }
+    const unsigned char *e = Entry(font + number - 1);
+    if (g_drawFaults) {
+        *reinterpret_cast<volatile int *>(16) = 1;
+    }
+    const unsigned char two[] = {0xca, 0xd1};
+    if (!measure) {
+        const int h = *reinterpret_cast<const short *>(e + 0x16);
+        g_drawn = {x, y - glyphs::GameLift(static_cast<unsigned char>((character & 0xff) + 0x20), h, line, two, 2), Shown(e)};
+        ++g_drawings;
+    }
+    return *reinterpret_cast<const short *>(e + 0x14);
+}
+
+int __cdecl DrawGlyph(int font, int character, int x, int y)
+{
+    return Draw(font, character, x, y - 3, kLine, false);
+}
+
+int __cdecl RichDrawGlyph(int font, int character, int x, int y, int measure)
+{
+    return Draw(font, character, x, y, 11, measure != 0);
+}
+
+int __cdecl TextWidth(const char *text, int font)
+{
+    const int space = font == kFontFirst[1] ? 10 : 6, apart = font == kFontFirst[1] ? 1 : 0;
+    int width = 0;
+    for (int i = 0; i < 10000 && text[i]; ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        const int number = c < 0x20 ? 0 : g_table[c - 0x20];
+        if (c == ' ') {
+            width += space;
+        }
+        else if (number != 0) {
+            width += *reinterpret_cast<const short *>(Entry(font + number - 1) + 0x14) + apart;
+        }
+    }
+    return width;
+}
+
+int __cdecl CharWidth(int character, int font)
+{
+    const unsigned char c = static_cast<unsigned char>(character);
+    const int number = c < 0x20 ? 0 : g_table[c - 0x20];
+    return c == 0 ? 0 : c == ' ' ? 4 : number == 0 ? 0 : *reinterpret_cast<const short *>(Entry(font + number - 1) + 0x14) + 1;
+}
+
+int GroupOf(int font)
+{
+    return font == kFontFirst[1] ? 1 : font == kFontFirst[2] ? 2 : 0;
+}
+
+// The font's images by number; the table has its letters in that order. For a font that is not known there would be some too.
+bool Read(int group, int number, Picture *out)
+{
+    if (!g_reads) {
+        return false;
+    }
+    for (const auto &image : g_font[group > 0 ? group : 1]) {
+        if (--number == 0) {
+            *out = image.second;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool g_readFaults = false;
+
+bool ReadOrFault(int group, int number, Picture *out)
+{
+    return g_readFaults ? *reinterpret_cast<volatile const int *>(16) != 0 : Read(group, number, out);
+}
+
+void Test()
+{
+    using namespace glyphs;
+    g_font[1] = letters_font::Make(made_letters::Stroke::Light);
+    g_font[2] = letters_font::Make(made_letters::Stroke::Edged);
+    for (int group = 1; group <= 2; ++group) {
+        int number = 0;
+        for (const auto &image : g_font[group]) {
+            const Picture &p = image.second;
+            const int at = kFontFirst[group] + number++;
+            g_table[image.first - 0x20] = static_cast<unsigned char>(number);
+            for (const uint16_t v : p.pixels) {
+                g_pixels[at].push_back(static_cast<BYTE>(v & 0xff));
+                g_pixels[at].push_back(static_cast<BYTE>(v >> 8));
+            }
+            unsigned char *e = Entry(at);
+            const BYTE *const pixels = g_pixels[at].data();
+            std::memset(e, 0x55, 72);
+            std::memcpy(e, &pixels, 4);
+            *reinterpret_cast<short *>(e + 0x14) = static_cast<short>(p.width);
+            *reinterpret_cast<short *>(e + 0x16) = static_cast<short>(p.height);
+            e[0x33] = 0;
+        }
+    }
+    // As the games' tables: some of the letters without an image have another letter's, some none, the no-break space too.
+    for (const unsigned char c : {0x85, 0x92, 0xc3, 0xd5, 0xa0, 0x80}) {
+        g_table[c - 0x20] = g_table[0xe0 - 0x20];
+    }
+    const auto site = [](const char *name, const void *function) {
+        core::site::Site s{name, reinterpret_cast<DWORD>(function), {}};
+        std::memcpy(s.expect, function, sizeof(s.expect));
+        return s;
+    };
+    static const core::site::Site draw = site("draw", reinterpret_cast<const void *>(&DrawGlyph)),
+                                  rich = site("rich", reinterpret_cast<const void *>(&RichDrawGlyph)),
+                                  text = site("text", reinterpret_cast<const void *>(&TextWidth)),
+                                  one = site("one", reinterpret_cast<const void *>(&CharWidth));
+    static const Sites sites{draw, rich, text, one};
+    static const unsigned switches[3] = {0, 0, kEdged};
+    static const unsigned char two[] = {0xca, 0xd1};
+    unsigned char english[224];
+    std::memcpy(english, g_table, sizeof(english));
+    const Game game{reinterpret_cast<DWORD>(g_table), nullptr, 0, Fonts{switches, 3, &GroupOf},
+                    Heights{&Entry, &LineHeight, 11, two, 2}, English{nullptr, 0, english}};
+    int count = 0;
+    const core::site::Detour *d = Detours(sites, game, &count);
+    const auto drawIt = reinterpret_cast<decltype(&DrawGlyph)>(d[0].detour);
+    const auto richIt = reinterpret_cast<decltype(&RichDrawGlyph)>(d[1].detour);
+    const auto widthOf = reinterpret_cast<decltype(&TextWidth)>(d[2].detour);
+    const auto widthOfOne = reinterpret_cast<decltype(&CharWidth)>(d[3].detour);
+
+    // What the fonts can show, asked before anything is made.
+    const unsigned char *shown = Prepare(sites, game);
+    Check(shown && shown['A' - 0x20] && !shown['#' - 0x20] && shown[0xe9 - 0x20] && shown[0xc7 - 0x20] && shown[0x93 - 0x20] &&
+              shown[0xa0 - 0x20] && !shown[0x80 - 0x20] && !shown[0xa9 - 0x20],
+          "made: shown: the font's own and the made ones, not a sign with another letter's image");
+    std::string sentence = "\xc3\x87" "a \xe2\x80\x9c" "b\xe2\x80\x9d", euro = "a \xe2\x82\xac";
+    char32_t missing = 0;
+    Check(shown && Showable(&sentence, shown, &missing) && !Showable(&euro, shown, &missing) && missing == 0x20ac,
+          "made: a text of ours with them is used, one with the euro sign is not");
+    static unsigned char nothing[224];
+    const std::string before = sentence;
+    UseLetters(shown);
+    core::lang::Prepare(GameFiles{"test", nullptr, 0, 0, false}, "", kEnglish, "", nothing, false);
+    Check(ShowableNow(&sentence) && !ShowableNow(&euro) && sentence == before, "made: ... also for the names in a pack.ini");
+    UseLetters(nullptr);
+    core::lang::Prepare(GameFiles{"test", nullptr, 0, 0, false}, "", kEnglish, "", nothing, false);
+    Check(!ShowableNow(&sentence), "made: ... another edition: its own table tells");
+    unsigned char otherTable[224];
+    std::memcpy(otherTable, english, sizeof(otherTable));
+    otherTable[0xe0 - 0x20] ^= 1;
+    Check(!Prepare(sites, Game{game.table, nullptr, 0, game.fonts, game.heights, English{nullptr, 0, otherTable}}),
+          "made: another edition's table: nothing is told");
+    Detours(sites, game, &count);
+
+    // Every character of both fonts, and one that is not known, before and with the letters made.
+    struct Seen {
+        int width[4];
+        Drawing drawn[2];
+    };
+    std::vector<unsigned char> entries(g_entries, g_entries + sizeof(g_entries));
+    unsigned char outside[224];
+    bool kept = true;
+    const int fonts[] = {kFontFirst[1], kFontFirst[2], kFontFirst[1] + 1};
+    const auto look = [&](int font, int c) {
+        Seen s{};
+        const char alone[] = {static_cast<char>(c), 0}, twice[] = {'a', static_cast<char>(c), ' ', static_cast<char>(c), 0};
+        g_drawn = {};
+        s.width[0] = drawIt(font, c - 0x20, 5, 50);
+        s.drawn[0] = g_drawn;
+        g_drawn = {};
+        s.width[1] = richIt(font, c - 0x20, 5, 50, 0);
+        s.drawn[1] = g_drawn;
+        const int drawings = g_drawings;
+        kept = kept && richIt(font, c - 0x20, 5, 50, 1) == s.width[1] && g_drawings == drawings;
+        s.width[2] = widthOf(alone, font);
+        s.width[3] = widthOfOne(c, font);
+        kept = kept && widthOf(twice, font) == widthOf("a ", font) + 2 * s.width[2];
+        kept = kept && std::memcmp(outside, g_table, sizeof(outside)) == 0 &&
+               std::memcmp(entries.data(), g_entries, sizeof(g_entries)) == 0;
+        return s;
+    };
+    std::map<std::pair<int, int>, Seen> was;
+    std::memcpy(outside, g_table, sizeof(outside));
+    for (const int font : fonts) {
+        for (int c = 0x21; c < 0x100; ++c) {
+            was[{font, c}] = look(font, c);
+        }
+    }
+    Check(kept, "made: not in use: the table and the images as the game has them after every call");
+    MakeForTest(&Read);
+    std::memcpy(outside, g_table, sizeof(outside));
+    bool all = true, onlyOurs = true;
+    for (int c = 0x20; c < 0x100; ++c) {
+        const unsigned char k = static_cast<unsigned char>(c);
+        all = all && (!IsMade(k, 0) || g_table[c - 0x20] != 0);
+        onlyOurs = onlyOurs && (g_table[c - 0x20] == english[c - 0x20] || (IsMade(k, 0) && english[c - 0x20] == 0) || c == 0xa0);
+    }
+    Check(all && onlyOurs && g_table[0xa0 - 0x20] == 0, "made: in the table between calls every one has a number, the no-break space none");
+    const auto sameDrawing = [](const Drawing &a, const Drawing &b, bool height) {
+        return a.x == b.x && (!height || a.y == b.y) && a.picture.width == b.picture.width && a.picture.pixels == b.picture.pixels;
+    };
+    bool same = true, right = true, sizes = true, places = true, own = true, unknown = true;
+    for (const int font : fonts) {
+        const int group = GroupOf(font);
+        const made_letters::Kind kind(group == 2 ? made_letters::Stroke::Edged : made_letters::Stroke::Light, false);
+        const made_letters::Own images = [group](unsigned char c) {
+            const auto at = g_font[group].find(c);
+            return at == g_font[group].end() ? nullptr : &at->second;
+        };
+        for (int c = 0x21; c < 0x100; ++c) {
+            const unsigned char k = static_cast<unsigned char>(c);
+            const Seen a = was[{font, c}], b = look(font, c);
+            made_letters::Made m;
+            int up = 0;
+            const int apart = font == kFontFirst[1] ? 1 : 0;
+            if (c == 0xa0) {
+                same = same && b.width[0] == 0 && b.width[1] == 0 && b.width[2] == widthOf(" ", font) && b.width[3] == 4;
+            }
+            else if (group != 0 && IsMade(k, 0)) {
+                right = right && made_letters::Make(k, kind, images, &m) && b.drawn[0].picture.pixels == m.picture.pixels &&
+                        b.drawn[1].picture.pixels == m.picture.pixels && b.drawn[0].picture.width == m.picture.width;
+                sizes = sizes && b.width[0] == m.picture.width && b.width[1] == m.picture.width &&
+                        b.width[2] == m.picture.width + apart && b.width[3] == m.picture.width + 1;
+                places = places && b.drawn[0].x == 5 && b.drawn[0].y == 47 - m.up && b.drawn[1].y == 50 - m.up;
+                Picture given;
+                int from = 0;
+                right = right && Letter(group, k, &given, &from) && given.pixels == m.picture.pixels && from == m.up;
+            }
+            else {
+                const bool moved = group != 0 && made_letters::OwnUp(k, kind, images, &up);
+                bool *const as = group == 0 ? &unknown : &same;
+                *as = *as && sameDrawing(a.drawn[0], b.drawn[0], !moved) && sameDrawing(a.drawn[1], b.drawn[1], !moved) &&
+                      std::memcmp(a.width, b.width, sizeof(a.width)) == 0;
+                own = own && (!moved || (b.drawn[0].y == 47 - up && b.drawn[1].y == 50 - up));
+            }
+        }
+    }
+    Check(!g_longRun, "made: never more than 16 pixels at a time");
+    Check(same, "made: every other character is drawn and measured as before, pixel by pixel");
+    Check(right, "made: the picture on the screen is the one put together, in both kinds of text");
+    Check(sizes, "made: ... as wide for the game's four functions as it is");
+    Check(places, "made: ... the letter in it on the line of the plain ones");
+    Check(own, "made: ç, ø, Ø and ß on the line too");
+    Check(unknown, "made: a font that is not known: as the game draws it");
+    Check(kept, "made: the table and the images back after every call, a text as wide as its letters");
+    const std::string longText(10050, '\xc7');
+    Check(widthOf(longText.c_str(), kFontFirst[2]) == 10000 * widthOf("\xc7", kFontFirst[2]), "made: a text without an end: 10000 characters, as the game");
+    Picture given;
+    int up = 99;
+    Check(Letter(1, 0xe9, &given, &up) && up == 4 - 3 && given.pixels == g_font[1].at(0xe9).pixels && !Letter(0, 0xe9, &given, &up) &&
+              !Letter(3, 0xe9, &given, &up) && !Letter(1, 0x80, &given, &up),
+          "made: for a module that draws itself: the font's own letter and how far up");
+    Check(GamesNumber(0xd0, g_table[0xd0 - 0x20]) == 0 && g_table[0xd0 - 0x20] != 0 && GamesNumber(0x92, 1) == english[0x92 - 0x20],
+          "made: ... and the number the game has for one");
+    // The game's drawing fails in the middle and whoever called it goes on: nothing of the letter stays.
+    static core::diag::Feature window{"a window that draws (test)"};
+    struct Call {
+        decltype(&DrawGlyph) draw;
+    } call{drawIt};
+    const int nWide = widthOf("n", kFontFirst[1]);
+    g_drawFaults = true;
+    const bool failed = !core::diag::Guarded(window, [](void *p) { static_cast<Call *>(p)->draw(kFontFirst[1], 0xcb - 0x20, 5, 50); }, &call);
+    g_drawFaults = false;
+    Check(failed && std::memcmp(entries.data(), g_entries, sizeof(g_entries)) != 0, "made: a fault in the game's drawing: the letter's image is left");
+    Check(widthOf("n", kFontFirst[1]) == nWide && std::memcmp(outside, g_table, sizeof(outside)) == 0 &&
+              std::memcmp(entries.data(), g_entries, sizeof(g_entries)) == 0,
+          "made: ... and gone before the next letter");
+    // The images cannot be read: each as the game has it.
+    g_reads = false;
+    MakeForTest(&Read);
+    std::memcpy(outside, g_table, sizeof(outside));
+    bool games = true;
+    for (int c = 0x80; c < 0x100; ++c) {
+        const Seen b = look(kFontFirst[2], c), &a = was[{kFontFirst[2], c}];
+        games = games && (c == 0xa0 || (sameDrawing(a.drawn[0], b.drawn[0], !IsMade(static_cast<unsigned char>(c), 0)) &&
+                                        std::memcmp(a.width, b.width, sizeof(a.width)) == 0));
+    }
+    Check(games && kept, "made: the images cannot be read: every letter as without this");
+    g_reads = true;
+    MakeForTest(nullptr);
+    Check(std::memcmp(g_table, english, sizeof(english)) == 0, "made: no longer in use: the game's table");
+    Check(shown && shown['A' - 0x20] && shown[0xe9 - 0x20] && !shown[0xc7 - 0x20] && !shown[0x93 - 0x20] && !shown[0xa0 - 0x20] &&
+              GamesNumber(0xd0, 7) == 7 && !Letter(1, 0xe9, &given, &up),
+          "made: ... and only the font's own letters are shown");
+    // A font with the pairs the other way round, and the capital E's: the same letters made.
+    std::map<int, Picture> straight;
+    MakeForTest(&Read);
+    for (int c = 0x80; c < 0x100; ++c) {
+        if (IsMade(static_cast<unsigned char>(c), 0) && Letter(1, static_cast<unsigned char>(c), &given, &up)) {
+            straight[c] = given;
+        }
+    }
+    MakeForTest(nullptr);
+    static const unsigned turned[3] = {0, kLower, kEdged};
+    const Game other{game.table, nullptr, 0, Fonts{turned, 3, &GroupOf}, game.heights, game.english};
+    const auto turn = [] {
+        for (const auto &[a, b] : {std::pair{0xe0, 0xe2}, {0xe8, 0xea}, {0xec, 0xee}, {0xf2, 0xf4}, {0xf9, 0xfb}}) {
+            std::swap(g_table[a - 0x20], g_table[b - 0x20]);
+        }
+    };
+    Detours(sites, other, &count);
+    turn();
+    MakeForTest(&Read);
+    bool alike = straight.size() > 30;
+    for (const auto &[c, picture] : straight) {
+        alike = alike && Letter(1, static_cast<unsigned char>(c), &given, &up) && given.pixels == picture.pixels;
+    }
+    Check(alike, "made: the same from a font that has its images in another order");
+    MakeForTest(nullptr);
+    turn();
+    Check(std::memcmp(g_table, english, sizeof(english)) == 0, "made: ... the table back");
+    // A fault while one is made: the game's own from then on. (Last: the feature stays off.) In the font whose table is
+    // changed for the call as well, and in a text with a letter made before: its number is changed already.
+    Detours(sites, other, &count);
+    turn();
+    std::memcpy(english, g_table, sizeof(english));
+    MakeForTest(&ReadOrFault);
+    const int plain = TextWidth("a", kFontFirst[1]), wider = widthOf("a\xc7", kFontFirst[1]);
+    g_readFaults = true;
+    Check(wider > plain && widthOf("a\xc7\xcf", kFontFirst[1]) == plain && std::memcmp(g_table, english, sizeof(english)) == 0,
+          "made: a fault in a text, one letter already changed: measured as the game does, its own table back");
+    const int drawings = g_drawings;
+    Check(drawIt(kFontFirst[1], 0xc7 - 0x20, 5, 50) == 0 && g_drawings == drawings && std::memcmp(g_table, english, sizeof(english)) == 0 &&
+              std::memcmp(entries.data(), g_entries, sizeof(g_entries)) == 0 && widthOf("a\xc7", kFontFirst[1]) == TextWidth("a", kFontFirst[1]),
+          "made: ... and images, and from then on");
+    drawIt(kFontFirst[1], 0xe0 - 0x20, 5, 50);
+    Check(std::memcmp(g_table, english, sizeof(english)) == 0, "made: ... nothing put back over it later");
+    Check(!Letter(1, 0xc7, &given, &up), "made: ... nothing for the others either");
+}
+
+} // namespace in_game
 
 // Our texts marked and longer, without a language (UsePretended, PretendIfAsked).
 void Pretended()
@@ -862,12 +1302,15 @@ int main(int argc, char **argv)
                     v.missing.empty() ? "" : v.missing[0].c_str());
         return v.ok ? 0 : 1;
     }
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // what was checked before a crash is there to read
     std::remove("test_lang.log");
     core_log_open(GetModuleHandleW(nullptr), "test_lang.log");
+    core::diag::InstallExceptionLog(); // the guard catches the faults (as in the DLL)
     Glyphs();
     Texts();
     Messages();
     Keyed();
+    Utf8Files();
     Packs();
     Folder();
     Lines();
@@ -878,6 +1321,7 @@ int main(int argc, char **argv)
     Sentences();
     Kept();
     Pretended();
+    in_game::Test();
     std::printf("\n%s (%d failure(s))\n", g_failures ? "FAILED" : "ALL PASSED", g_failures);
     return g_failures ? 1 : 0;
 }

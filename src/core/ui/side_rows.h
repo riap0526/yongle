@@ -73,6 +73,7 @@ constexpr int kTitleGap = 5;   // under a title
 constexpr int kLineAround = 6; // above and below a line
 constexpr int kLineH = 3;
 constexpr int kValueSpace = 8; // the least between a name and its value
+constexpr int kOwnFontPitch = 14; // tried first in a language with fonts of its own: its letters are 12 rows with their edge
 
 enum class Kind { Row, Title, Line, Gap };
 struct Item {

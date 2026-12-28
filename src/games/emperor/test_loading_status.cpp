@@ -7,6 +7,7 @@
 #include "core/display/framed_screens.h"
 #include "core/display/resolution_switch.h"
 #include "core/hook/hook.h"
+#include "core/lang/glyphs.h"
 #include "core/settings/settings.h"
 #include "games/emperor/scroll.h"
 #include "games/emperor/text.h"
@@ -16,9 +17,11 @@
 
 namespace {
 
-// The test is linked at the game's image base, so this buffer covers the address of the hooked function.
-alignas(4096) BYTE g_gameCode[0x200000];
+// The test is linked at the game's image base, so this buffer covers the address of the hooked function and the game's
+// letter table, which is read for a character without an image.
+alignas(4096) BYTE g_gameCode[0x500000];
 constexpr DWORD kTextGdi = 0x52b460;
+constexpr DWORD kCharMapEnd = 0x8549ac + 256;
 constexpr BYTE kTextGdiBytes[8] = {0x83, 0xec, 0x10, 0x53, 0x8b, 0x5c, 0x24, 0x18};
 constexpr int kMainMenuPicture = 0x13;
 
@@ -36,6 +39,12 @@ bool g_framingOn = true; // the framing's guard
 char g_status[256] = "";
 int g_cleared = 0;
 core_config g_config{};
+core::display::framed::StatusBlock::Draw_fn g_drawLine = nullptr;
+struct Pasted {
+    int w, h, x, y;
+    WORD first;
+} g_pastes[8];
+int g_pasted = 0;
 
 int g_failed = 0;
 
@@ -80,6 +89,26 @@ extern "C" const struct core_config *core_config_get(void)
     return &g_config;
 }
 
+namespace core::lang::glyphs {
+// One letter from 0x80, 3 wide and 5 high, that starts 2 rows above a plain one; no other.
+bool Letter(int, unsigned char c, made_letters::Picture *out, int *up)
+{
+    if (c != 0xc7) {
+        return false;
+    }
+    *out = made_letters::Picture(3, 5);
+    for (auto &pixel : out->pixels) {
+        pixel = 0x1234;
+    }
+    *up = 2;
+    return true;
+}
+int GamesNumber(unsigned char, int)
+{
+    return 0; // none
+}
+} // namespace core::lang::glyphs
+
 namespace core::display::resolution {
 bool FrontEnd() { return g_frontEnd; }
 } // namespace core::display::resolution
@@ -89,7 +118,14 @@ const char *const kMenuChoices[4]{}; // only their addresses are used here
 const char *const kMenuLabels[4]{};
 bool MenuScreensChanged(int, const char *, bool) { return true; }
 void RegisterSettings(void (*)()) {}
-void Configure(const FramedGame &) {}
+void Configure(const FramedGame &game)
+{
+    g_drawLine = game.status.draw;
+}
+void Canvas::Paste(const WORD *src, int sw, int sh, int x, int y, bool)
+{
+    g_pastes[g_pasted++ % 8] = {sw, sh, x, y, src[0]};
+}
 void Install() {}
 bool Guarded(void (*fn)(void *), void *arg)
 {
@@ -112,7 +148,6 @@ void OnLoop() {}
 void OnPresent() {}
 void OnGameEnd() {}
 void KeepCity(const BYTE *, int, int, int, int, int) {}
-void Canvas::Paste(const WORD *, int, int, int, int, bool) {}
 } // namespace core::display::framed
 
 namespace core::settings {
@@ -133,8 +168,8 @@ void GameToUtf8(const char *game, char *out, size_t size) { std::snprintf(out, s
 int main()
 {
     const DWORD low = reinterpret_cast<DWORD>(g_gameCode);
-    if (low > kTextGdi || kTextGdi + sizeof(kTextGdiBytes) > low + sizeof(g_gameCode)) {
-        std::printf("FAIL: the test's buffer (0x%lx) does not cover the hooked address\n", low);
+    if (low > kTextGdi || kCharMapEnd > low + sizeof(g_gameCode)) {
+        std::printf("FAIL: the test's buffer (0x%lx) does not cover the hooked address and the letter table\n", low);
         return 1;
     }
     std::memcpy(g_gameCode + (kTextGdi - low), kTextGdiBytes, sizeof(kTextGdiBytes));
@@ -142,6 +177,15 @@ int main()
     if (!g_textGdi) {
         return 1;
     }
+
+    // The line's letters from 0x80: 3 + 6 + 3 + 6 + 3 wide in 41: from 110; a no-break space is a space, a character without
+    // an image nothing.
+    core::display::framed::Canvas canvas(1, 1, 0);
+    Check(g_drawLine && g_drawLine(canvas, "\xc7\xa0\xc7 \xbb\xc7", 100, 50, 41, 21) && g_pasted == 3 && g_pastes[0].x == 110 &&
+              g_pastes[1].x == 119 && g_pastes[2].x == 128,
+          "the line's letters and both kinds of space as wide as they are");
+    Check(g_pastes[0].y == 50 + 8 - 2 && g_pastes[0].w == 3 && g_pastes[0].h == 5 && g_pastes[0].first == 0x1234,
+          "a letter with something above it starts higher");
 
     // Straight into a city.
     Load();

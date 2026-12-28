@@ -15,6 +15,8 @@
 #include "core/lang/cjk/text.h"
 #include "core/lang/cjk/utf8.h"
 
+#include "made_font.h"
+
 #include "core/diag/guard.h"
 #include "core/log.h"
 
@@ -27,13 +29,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 namespace {
 
 using namespace core::lang::cjk;
-using Bytes = std::vector<unsigned char>;
+using namespace made_font;
 
 int g_failures = 0;
 
@@ -42,288 +45,6 @@ void Check(bool ok, const char *what)
     std::printf("%-90s %s\n", what, ok ? "ok" : "FAILED");
     if (!ok) {
         ++g_failures;
-    }
-}
-
-std::string S(const char8_t *s)
-{
-    return reinterpret_cast<const char *>(s);
-}
-
-std::string Utf8(char32_t c)
-{
-    std::string s;
-    if (c < 0x80) {
-        s += static_cast<char>(c);
-    }
-    else if (c < 0x800) {
-        s += static_cast<char>(0xC0 | c >> 6);
-        s += static_cast<char>(0x80 | (c & 63));
-    }
-    else if (c < 0x10000) {
-        s += static_cast<char>(0xE0 | c >> 12);
-        s += static_cast<char>(0x80 | (c >> 6 & 63));
-        s += static_cast<char>(0x80 | (c & 63));
-    }
-    else {
-        s += static_cast<char>(0xF0 | c >> 18);
-        s += static_cast<char>(0x80 | (c >> 12 & 63));
-        s += static_cast<char>(0x80 | (c >> 6 & 63));
-        s += static_cast<char>(0x80 | (c & 63));
-    }
-    return s;
-}
-
-// ---- A font made here. 100 units are a pixel at 12 px. ----
-
-void Put16(Bytes *b, unsigned v)
-{
-    b->push_back(static_cast<unsigned char>(v >> 8));
-    b->push_back(static_cast<unsigned char>(v));
-}
-void Put32(Bytes *b, uint32_t v)
-{
-    Put16(b, v >> 16);
-    Put16(b, v & 0xFFFF);
-}
-void Set16(Bytes *b, size_t at, unsigned v)
-{
-    (*b)[at] = static_cast<unsigned char>(v >> 8);
-    (*b)[at + 1] = static_cast<unsigned char>(v);
-}
-void Set32(Bytes *b, size_t at, uint32_t v)
-{
-    Set16(b, at, v >> 16);
-    Set16(b, at + 2, v & 0xFFFF);
-}
-uint32_t Get32(const Bytes &b, size_t at)
-{
-    return static_cast<uint32_t>(b[at]) << 24 | b[at + 1] << 16 | b[at + 2] << 8 | b[at + 3];
-}
-
-uint32_t Sum(const Bytes &b, size_t at, size_t size, bool head)
-{
-    uint32_t sum = 0;
-    for (size_t k = 0; k < size; ++k) {
-        if (!(head && k >= 8 && k < 12)) {
-            sum += static_cast<uint32_t>(b[at + k]) << (24 - 8 * (k % 4));
-        }
-    }
-    return sum;
-}
-
-// A rectangle, in font units, y up; more points than needed when extra is not 0.
-Bytes Box(int x0, int y0, int x1, int y1)
-{
-    Bytes g;
-    Put16(&g, 1);
-    for (int v : {x0, y0, x1, y1}) {
-        Put16(&g, static_cast<uint16_t>(v));
-    }
-    Put16(&g, 3); // the last point
-    Put16(&g, 0); // no instructions
-    for (int i = 0; i < 4; ++i) {
-        g.push_back(1); // on the curve, both coordinates in two bytes
-    }
-    for (int v : {x0, 0, x1 - x0, 0}) {
-        Put16(&g, static_cast<uint16_t>(v));
-    }
-    for (int v : {y0, y1 - y0, 0, y0 - y1}) {
-        Put16(&g, static_cast<uint16_t>(v));
-    }
-    while (g.size() % 4) {
-        g.push_back(0);
-    }
-    return g;
-}
-
-// A glyph made of others (at their own places).
-Bytes Parts(const std::vector<int> &children, unsigned flags = 2)
-{
-    Bytes g;
-    Put16(&g, 0xFFFF);
-    Put32(&g, 0);
-    Put32(&g, 1100 << 16 | 1000);
-    for (size_t i = 0; i < children.size(); ++i) {
-        Put16(&g, flags | (i + 1 < children.size() ? 0x20 : 0));
-        Put16(&g, children[i]);
-        g.push_back(0);
-        g.push_back(0);
-    }
-    while (g.size() % 4) {
-        g.push_back(0);
-    }
-    return g;
-}
-
-struct Made {
-    std::vector<Bytes> glyphs;
-    std::vector<int> advances;
-    std::map<char32_t, int> map;
-    int Add(Bytes g, int advance, char32_t c = 0)
-    {
-        glyphs.push_back(std::move(g));
-        advances.push_back(advance);
-        const int n = static_cast<int>(glyphs.size()) - 1;
-        if (c) {
-            map[c] = n;
-        }
-        return n;
-    }
-};
-
-constexpr char32_t kHan[] = {0x570b, 0x4e2d, 0x4e8b, 0x5bb6, 0x6d77, 0x5e02, 0x795e, 0x5efa, 0x606f, 0x9078, 0x6613,
-                             0x66f8, 0x3042, 0x30a2};
-constexpr char32_t kSigns[] = {0xff0c, 0x3002, 0x3001, 0xff01, 0xff1f, 0xff1a, 0xff1b, 0xff09, 0x300d, 0x2026,
-                               0xff08, 0x300c, 0x201c, 0x201d};
-constexpr char32_t kLow = 0x4e00;       // a low, wide character ("one")
-constexpr char32_t kPartsOf = 0x4e8c;   // made of two others
-constexpr char32_t kSelf = 0x4e09;      // made of itself
-constexpr char32_t kUnused = 0x9f98;    // not in the font
-constexpr char32_t kHigh = 0x20001;     // beyond U+FFFF
-
-Made MakeGlyphs()
-{
-    Made m;
-    m.Add(Bytes{}, 1200); // glyph 0
-    for (const char32_t c : kHan) {
-        m.Add(Box(0, -100, 1100, 1000), 1200, c); // rows -10..1, 11 px wide
-    }
-    for (const char32_t c : kSigns) {
-        m.Add(Box(400, 0, 600, 200), 1200, c);
-    }
-    m.Add(Box(0, 400, 1100, 500), 1200, kLow);
-    const int left = m.Add(Box(0, 0, 200, 1000), 1200), right = m.Add(Box(800, 0, 1000, 1000), 1200);
-    m.Add(Parts({left, right}), 1200, kPartsOf);
-    m.Add(Parts({static_cast<int>(m.glyphs.size())}), 1200, kSelf);
-    m.Add(Box(0, -100, 1100, 1000), 1200, kHigh);
-    m.Add(Bytes{}, 600, ' ');
-    for (char32_t c = '!'; c <= '~'; ++c) {
-        m.Add(Box(0, 0, 500, 800), 600, c);
-    }
-    return m;
-}
-
-// The file. map12: the character map of format 12, else format 4 (without what is beyond U+FFFF).
-Bytes MakeFile(const Made &m, bool map12 = true, std::map<std::string, Bytes> replace = {})
-{
-    std::map<std::string, Bytes> t;
-    Bytes &glyf = t["glyf"], &loca = t["loca"], &hmtx = t["hmtx"];
-    for (size_t i = 0; i < m.glyphs.size(); ++i) {
-        Put32(&loca, static_cast<uint32_t>(glyf.size()));
-        glyf.insert(glyf.end(), m.glyphs[i].begin(), m.glyphs[i].end());
-        Put16(&hmtx, m.advances[i]);
-        Put16(&hmtx, 0);
-    }
-    Put32(&loca, static_cast<uint32_t>(glyf.size()));
-    Bytes &head = t["head"];
-    head.resize(54);
-    Set32(&head, 0, 0x00010000);
-    Set32(&head, 12, 0x5F0F3CF5);
-    Set16(&head, 18, 1200);
-    Set16(&head, 50, 1); // loca in four bytes
-    Bytes &hhea = t["hhea"];
-    hhea.resize(36);
-    Set32(&hhea, 0, 0x00010000);
-    Set16(&hhea, 4, 1000);
-    Set16(&hhea, 6, static_cast<uint16_t>(-200));
-    Set16(&hhea, 34, static_cast<unsigned>(m.glyphs.size()));
-    Bytes &maxp = t["maxp"];
-    Put32(&maxp, 0x00010000);
-    Put16(&maxp, static_cast<unsigned>(m.glyphs.size()));
-    Bytes &cmap = t["cmap"];
-    Put16(&cmap, 0);
-    Put16(&cmap, 1);
-    Put16(&cmap, 3);
-    Put16(&cmap, map12 ? 10 : 1);
-    Put32(&cmap, 12);
-    if (map12) {
-        Put16(&cmap, 12);
-        Put16(&cmap, 0);
-        Put32(&cmap, static_cast<uint32_t>(16 + 12 * m.map.size()));
-        Put32(&cmap, 0);
-        Put32(&cmap, static_cast<uint32_t>(m.map.size()));
-        for (const auto &[c, g] : m.map) {
-            Put32(&cmap, c);
-            Put32(&cmap, c);
-            Put32(&cmap, g);
-        }
-    }
-    else {
-        std::vector<std::pair<unsigned, int>> v;
-        for (const auto &[c, g] : m.map) {
-            if (c < 0xFFFF) {
-                v.push_back({c, g});
-            }
-        }
-        const unsigned segments = static_cast<unsigned>(v.size()) + 1;
-        Put16(&cmap, 4);
-        Put16(&cmap, 16 + 8 * segments);
-        Put16(&cmap, 0);
-        Put16(&cmap, 2 * segments);
-        for (int i = 0; i < 3; ++i) {
-            Put16(&cmap, 0); // the search helpers, not used here
-        }
-        for (const auto &[c, g] : v) {
-            Put16(&cmap, c);
-        }
-        Put16(&cmap, 0xFFFF);
-        Put16(&cmap, 0);
-        for (const auto &[c, g] : v) {
-            Put16(&cmap, c);
-        }
-        Put16(&cmap, 0xFFFF);
-        for (const auto &[c, g] : v) {
-            Put16(&cmap, (g - static_cast<int>(c)) & 0xFFFF);
-        }
-        Put16(&cmap, 1);
-        for (unsigned i = 0; i < segments; ++i) {
-            Put16(&cmap, 0);
-        }
-    }
-    for (auto &[name, bytes] : replace) {
-        t[name] = bytes;
-    }
-    Bytes f;
-    Put32(&f, 0x00010000);
-    Put16(&f, static_cast<unsigned>(t.size()));
-    for (int i = 0; i < 3; ++i) {
-        Put16(&f, 0);
-    }
-    size_t at = 12 + 16 * t.size();
-    for (const auto &[name, bytes] : t) {
-        f.insert(f.end(), name.begin(), name.end());
-        Put32(&f, 0);
-        Put32(&f, static_cast<uint32_t>(at));
-        Put32(&f, static_cast<uint32_t>(bytes.size()));
-        at += (bytes.size() + 3) / 4 * 4;
-    }
-    for (const auto &[name, bytes] : t) {
-        f.insert(f.end(), bytes.begin(), bytes.end());
-        f.resize((f.size() + 3) / 4 * 4);
-    }
-    return f;
-}
-
-// Puts every table's checksum right (tables that lie in the file).
-void FixSums(Bytes *f)
-{
-    const unsigned count = (*f)[4] << 8 | (*f)[5];
-    for (unsigned i = 0; i < count && 28 + 16 * i <= f->size(); ++i) {
-        const size_t entry = 12 + 16 * i;
-        const uint32_t at = Get32(*f, entry + 8), size = Get32(*f, entry + 12);
-        if (at <= f->size() && size <= f->size() - at) {
-            Set32(f, entry + 4, Sum(*f, at, size, std::memcmp(f->data() + entry, "head", 4) == 0));
-        }
-    }
-}
-
-size_t EntryOf(const Bytes &f, const char *tag)
-{
-    for (size_t e = 12;; e += 16) {
-        if (std::memcmp(f.data() + e, tag, 4) == 0) {
-            return e;
-        }
     }
 }
 
@@ -1144,6 +865,90 @@ std::vector<std::string> Lines(const std::string &text, int room, const Format &
     return out;
 }
 
+// A line in shades over itself: as if it was drawn once.
+void TestAgain()
+{
+    std::string why;
+    Bytes f = MakeFile(MakeGlyphs());
+    FixSums(&f);
+    const auto smooth = Face::Make(Load(f), Look{13, true, true}, &why);
+    const std::string text = S(u8"\u4e2d\u570b\u4e8b"), other = S(u8"\u5bb6\u6d77");
+    const Format format(smooth.get(), Codes::None, 1, 0);
+    Style gold{0xF689, 0x30C1, 1, 1}, white{0xFFFF, 0x2104, 1, 1};
+    gold.fade = 0x6204, gold.fades = true;
+    const auto draw = [&](Pixels *p, const std::string &t, int x, const Style &s) { DrawLine(p->canvas, t, x, 30, format, s); };
+    Pixels once, white1, many;
+    draw(&once, text, 20, gold);
+    draw(&white1, text, 20, white);
+    std::set<uint16_t> colors(once.p.begin(), once.p.end());
+    Check(colors.size() > 5, "again: the line has shades");
+    for (int i = 0; i < 20; ++i) {
+        draw(&many, text, 20, gold);
+    }
+    Check(many.p == once.p, "again: a line drawn twenty times over itself is as drawn once");
+    draw(&many, text, 20, white);
+    const bool over = many.p == white1.p;
+    draw(&many, text, 20, gold);
+    Check(over && many.p == once.p, "again: in another color, and back: nothing is left of the one before");
+    Pixels two, twice;
+    draw(&two, text, 20, gold);
+    draw(&two, other, 120, gold);
+    for (int i = 0; i < 5; ++i) {
+        draw(&twice, text, 20, gold);
+        draw(&twice, other, 120, gold);
+    }
+    Check(twice.p == two.p, "again: two lines by turns");
+    // What is under it is drawn again, in a part of it or everywhere, and is another one.
+    Pixels part, all;
+    for (int i = 0; i < 3; ++i) {
+        std::fill(part.p.begin(), part.p.end(), static_cast<uint16_t>(0x4321 + 0x1111 * (2 - i)));
+        draw(&part, text, 20, gold);
+        draw(&part, text, 20, gold);
+    }
+    std::fill(all.p.begin(), all.p.end(), 0x4321);
+    DrawLine(all.canvas, text, 20, 30, Format(smooth.get(), Codes::None, 1, 0), gold);
+    Check(part.p == all.p, "again: with another picture under it: that one's");
+    Pixels left;
+    draw(&left, text, 20, gold);
+    for (int y = 0; y < Pixels::kH; ++y) {
+        std::fill_n(left.canvas.pixels + y * left.canvas.pitch, 30, 0x1234);
+    }
+    draw(&left, text, 20, gold);
+    Check(left.p == once.p, "again: with the picture under a part of it drawn again");
+    // Many places, more than are kept; the canvas's part changes.
+    Pixels crowd, crowded;
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 70; ++k) {
+            std::fill(crowd.p.begin(), crowd.p.end(), 0x1234);
+            draw(&crowd, text, k, gold);
+        }
+    }
+    draw(&crowded, text, 69, gold);
+    Check(crowd.p == crowded.p, "again: more places than are kept");
+    // One that stays, among more others than are kept.
+    Pixels stays, others;
+    for (int k = 0; k < 70; ++k) {
+        draw(&stays, text, 20, gold);
+        draw(&others, text, k, gold);
+    }
+    Check(stays.p == once.p, "again: one that is drawn all the time is kept, whatever else is drawn");
+    Pixels cut, half;
+    half.canvas.right = 40;
+    draw(&half, text, 20, gold);
+    cut.canvas.right = 40;
+    draw(&cut, text, 20, gold);
+    draw(&cut, text, 20, gold);
+    bool same = cut.p == half.p && cut.Untouched();
+    cut.canvas.right = Pixels::kW;
+    draw(&cut, text, 20, gold);
+    for (int x = 44; x < 100; ++x) { // away from the border of the part
+        for (int y = 0; y < Pixels::kH; ++y) {
+            same = same && cut.At(x, y) == once.At(x, y);
+        }
+    }
+    Check(same, "again: in a part of the pixels, then in all of them");
+}
+
 void TestLines()
 {
     auto face = MakeFace();
@@ -1311,14 +1116,6 @@ void TestCodes()
         room = room && Measure(s, none) <= w && Classify(s) != Kind::OneByte;
     }
     Check(room, "shorten: never wider than the room, never half a character");
-}
-
-void WriteFont(const char *name, const Bytes &f)
-{
-    if (std::FILE *o = std::fopen(name, "wb")) {
-        std::fwrite(f.data(), 1, f.size(), o);
-        std::fclose(o);
-    }
 }
 
 void TestSet()
@@ -1615,7 +1412,7 @@ uint16_t Rgb(int r, int g, int b)
 int Sheet(char **a)
 {
     UseReal(a + 1);
-    constexpr int kW = 420, kH = 246;
+    constexpr int kW = 420, kLightGround = 246, kH = kLightGround + 120;
     std::vector<uint16_t> p(kW * kH, Rgb(30, 120, 165));
     Canvas canvas(p.data(), kW, kW, kH);
     const Style light{Rgb(197, 238, 255), Rgb(8, 32, 49), -1, -1}, link{Rgb(255, 230, 120), Rgb(8, 32, 49), -1, -1},
@@ -1661,7 +1458,18 @@ int Sheet(char **a)
     line(Level::Normal, S(kSampleMissing), 12, y, light, common);
     y += 18;
     line(Level::Side, Shorten(S(kSampleText), 200, Format(FontOf(Level::Side), Codes::None, -1, 6)), 12, y, light, common);
-    std::printf("the last line's y: %d of %d\n", y, kH);
+    std::printf("the last line's y: %d of %d\n", y, kLightGround);
+    // The four sizes with a soft shadow, on the ground it is made for.
+    std::fill(p.begin() + kLightGround * kW, p.end(), Rgb(90, 45, 20));
+    y = kLightGround + 6;
+    const Style white{0xFFDF, Rgb(49, 24, 8), 1, 1, Rgb(82, 41, 16), true}, gold{0xEE49, Rgb(49, 24, 8), 1, 1, Rgb(82, 41, 16), true};
+    line(Level::Title, S(kSampleTitle), 12, y, gold, title);
+    y += 40;
+    for (const Level level : {Level::Text, Level::Normal, Level::Side}) {
+        line(level, S(kSampleNormal), 12, y, white, common);
+        line(level, S(kSampleSide), 290, y, gold, common);
+        y += 23;
+    }
     WriteBmp(a[0], p, kW, kH, 1);
     WriteBmp((std::string(a[0]) + "_3x.bmp").c_str(), p, kW, kH, 3);
     return 0;
@@ -1738,6 +1546,7 @@ int main(int argc, char **argv)
     TestShades();
     TestBaseline();
     TestDraw();
+    TestAgain();
     TestLines();
     TestCodes();
     TestSet(); // last: it switches the feature off

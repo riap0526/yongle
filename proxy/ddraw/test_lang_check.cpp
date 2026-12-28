@@ -49,6 +49,12 @@ void EachWindow(void (*use)(void *, Window &, std::vector<Page>, const std::stri
 }
 } // namespace core::options::options_host
 
+// glyphs.cpp's Attach hashes the font files (core/platform/exe_identity); this test never attaches, so the hash is a stand-in
+// that reads nothing.
+namespace core::exe {
+bool Sha256File(const wchar_t *, char *, std::uint64_t *) { return false; }
+} // namespace core::exe
+
 namespace {
 
 int g_failures = 0;
@@ -239,6 +245,21 @@ void Report()
               Has(f, "Text.eng: group 2, text 1") && Has(f, "MM.eng: not there; the English one is used.") &&
               Has(f, "Events.txt: NOT USED, the English one is: group 0 has 3 strings, the English file 2."),
           "report: the game's own files");
+    files.gameFiles[0].lines = "text.txt";
+    files.gameFiles[1].lines = "mm.txt";
+    files.gameFiles[2].lines = "eventmsg.txt";
+    const std::string l = check::Make(files).report;
+    Check(Has(l, "Text.eng: used, and not the texts in text.txt.") &&
+              Has(l, "MM.eng: not there; the texts in mm.txt are used (ddraw_proxy.log says how many).") &&
+              Has(l, "Events.txt: NOT USED, the texts in eventmsg.txt are: group 0 has 3 strings") && !Has(l, "the English one"),
+          "report: ... with files in lines beside them");
+    files.info.gameFilesOk = false;
+    files.info.gameFilesWhy = "its letters are not the game's";
+    files.gameFiles = {files.gameFiles[1]};
+    const std::string u = check::Make(files).report;
+    Check(Has(u, "None of them is used: its letters are not the game's.") &&
+              Has(u, "MM.eng: the texts in mm.txt are used (ddraw_proxy.log says how many).") && !Has(u, "not there"),
+          "report: ... the whole ones not used at all, those in lines are");
 }
 
 // The report and the game have to agree, whatever is in the files.
@@ -543,7 +564,7 @@ void Job()
     const std::string text = MakeText({{"Pause"}, {"x"}, {"word", "file", "word"}, {"", "a.sav"}});
     static const GameFile files[] = {{"Text.eng", FileKind::Text}, {"MM.eng", FileKind::Messages},
                                      {"Edit.eng", FileKind::Text}};
-    static const GameFiles game{"test", files, 3, 0};
+    static const GameFiles game{"test", files, 3, 0, true};
     const std::string nl = base + "languages\\nl\\", de = base + "languages\\de\\", bad = base + "languages\\bad name\\";
     WriteText(base + "Text.eng", text);
     WriteText(nl + "Text.eng", MakeText({{"Pauze"}, {"x"}, {"woord", "bestand", "woord"}, {"", "a.sav"}}));

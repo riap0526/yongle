@@ -4,6 +4,8 @@
 #include "core/hook/site.h"
 #include "core/lang/cjk/utf8.h"
 #include "core/lang/eng_check.h"
+#include "core/lang/font_text.h"
+#include "core/lang/game_texts.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/settings/ini_text.h"
@@ -14,6 +16,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <utility>
 
 namespace core::lang {
 namespace {
@@ -22,6 +25,9 @@ constexpr const char *kFolder = "languages";
 constexpr int kMaxFiles = 8;
 constexpr const char *kOurFiles[] = {"common.txt", "game.txt"}; // in the order they are read
 constexpr DWORD kLargestOurs = 4 * 1024 * 1024; // bytes; about 100 times what all our texts take
+// The game's texts in lines (core/lang/game_texts.h), by FileKind.
+constexpr const char *kLineFiles[] = {"text.txt", "mm.txt", "eventmsg.txt"};
+constexpr DWORD kLargestLines = 16 * 1024 * 1024; // about 30 times what the largest one takes
 
 } // namespace
 
@@ -32,10 +38,15 @@ struct Prepared {
     std::string folder; // "": English
     PackInfo info;      // its pack.ini
     const Table *ours = nullptr;
+    const cjk::FontSet *fonts = nullptr;
     // Per file: 0 not asked yet, 1 the language's file is used, -1 the English one.
     mutable int verdict[kMaxFiles] = {};
     mutable int missing[kMaxFiles] = {};     // sentences it has not (event messages)
     mutable std::string path[kMaxFiles]; // the language's file, as handed to the game
+    mutable int left[kMaxFiles] = {};    // texts that stayed in English when it was made from lines
+    // By FileKind: the lines, once they were asked for (nullptr: none).
+    mutable const game_texts::Lines *lines[3] = {};
+    mutable bool linesRead[3] = {};
 };
 
 namespace {
@@ -43,6 +54,9 @@ namespace {
 const Prepared g_english;
 const Prepared *g_state = &g_english;
 const unsigned char *g_letters = nullptr;
+const unsigned char *g_shown = nullptr; // UseLetters
+std::string g_base; // the last Prepare's; empty: the current folder, from which the game opens its files too
+bool g_fontsNamed = false;
 
 bool SameText(const char *a, const char *b)
 {
@@ -107,12 +121,17 @@ bool FolderUsable(const GameFiles &files, const std::string &base, const std::st
     if (!ReadWhole(LanguagePath(base, folder, "pack.ini"), &ini)) {
         return no(": no pack.ini");
     }
-    const PackInfo pack = *info = ReadPack(ini, files.game);
+    *info = ReadPack(ini, files.game);
+    if (info->utf8 && !files.utf8) {
+        info->gameFilesOk = false;
+        info->gameFilesWhy = "texts of the game's own cannot be shown in a language's fonts yet";
+    }
+    const PackInfo pack = *info;
     if (!pack.ok) {
         return no("\\pack.ini: " + pack.why);
     }
     if (!pack.gameFilesOk && log) {
-        core_log("language: languages\\%s\\pack.ini: %s; the game's own files there are not used", folder.c_str(),
+        core_log("language: languages\\%s\\pack.ini: %s; whole files of the game's there are not used (files in lines are)", folder.c_str(),
                  pack.gameFilesWhy.c_str());
     }
     for (int i = 0; pack.gameFilesOk && i < files.count; ++i) {
@@ -125,11 +144,16 @@ bool FolderUsable(const GameFiles &files, const std::string &base, const std::st
             return true;
         }
     }
+    for (const char *name : kLineFiles) {
+        if (game_texts::Supported() && Exists(LanguagePath(base, folder, name))) {
+            return true;
+        }
+    }
     return no(": no text file that can be used is there");
 }
 
 // Our own texts of a folder (nullptr: it has none).
-const Table *ReadOurs(const std::string &base, const std::string &folder, const unsigned char *letters)
+const Table *ReadOurs(const std::string &base, const std::string &folder, const unsigned char *letters, bool ownFont)
 {
     std::vector<StringFile> files;
     for (const char *name : kOurFiles) {
@@ -150,7 +174,7 @@ const Table *ReadOurs(const std::string &base, const std::string &folder, const 
             files.push_back(std::move(file));
         }
     }
-    return files.empty() ? nullptr : ReadStrings(files, letters);
+    return files.empty() ? nullptr : ReadStrings(files, letters, ownFont);
 }
 
 // value when it is UTF-8, else "".
@@ -181,6 +205,19 @@ PackInfo ReadPack(const std::string &ini, const char *game)
             }
             continue;
         }
+        if (SameText(l.section.c_str(), "fonts")) {
+            const std::pair<const char *, std::string *> keys[] = {{"small", &info.fonts.side},
+                                                                   {"normal", &info.fonts.normal},
+                                                                   {"text", &info.fonts.text},
+                                                                   {"large", &info.fonts.title}};
+            for (const auto &[key, file] : keys) {
+                if (SameText(l.key.c_str(), key)) {
+                    *file = l.value;
+                    info.hasFonts = info.hasFonts || !l.value.empty();
+                }
+            }
+            continue;
+        }
         if (!SameText(l.section.c_str(), "pack")) {
             continue;
         }
@@ -203,9 +240,14 @@ PackInfo ReadPack(const std::string &ini, const char *game)
             info.madeFor = Utf8Only(l.value);
         }
     }
-    if (!encoding.empty() && encoding != "1252" && !SameText(encoding.c_str(), "windows-1252")) {
+    const bool utf8 = SameText(encoding.c_str(), "utf-8") || SameText(encoding.c_str(), "utf8");
+    if (info.hasFonts && (utf8 || encoding.empty())) {
+        info.utf8 = true;
+    }
+    else if (!encoding.empty() && encoding != "1252" && !SameText(encoding.c_str(), "windows-1252")) {
         info.gameFilesOk = false;
-        info.gameFilesWhy = "encoding " + encoding + " cannot be shown (only 1252)";
+        info.gameFilesWhy = "encoding " + encoding + " cannot be shown (" +
+                            (utf8 ? "utf-8 needs [fonts])" : info.hasFonts ? "only utf-8 or 1252)" : "only 1252)");
     }
     if (format.empty()) {
         info.why = "no [pack] format";
@@ -294,6 +336,43 @@ std::vector<Language> Languages(const GameFiles &files, const std::string &base,
 
 namespace {
 
+// A file of lines as a whole; false: not there, or not usable (logged).
+bool ReadLinesFile(const std::string &path, const std::string &name, std::string *text)
+{
+    WIN32_FILE_ATTRIBUTE_DATA found;
+    if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &found)) {
+        return false;
+    }
+    if (found.nFileSizeHigh != 0 || found.nFileSizeLow > kLargestLines || !ReadWhole(path, text)) {
+        core_log("language: %s: too large, or cannot be read; not used", name.c_str());
+        return false;
+    }
+    return true;
+}
+
+// The language's lines for the files of a kind, or nullptr.
+const game_texts::Lines *LinesOf(const Prepared &p, FileKind kind)
+{
+    const size_t k = static_cast<size_t>(kind);
+    if (!p.linesRead[k] && !p.folder.empty() && game_texts::Supported()) {
+        p.linesRead[k] = true;
+        const std::string path = LanguagePath(p.base, p.folder, kLineFiles[k]);
+        const std::string name = std::string(kFolder) + "\\" + p.folder + "\\" + kLineFiles[k];
+        std::string text;
+        if (!ReadLinesFile(path, name, &text)) {
+            return nullptr;
+        }
+        game_texts::Lines *lines = new game_texts::Lines(game_texts::ReadLines(name, text, true));
+        if (lines->entries.empty()) {
+            core_log("language: %s: no texts in it", name.c_str());
+            delete lines;
+            return nullptr;
+        }
+        p.lines[k] = lines;
+    }
+    return p.lines[k];
+}
+
 // The language's file of the game's file number i, or nullptr: judged once, logged.
 const char *FileOf(const Prepared &p, int i)
 {
@@ -318,6 +397,10 @@ const char *FileOf(const Prepared &p, int i)
             v = f.kind == FileKind::Text       ? CheckText(lang, english)
                 : f.kind == FileKind::Messages ? CheckMessages(lang, english)
                                                : CheckKeyed(lang, english);
+            if (v.ok && p.info.utf8) {
+                v = CheckUtf8(lang, f.kind == FileKind::Text ? kTextStrings : f.kind == FileKind::Messages ? kMessageStrings : 0,
+                              std::move(v));
+            }
         }
         p.verdict[i] = v.ok ? 1 : -1;
         p.missing[i] = static_cast<int>(v.missing.size());
@@ -325,7 +408,7 @@ const char *FileOf(const Prepared &p, int i)
         if (v.ok) {
             core_log("language: %s from languages\\%s", f.name, p.folder.c_str());
         }
-        else {
+        else if (Exists(path) || !LinesOf(p, f.kind)) {
             core_log("language: %s: the English file (languages\\%s\\%s: %s)", f.name, p.folder.c_str(), f.name,
                      v.why.c_str());
         }
@@ -342,8 +425,11 @@ const char *FileOf(const Prepared &p, int i)
 const Prepared *Prepare(const GameFiles &files, const std::string &base, const std::string &want, const std::string &ui,
                         const unsigned char *letters, bool check)
 {
+    letters = g_shown ? g_shown : letters;
     g_letters = letters;
+    g_base = base;
     std::vector<Language> usable = Languages(files, base, true);
+    g_fontsNamed = std::any_of(usable.begin(), usable.end(), [](const Language &l) { return l.info.hasFonts; });
     if (usable.empty()) {
         return SameText(want.c_str(), kAuto) || SameText(want.c_str(), kEnglish) ? &g_english : nullptr;
     }
@@ -384,11 +470,25 @@ const Prepared *Prepare(const GameFiles &files, const std::string &base, const s
     p->info = std::move(usable[static_cast<size_t>(chosen)].info);
     core_log("language: languages\\%s (of %d usable); each file is checked against the English one%s", p->folder.c_str(),
              static_cast<int>(usable.size()), check ? "" : " when the game opens it");
-    p->ours = ReadOurs(base, p->folder, letters);
+    if (p->info.hasFonts) {
+        const char *why = font_text::WhyNot();
+        if (why) {
+            core_log("language: languages\\%s: its fonts cannot be used: %s", p->folder.c_str(), why);
+        }
+        else {
+            p->fonts = cjk::LoadFonts(LanguagePath(base, p->folder, ""), p->info.fonts);
+        }
+        if (!p->fonts) {
+            core_log("language: languages\\%s: not used without its fonts", p->folder.c_str());
+            delete p;
+            return nullptr;
+        }
+    }
+    p->ours = ReadOurs(base, p->folder, letters, p->fonts != nullptr);
     if (check) {
         bool any = Count(p->ours) > 0;
         for (int i = 0; i < p->count; ++i) {
-            any = FileOf(*p, i) != nullptr || any;
+            any = FileOf(*p, i) != nullptr || LinesOf(*p, p->files[i].kind) != nullptr || any;
         }
         if (!any) {
             core_log("language: languages\\%s: nothing of it can be used", p->folder.c_str());
@@ -403,6 +503,7 @@ const Prepared *Use(const Prepared *language)
     const Prepared *before = g_state;
     g_state = language ? language : &g_english;
     g_folder.store(!g_state->folder.empty(), std::memory_order_release);
+    font_text::Use(g_state->fonts);
     UseTable(g_state->ours);
     return before;
 }
@@ -499,22 +600,115 @@ const char *Redirect(const char *name, bool *gaps)
     return nullptr;
 }
 
+game_texts::Letters CurrentLetters()
+{
+    return {g_state->fonts != nullptr, g_letters};
+}
+
+bool ReadOfLanguage(const std::string &file, std::string *text, std::string *name)
+{
+    if (g_state->folder.empty()) {
+        return false;
+    }
+    *name = std::string(kFolder) + "\\" + g_state->folder + "\\" + file;
+    return ReadLinesFile(LanguagePath(g_state->base, g_state->folder, file.c_str()), *name, text);
+}
+
+const char *LinesFile(FileKind kind)
+{
+    return game_texts::Supported() ? kLineFiles[static_cast<size_t>(kind)] : nullptr;
+}
+
+FileLines GivenLines(const char *name)
+{
+    FileLines given{nullptr, {}, CurrentLetters()};
+    for (int i = 0; name && i < g_state->count; ++i) {
+        const GameFile &f = g_state->files[i];
+        if (SameText(f.name, name) && !FileOf(*g_state, i)) {
+            given.lines = LinesOf(*g_state, f.kind);
+            if (given.lines && f.kind != FileKind::Keyed && !ReadWhole(g_state->base + f.name, &given.english)) {
+                core_log("language: %s: the English texts (the file could not be read)", name);
+                g_state->left[i] = 1;
+                given.lines = nullptr;
+            }
+        }
+    }
+    return given;
+}
+
+bool EnglishFile(const char *name, std::string *english)
+{
+    return name && *name && ReadWhole(g_base + name, english);
+}
+
+void NoteLeft(const char *name, int left)
+{
+    for (int i = 0; i < g_state->count; ++i) {
+        if (SameText(g_state->files[i].name, name)) {
+            g_state->left[i] = left;
+        }
+    }
+}
+
 const std::string &Current()
 {
     return g_state->folder;
 }
 
+void UseLetters(const unsigned char *letters)
+{
+    g_shown = letters;
+}
+
+bool FontsNamed()
+{
+    return g_fontsNamed;
+}
+
+bool FontsLost()
+{
+    return g_state->fonts && !font_text::Works();
+}
+
+void FontsFailed()
+{
+    if (g_state->fonts) {
+        core_log("language: languages\\%s: not used without its fonts; the English texts", g_state->folder.c_str());
+        Use(nullptr);
+    }
+}
+
+void LoadFontsForNames(const std::vector<Language> &languages)
+{
+    static bool tried = false;
+    if (tried || g_state->fonts || font_text::WhyNot()) {
+        return;
+    }
+    for (const Language &l : languages) {
+        if (!l.info.hasFonts) {
+            continue;
+        }
+        tried = true;
+        if (const cjk::FontSet *fonts = cjk::LoadFonts(LanguagePath(g_base, l.folder, ""), l.info.fonts)) {
+            core_log("language: the fonts of languages\\%s show the languages' names", l.folder.c_str());
+            font_text::Spare(fonts);
+            return;
+        }
+    }
+}
+
 bool ShowableNow(std::string *text)
 {
     char32_t missing = 0;
-    return Showable(text, g_letters, &missing);
+    return Showable(text, g_letters, &missing) || font_text::CanShow(*text);
 }
 
 bool SomeEnglish()
 {
     bool some = false;
     for (int i = 0; i < g_state->count; ++i) {
-        some = !FileOf(*g_state, i) || g_state->missing[i] > 0 || some;
+        const bool file = FileOf(*g_state, i) != nullptr;
+        some = (file ? g_state->missing[i] > 0 : !LinesOf(*g_state, g_state->files[i].kind) || g_state->left[i] > 0) || some;
     }
     return some;
 }

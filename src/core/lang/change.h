@@ -12,6 +12,9 @@
 // way and the setting set to it. When that fails too, the language before stays. After a fault the language is not changed
 // any more in this run. So at every exit the game's texts, ours and the files the game would open are of one language.
 //
+// A language whose own fonts had an error (core/lang/font_text.h) is changed to English the same way at the next pass that
+// allows it.
+//
 // Threads: the game thread.
 #pragma once
 

@@ -9,6 +9,7 @@
 #include "core/lang/cjk/face.h"
 
 #include <string>
+#include <string_view>
 
 namespace core::lang::cjk {
 
@@ -28,14 +29,25 @@ struct FontNames {
     std::string side, normal, text, title;
 };
 
-// Loads a language's fonts and uses them from now on. folder: the language's folder with the separator at its end.
-// False (logged, with the reason and the file): the fonts in use stay as they are, none or another language's.
+// A language's fonts, loaded; never freed.
+struct FontSet;
+// Loads them, without using them yet. folder: the language's folder with the separator at its end. nullptr (logged, with
+// the reason and the file): they cannot be used.
+const FontSet *LoadFonts(const std::string &folder, const FontNames &names);
+// In use from now on; nullptr: no language's (the game's own language).
+void UseSet(const FontSet *fonts);
+// Used while no language's fonts are in use: the names of the languages in the list.
+void UseSpare(const FontSet *fonts);
+// Both at once. False: the fonts in use stay as they are, none or another language's.
 bool UseFonts(const std::string &folder, const FontNames &names);
-// No language's fonts from now on (the game's own language).
 void UseNoFonts();
 
 // The font of a level, or nullptr: none in use, or switched off after an error. Asked again for every string.
 Face *FontOf(Level level);
+// Whether the language in use has fonts of its own (those kept for the names in the list do not count).
+bool LanguageHasFonts();
+// Whether that font has every character of a text.
+bool HasAll(Level level, std::string_view text);
 // Goes up whenever the fonts in use change.
 unsigned Changes();
 

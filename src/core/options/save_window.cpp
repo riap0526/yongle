@@ -110,6 +110,9 @@ std::string Drawn(const std::string &name)
 // The text in lines no wider than the width, broken at spaces (a word wider than that is cut with "...").
 std::vector<std::string> Wrap(Painter &p, const std::string &text, int width, Font f)
 {
+    if (fit::NeedsFont(text)) {
+        return fit::Lines(text, width, [&p, f](const std::string &s) { return p.TextWidth(s.c_str(), f); });
+    }
     std::vector<std::string> lines;
     std::string line;
     size_t at = 0;
@@ -868,7 +871,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
         }
         if (lines.size() > static_cast<size_t>(kExportLines)) {
             if (fit::On()) { // the last line goes on, and is cut where it has no more room
-                lines[kExportLines - 1] += " " + lines[kExportLines];
+                lines[kExportLines - 1] += (fit::NeedsFont(exportMessage_) ? "" : " ") + lines[kExportLines];
             }
             lines.resize(kExportLines);
         }

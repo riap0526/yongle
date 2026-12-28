@@ -6,20 +6,33 @@
 // more), so one table draws a wrong letter in those fonts. Zeus's table also sends seven letters to wrong images in
 // every font. The game layer tells which fonts swap which pairs and what its table needs fixed; around each call of
 // the game's functions that take a font and read the table, the table holds that font's values, and the game's own
-// again when the call returns (outside those calls the game's memory is as the game has it).
+// again when the call returns.
 //
-// Only the letters' entries change, never which characters have an image: the functions that only ask whether a
-// character has one (drawing a string, before it calls the per-letter function) get the same answer for every font.
+// The letters and signs a font has no image of (core/lang/made_letters.h: Ç, Ë, õ, quotation marks and dashes) are put
+// together from its own images the first time they are needed. The game draws and measures them itself: for the length of one
+// call one plain letter's image is another picture (its 72-byte entry in the game's list of images: where the pixels are, how
+// wide and how high) and the character is given that letter's number. So the game's own clipping, colors and outlines apply,
+// and its memory is as it was when the call returns.
+//
+// The functions that only ask whether a character has an image (drawing a string, before it calls the per-letter
+// function) read the table outside those calls: there a letter we make has a number for good, and the no-break space, which
+// some tables give a letter's image, has none (a space). Nothing else of the game's memory is changed outside the calls,
+// and the table is the game's again when something goes wrong.
 #pragma once
 
 #include "core/hook/site.h"
+#include "core/lang/made_letters.h"
 
 namespace core::lang::glyphs {
 
-// The switches of a font: which pairs its images have the other way round from the table.
-constexpr unsigned kLower = 1;    // à/â, è/ê, ì/î, ò/ô, ù/û
-constexpr unsigned kCapitalE = 2; // È/Ê
-constexpr unsigned kCapitalO = 4; // Ò/Ô
+// The switches of a font: which of its images are not in the order the table has them in, and what its letters are like.
+constexpr unsigned kLower = 1;         // à/â, è/ê, ì/î, ò/ô, ù/û the other way round
+constexpr unsigned kCapitalE = 2;      // 115 and 116 are É once more and Ê, not Ê and È: no image of È
+constexpr unsigned kCapitalO = 4;      // 120 .. 123 are Ö Ó Ô Ò, not Ó Ô Ò Ö
+constexpr unsigned kPlainE = 8;        // 106 is E without its accent, not É: that is 115
+constexpr unsigned kDark = 16;         // dark letters with a light shadow (made_letters.h Stroke; without either: Light)
+constexpr unsigned kEdged = 32;        // light letters with a dark edge
+constexpr unsigned kShortCapitals = 64; // made_letters.h Kind
 
 // A table entry the game has wrong in every font: the character and its image's number.
 struct Fix {
@@ -34,10 +47,14 @@ struct Change {
 };
 constexpr int kMaxChanges = 32;
 
-// The changes for a font, given the game's table (224 entries, character - 0x20): the fixes, then each switched
-// pair's two (fixed) values exchanged. Returns the count (at most kMaxChanges); entries that would not change are
-// left out.
+// The changes for a font, given the game's table (224 entries, character - 0x20): the fixes, then what its switches
+// say, on the fixed values. Returns the count (at most kMaxChanges); entries that would not change are left out.
 int Changes(const unsigned char *table, const Fix *fixes, int fixCount, unsigned switches, Change *out);
+
+// Whether the images of a font with these switches are right for a character from 0x80 (its changes made).
+bool HasImage(unsigned char character, unsigned switches);
+// Whether it is one that is put together in such a font.
+bool IsMade(unsigned char character, unsigned switches);
 
 // The height of an accented letter. The games draw a glyph from the top, a plain letter at y - 3 (rich text: at y),
 // and every image of a font as tall as the others, so the letters stand on one line; an accented image is taller by
@@ -58,18 +75,18 @@ unsigned char PlainLetter(unsigned char character);
 // uses, and the characters it always moves up 2 (none: nullptr, 0).
 int GameLift(unsigned char character, int height, int lineHeight, const unsigned char *fixedTwo, int fixedTwoCount);
 
-// What the game layer gives for the heights: the height of an image (by its number, as the draw functions read it;
-// below 0 when it cannot tell), the line height draw_glyph uses at the time of a call, rich_draw_glyph's (a constant
+// What the game layer gives for the heights: an image's 72-byte entry (by its number, as the draw functions find it;
+// nullptr when it cannot tell), the line height draw_glyph uses at the time of a call, rich_draw_glyph's (a constant
 // in both games) and the characters both always move up 2.
 struct Heights {
-    int (*imageHeight)(int image);
+    unsigned char *(*imageEntry)(int image);
     int (*drawLineHeight)();
     int richLineHeight;
     const unsigned char *fixedTwo;
     int fixedTwoCount;
-    Heights(int (*imageHeight)(int image), int (*drawLineHeight)(), int richLineHeight,
+    Heights(unsigned char *(*imageEntry)(int image), int (*drawLineHeight)(), int richLineHeight,
             const unsigned char *fixedTwo, int fixedTwoCount)
-        : imageHeight(imageHeight), drawLineHeight(drawLineHeight), richLineHeight(richLineHeight),
+        : imageEntry(imageEntry), drawLineHeight(drawLineHeight), richLineHeight(richLineHeight),
           fixedTwo(fixedTwo), fixedTwoCount(fixedTwoCount)
     {
     }
@@ -99,19 +116,28 @@ struct English {
 enum class Edition { English, OtherTable, OtherFonts };
 Edition CheckEdition(const English &english, const unsigned char *table, const char *const *fontSha256);
 
+// The fonts: one group of images each in the first of English::files, group 1 to `count` - 1 (at most kMaxFonts - 1),
+// switches[group] what that font is like, and the group of the font a function was given (the first image of the
+// font, as the game passes it; 0 for one that is not known).
+constexpr int kMaxFonts = 32;
+struct Fonts {
+    const unsigned *switches;
+    int count;
+    int (*groupOf)(int font);
+    Fonts(const unsigned *switches, int count, int (*groupOf)(int font)) : switches(switches), count(count), groupOf(groupOf) {}
+};
+
 // What the game layer gives: the table's game address (character - 0x20), the table's fixes (none: nullptr, 0), the
-// switches of the font a function was given (the first image of the font, as the game passes it; 0 for a font that
-// is not known or swaps nothing), the heights and the English edition.
+// fonts, the heights and the English edition.
 struct Game {
     DWORD table;
     const Fix *fixes;
     int fixCount;
-    unsigned (*switches)(int font);
+    Fonts fonts;
     Heights heights;
     English english;
-    Game(DWORD table, const Fix *fixes, int fixCount, unsigned (*switches)(int font), const Heights &heights,
-         const English &english)
-        : table(table), fixes(fixes), fixCount(fixCount), switches(switches), heights(heights), english(english)
+    Game(DWORD table, const Fix *fixes, int fixCount, const Fonts &fonts, const Heights &heights, const English &english)
+        : table(table), fixes(fixes), fixCount(fixCount), fonts(fonts), heights(heights), english(english)
     {
     }
 };
@@ -132,13 +158,34 @@ struct Sites {
     }
 };
 
-// After every module that checks these functions' first bytes (the hooks change them): checks the four sites and
-// installs the hooks. A site that does not match is left as the game has it (its letters as before), logged; when
-// the table or the fonts are not the English edition's (CheckEdition), no hook is installed, logged.
+// Before anything is read that the fonts have to show: looks whether the table, the fonts and the four functions are the
+// English edition's (CheckEdition), logged. Returns which characters the fonts can show then (224 entries, character -
+// 0x20, 0: not; for core/lang/pack.h UseLetters; without the ones we make as soon as it turns out that they cannot be made);
+// nullptr: another edition, only the game's table tells.
+const unsigned char *Prepare(const Sites &sites, const Game &game);
+
+// After every module that checks these functions' first bytes (the hooks change them): installs the hooks. A site that
+// does not match is left as the game has it (its letters as before), logged; for another edition no hook is installed.
+// Letters are only made when all four are.
 void Attach(const Sites &sites, const Game &game);
+
+// A character from 0x80 in a font as the game draws it from now on, for a module that draws the game's texts itself: its
+// picture (false: none, or nothing of this is in use) and how many rows it starts above a plain letter's.
+bool Letter(int group, unsigned char character, core::lang::made_letters::Picture *out, int *up);
+// ... and one it has not: the number the game itself has for a character. now: what is in the game's table, where a letter
+// we make has another one's.
+int GamesNumber(unsigned char character, int now);
+// Asked before text_width's detour does anything: true, and the width, for a text that is not drawn in the game's fonts
+// (core/lang/font_text). Returns the game's own function behind the hook; nullptr: text_width is not hooked here.
+using WidthFirst_fn = bool (*)(const char *text, int font, int *width);
+using TextWidth_fn = int(__cdecl *)(const char *text, int font);
+TextWidth_fn AskWidthFirst(WidthFirst_fn first);
 
 // The offline tests: the four detours (draw_glyph's, rich_draw_glyph's, text_width's, char_width's), for these
 // sites and this game (no hook installed: each calls the function at its site's address).
 const core::site::Detour *Detours(const Sites &sites, const Game &game, int *count);
+// ... and letters made from these images (group, number from 1) instead of the font file's; nullptr: none made, the table back.
+using ReadImage = bool (*)(int group, int number, core::lang::made_letters::Picture *out);
+void MakeForTest(ReadImage read);
 
 } // namespace core::lang::glyphs

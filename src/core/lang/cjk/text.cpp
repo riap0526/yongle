@@ -66,12 +66,54 @@ bool Digit(char c)
     return c >= '0' && c <= '9';
 }
 
+// U+00C0 .. U+00FF without their accents; "": no letter.
+constexpr const char *kPlain[64] = {
+    "A", "A", "A", "A", "A", "A", "AE", "C", "E", "E", "E", "E", "I", "I", "I", "I", "D", "N", "O", "O", "O", "O",
+    "O", "",  "O", "U", "U", "U", "U", "Y", "TH", "ss", "a", "a", "a", "a", "a", "a", "ae", "c", "e", "e", "e", "e",
+    "i", "i", "i", "i", "d", "n", "o", "o", "o", "o", "o", "",  "o", "u", "u", "u", "u", "y", "th", "y",
+};
+
+const char *PlainOf(char32_t c)
+{
+    if (c >= 0xC0 && c <= 0xFF) {
+        return kPlain[c - 0xC0];
+    }
+    switch (c) {
+    case 0x0152: return "OE";
+    case 0x0153: return "oe";
+    case 0x0160: return "S";
+    case 0x0161: return "s";
+    case 0x0178: return "Y";
+    case 0x017D: return "Z";
+    case 0x017E: return "z";
+    default: return "";
+    }
+}
+
 int SpaceWidth(Face *face)
 {
     return face->Has(' ') ? face->Advance(' ') : face->GetLook().px / 2;
 }
 
 } // namespace
+
+std::string WithPlainLetters(std::string_view text, const Face &face)
+{
+    std::string out;
+    out.reserve(text.size());
+    for (size_t at = 0; at < text.size();) {
+        const Decoded d = Decode(text, at);
+        const char *plain = d.character >= 0xC0 && d.character <= 0x17E ? PlainOf(d.character) : "";
+        if (*plain && !face.Has(d.character)) {
+            out += plain;
+        }
+        else {
+            out.append(text, at, static_cast<size_t>(d.bytes));
+        }
+        at += static_cast<size_t>(d.bytes);
+    }
+    return out;
+}
 
 bool MayBreak(char32_t before, char32_t after)
 {
@@ -139,7 +181,7 @@ bool Walk::Next(Item *item)
             i.type = Item::Code;
         }
         else {
-            width = format_.face->Advance(c);
+            width = format_.Advance(c);
         }
     }
     if (i.type == Item::Ink) {
@@ -212,6 +254,9 @@ Line LineFrom(std::string_view text, size_t at, int room, int indent, const Form
         case Item::Picture:
             finish(end, x, start + i.bytes, kNoLink, Stop::Picture);
             line.picture = i.number;
+            if (line.next < text.size() && text[line.next] == '\t') { // the game takes one character after the number away
+                ++line.next;
+            }
             return line;
         case Item::Break:
             if (any) {
@@ -324,7 +369,7 @@ std::string Shorten(std::string_view text, int room, const Format &format)
     }
     const bool one = format.face->Has(kEllipsis);
     const char *dots = one ? "\xE2\x80\xA6" : "...";
-    const int dotsWidth = (one ? format.face->Advance(kEllipsis) : 3 * format.face->Advance('.')) + format.tail;
+    const int dotsWidth = (one ? format.face->Advance(kEllipsis) : 3 * format.Advance('.')) + format.tail;
     if (dotsWidth > room) {
         return {};
     }

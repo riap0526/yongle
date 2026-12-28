@@ -31,7 +31,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - A bug in the original game: loading a saved game could make the empire map, goals, trade and Replay map use another city as yours. Now your city stays yours.
 - A bug in the original game: replaying a mission set in an earlier mission's city could bring back the city from the end of the mission, not the start.
 - A bug in the original game: when your city for a later mission was missing or couldn't be saved, no message appeared. A message now explains what to do.
-- A bug in the original game: accented letters such as à, ä, è and ê showed as other letters. Fonts without a capital È or Ò show É or Ó.
+- A bug in the original game: curly quotation marks and accented letters such as à, ä and Ç showed as other letters or not at all. They now show correctly.
 - A bug in the original game: accented letters and signs such as ß stood higher or lower than the letters around them. They now line up.
 - Starting the game with a saved game on the command line (`/sg=`) left loading text, such as "Loading the crossbows...", over the city. It now disappears when the city opens.
 - A bug in the original game: over time, fewer people could be out in your city at once. Loading a city now brings the lost room back.

@@ -19,6 +19,10 @@ constexpr char32_t kCutOff = 0xFFFFFFFE;
 // the text cuts off (a fixed buffer of the game was too small) is taken to the end.
 Decoded Decode(std::string_view text, size_t at);
 
+// A character without a picture or a width that Windows-1252 does not have: with it a text is drawn in the language's font
+// though all its letters are in the game's.
+constexpr char32_t kOwnFontMark = 0x200B;
+
 // Which way to draw a string.
 enum class Kind {
     Plain,     // ASCII only: the game's own way
