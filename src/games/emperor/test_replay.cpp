@@ -944,10 +944,20 @@ void CampaignFiles(const std::string &game)
     Check(with(b) == cf::State::Damaged, "a block that does not unpack");
     b = good;
     b.resize(b.size() - 68);
-    Check(with(b) == cf::State::Unknown, "no numbers after the last block: not laid out as known");
+    Check(with(b) == cf::State::Damaged, "cut after the last block: the game writes numbers there");
+    b.resize(good.size() - 64);
+    std::copy(good.end() - 68, good.end() - 64, b.end() - 4);
+    Check(with(b) == cf::State::Damaged, "cut after the first of the numbers");
+    b.resize(b.size() + 4);
+    std::copy(good.end() - 64, good.end() - 60, b.end() - 4);
+    Check(with(b) == cf::State::Damaged, "cut after their length");
+    // In front of the second of its blocks: whatever stands in what is left, it is not another kind of file.
+    std::uint32_t packed = 0;
+    std::memcpy(&packed, &good[8], 4);
+    Check(with(Bytes(good.begin(), good.begin() + 4 + 12 + packed)) == cf::State::Damaged, "cut between two blocks");
     b = good;
     b.resize(b.size() - 12);
-    Check(with(b) == cf::State::Unknown, "a number short: not laid out as known");
+    Check(with(b) == cf::State::Damaged, "a number short");
     b[b.size() - 1] ^= 1;
     b.resize(b.size() + 4, 7);
     Check(with(b) == cf::State::Unknown, "the last of the numbers is another");
@@ -1198,6 +1208,12 @@ void EarlierCities()
     Put(kept, Ours(Mission(2, 3)));
     g_messages.clear();
     Check(Asked("") && (Replay(), mark() == 3), "... unless there is another one");
+    Fresh(two);
+    Put(kept, GameSave(Mission(2, 4)));
+    Check(Asked("") && (Replay(), mark() == 4), "the start kept in the game's own format is read");
+    Fresh(two);
+    Put(start, Bytes(Ours(Mission(2, 1)).size(), 0));
+    Refused(two, English(nt::kSaveDamaged), "a start that holds nothing but 0: damaged");
     Fresh(two);
     bad = GameSave(Mission(2, 1));
     bad[bad.size() - (5000 + kEnd) % 0x8000 - 9] = 7; // its last block does not unpack: no such kind of one

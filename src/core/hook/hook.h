@@ -12,7 +12,8 @@ extern "C" {
 #endif
 
 /* Hooks target so that calls go to detour; *original receives a pointer that calls the unhooked function.
-   name is only for the log. Returns nonzero on success (the hook is then enabled). */
+   name is only for the log. Returns nonzero on success (the hook is then enabled); else *original is as it was:
+   nullptr, or the function itself where the caller starts with that and calls it whether hooked or not. */
 int core_hook_install(const char *name, void *target, void *detour, void **original);
 
 /* Same for an exported function of a module that is already loaded (e.g. L"user32.dll", "CreateWindowExA"). */

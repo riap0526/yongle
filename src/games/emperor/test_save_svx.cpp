@@ -18,6 +18,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -599,6 +600,26 @@ void Writing()
     g_check(r == 0 && IsLarger(), "svx: a route past 1,000 taken while reading: logged, the file's still put back");
 }
 
+// A file of ours whose first bytes are not ours any more, in the ways a disk or a program that ended leaves one.
+std::vector<std::pair<const char *, Bytes>> SpoiltStarts(const Bytes &good)
+{
+    std::vector<std::pair<const char *, Bytes>> out;
+    Bytes b = good;
+    std::fill(b.begin(), b.begin() + 12, static_cast<unsigned char>(0));
+    out.emplace_back("svx: refused: its first 12 bytes 0", b);
+    for (size_t i = 0; i < 12; ++i) {
+        b[i] = static_cast<unsigned char>(0xa7 + 31 * i);
+    }
+    out.emplace_back("svx: refused: its first 12 bytes others", b);
+    b = good;
+    b[5] ^= 0x20;
+    out.emplace_back("svx: refused: a letter of its mark another", b);
+    out.emplace_back("svx: refused: nothing but 0", Bytes(good.size(), 0));
+    out.emplace_back("svx: refused: 3 bytes long", Bytes(good.begin(), good.begin() + 3));
+    out.emplace_back("svx: refused: empty", Bytes());
+    return out;
+}
+
 void Refusals()
 {
     MakeLarger();
@@ -619,6 +640,11 @@ void Refusals()
     };
     std::vector<Bad> bad;
     const char *const damaged = notice::kSaveDamaged.english, *const newerOne = notice::kSaveFromNewerVersion.english;
+    // Nothing at its start says that it is ours.
+    const std::vector<std::pair<const char *, Bytes>> starts = SpoiltStarts(good);
+    for (const auto &s : starts) {
+        bad.emplace_back(s.first, s.second, damaged);
+    }
     bad.emplace_back("svx: refused: the file's end missing", Bytes(good.begin(), good.end() - 7), damaged);
     Bytes b = good;
     b[b.size() / 2] ^= 1;
@@ -661,6 +687,33 @@ void Refusals()
                     g_posted == c.text && NoLeftovers(kStem),
                 c.first);
     }
+    // The same while our reader is off after a fault: not for the game either. The window lists them as damaged.
+    bool kept = true, listed = true;
+    for (const auto &s : starts) {
+        Put(kSvx, s.second);
+        core::options::save_files::Entry e;
+        e.size = s.second.size();
+        e.openable = true;
+        save_svx::Classify(kSvx, &e);
+        listed = listed && !e.openable && e.note == damaged;
+        save_svx::ReadingOffForTest();
+        Fresh();
+        BuildingUse(77) = 0x5a;
+        const int r = Load(kSav);
+        kept = kept && r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveRestart.english;
+        save_svx::SetForTest(true, true, true);
+    }
+    g_check(kept, "svx: refused: its start spoilt, our reader off: not given to the game, told to restart");
+    g_check(listed, "svx: its start spoilt: listed as damaged");
+    // The game's own save with our extension is the game's to read.
+    Put(kSvx, inside);
+    Fresh();
+    g_check(Load(kSav) == 0 && g_loads == 1 && g_loaded == kSvx && !g_posted,
+            "svx: the game's own save under our extension: the game reads it as it is");
+    DeleteFileA(kSvx.c_str());
+    Fresh();
+    g_check(Load(kSvx) == 1 && g_loads == 1 && g_loaded == kSvx && !g_posted,
+            "svx: one that is not there: the game's to say, not damaged");
     Put(kSvx, good);
     // Another program has the file: kept from the game, which would clear the city first. Listed as such.
     for (const std::string &name : {kSav, kSvx}) {
@@ -972,6 +1025,15 @@ void Linked()
     r = begin();
     g_check(r == 0 && g_opened.empty() && g_posted == notice::kSaveDamaged.english && NoLeftovers(stem),
             "svc: a damaged one: \"not there\" for the game, which does not open it; the player told");
+    bool kept = true;
+    for (const auto &s : SpoiltStarts(first)) {
+        Put(svc, s.second);
+        g_opened.clear();
+        g_posted = nullptr;
+        r = begin();
+        kept = kept && r == 0 && g_opened.empty() && g_posted == notice::kSaveDamaged.english && Get(svc) == s.second;
+    }
+    g_check(kept, "svc: its start spoilt: the same");
     DeleteFileA(svc.c_str());
     g_posted = nullptr;
     r = begin();
@@ -1202,6 +1264,15 @@ void GoodBackupStays()
     const Bytes next = Get(svc);
     g_check(r == 0 && Get(svc + ".bak") == good && next != bad && next != good,
             "svc kept over a damaged one: the good .bak stays");
+    bool stays = true;
+    for (const auto &s : SpoiltStarts(good)) {
+        Put(svc, s.second);
+        MakeLarger();
+        r = Save(dat, kLinked);
+        stays = stays && r == 0 && Get(svc + ".bak") == good && Get(svc) != s.second && !Get(svc).empty();
+    }
+    g_check(stays, "svc kept over one whose start is spoilt: the good .bak stays");
+    Put(svc, next);
     MakeLarger();
     r = Save(dat, kLinked);
     g_check(r == 0 && Get(svc + ".bak") == next, "svc kept over a good one: that one is the .bak");

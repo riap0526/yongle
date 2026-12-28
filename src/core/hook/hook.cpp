@@ -47,12 +47,14 @@ extern "C" int core_hook_install(const char *name, void *target, void *detour, v
         return 0;
     }
     Target t{target, detour, {}, {}};
+    void *const before = *original;
     MH_STATUS st = MH_CreateHook(target, detour, original);
     if (st == MH_OK) {
         std::memcpy(t.before, target, sizeof(t.before)); // (nothing is written before MH_EnableHook)
         st = MH_EnableHook(target);
         if (st != MH_OK) {
             MH_RemoveHook(target);
+            *original = before; // not the trampoline, which is gone now
         }
     }
     if (st != MH_OK) {

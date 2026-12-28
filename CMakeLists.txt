@@ -497,6 +497,12 @@ add_executable(test_trace proxy/ddraw/test_trace.cpp src/core/diag/trace.cpp src
 target_include_directories(test_trace PRIVATE src)
 target_link_options(test_trace PRIVATE -static)
 
+# Offline test of core/hook/hook: a hook in and out, one that cannot be enabled, one that cannot be made.
+add_executable(test_hook proxy/ddraw/test_hook.cpp src/core/hook/hook.cpp src/core/log.cpp)
+target_include_directories(test_hook PRIVATE src)
+target_link_options(test_hook PRIVATE -static)
+target_link_libraries(test_hook PRIVATE minhook)
+
 # Offline test of core/reimpl (replaced functions: the environment, the entries, the comparison of pure and stateful
 # functions, the audit, count-only, the scan, the report; fake game functions in this test).
 add_executable(test_reimpl proxy/ddraw/test_reimpl.cpp src/core/reimpl/reimpl.cpp src/core/hook/hook.cpp

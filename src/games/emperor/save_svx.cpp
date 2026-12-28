@@ -132,6 +132,7 @@ const Var<BYTE> kMissionOwnMap{0xa4e5ac}, kMissionFrom{0xa4e5c0};
 const Var<char> kMission{0x10de118}; // campaign_index: the one played, from 0
 
 constexpr size_t kMostFile = 512u * 1024 * 1024;
+constexpr uint32_t kContainer = 0xfedcbaaa; // what a save of the game starts with: its zlib container
 constexpr uint32_t kSectionRecords = 4000;
 
 core::diag::Feature g_feature{"saves as .svx: written and read (games/emperor/save_svx)"};
@@ -210,7 +211,7 @@ bool ContainerEnd(const unsigned char *data, size_t size, size_t *end, std::stri
 {
     // The game packs at most 0x8000 bytes at a time into a buffer of 0x8d30; when its compressor fails, the length
     // stays the buffer's and the game writes that.
-    constexpr uint32_t kContainer = 0xfedcbaaa, kBlock = 0xabcdefff, kMostUnpacked = 0x8000, kRoom = 0x8d30;
+    constexpr uint32_t kBlock = 0xabcdefff, kMostUnpacked = 0x8000, kRoom = 0x8d30;
     if (!data || size < 4 || U32(data) != kContainer) {
         *why = "not the game's container";
         return false;
@@ -850,14 +851,11 @@ Refusal Prepare(LoadArgs *a)
     return Refusal::None;
 }
 
-// Ours, or a file with our extension that cannot be looked into now (another program has it): never for the game,
-// which would clear the city and then not open it.
+// Never for the game, which would clear the city first. Its own saves start with its container's number (compared at
+// 0x447d01); what does not, it reads as a very old save.
 bool MayBeOurs(const std::string &path)
 {
-    std::vector<unsigned char> start;
-    return files::IsOurs(path, kMark) ||
-           ((files::EndsWith(path, files::kSave) || files::EndsWith(path, files::kLinkedCity)) && rp::Exists(path) &&
-            !rp::ReadStart(path, 1, &start));
+    return files::MayBeOurs(path, kMark, [](uint32_t first) { return first == kContainer; });
 }
 
 // The mission's record in a save: item 17 of the stream (0xc5cae0) has it 9 bytes earlier than the memory, and stands at

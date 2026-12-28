@@ -41,6 +41,14 @@ std::string Stem(const std::string &path, const Pair &ext);
 // Whether the file is there and starts as a file of ours with this mark (its name does not say).
 bool IsOurs(const std::string &path, const char (&mark)[svx::kMarkSize + 1]);
 
+// Whether the file is one to check as ours, never one for the game: it is ours, or it has an extension of ours and
+// does not start as the game's own saves do (its start is damaged, or another program has the file). The game does not
+// check what it reads: it clears its city and ends, or takes the file for a very old save.
+// The extension alone is not enough: a city kept under it is as it came, which may be the game's own format.
+// gamesOwn: whether a save of the game's own can start with these four bytes.
+using GamesOwn_fn = bool (*)(uint32_t first);
+bool MayBeOurs(const std::string &path, const char (&mark)[svx::kMarkSize + 1], GamesOwn_fn gamesOwn);
+
 // The file to read when the game asks for path. chosen (a full path; empty: none), the player's choice, when it is of
 // the same name. Else for "<name><game>": ours when the game's own is not there, or ours is as new or newer (whole
 // seconds: a FAT drive keeps two; of the same second ours is the one, an export gives the game's own file its time).

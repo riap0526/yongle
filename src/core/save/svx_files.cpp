@@ -72,6 +72,24 @@ bool IsOurs(const std::string &path, const char (&mark)[svx::kMarkSize + 1])
     return replace::ReadStart(path, 12, &start) && svx::IsOurs(start.data(), start.size(), mark);
 }
 
+bool MayBeOurs(const std::string &path, const char (&mark)[svx::kMarkSize + 1], GamesOwn_fn gamesOwn)
+{
+    std::vector<unsigned char> start;
+    const bool read = replace::ReadStart(path, 12, &start);
+    if (read && svx::IsOurs(start.data(), start.size(), mark)) {
+        return true;
+    }
+    if (!(EndsWith(path, kSave) || EndsWith(path, kLinkedCity)) || !replace::Exists(path)) {
+        return false;
+    }
+    uint32_t first = 0;
+    if (!read || start.size() < sizeof(first)) {
+        return true;
+    }
+    std::memcpy(&first, start.data(), sizeof(first));
+    return !gamesOwn(first);
+}
+
 std::string Pick(const std::string &path, const std::string &chosen, const Pair &ext)
 {
     if (!chosen.empty() && _stricmp(Stem(chosen, ext).c_str(), Stem(path, ext).c_str()) == 0) {

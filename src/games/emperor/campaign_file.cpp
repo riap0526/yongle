@@ -32,7 +32,8 @@ std::string PathOf(const std::string &base, const std::string &name, bool inFold
     return inFolder ? base + name + "\\" + name + ".pak" : base + name + ".pak";
 }
 
-// The end of the container's last block; false: cut short or not one.
+// The end of the container's last block; false: cut short or not one. The game writes the numbers after it into every
+// campaign's file (0x43a7c0, both of its callers): without all of them the file is cut short.
 bool BlocksEnd(const std::vector<unsigned char> &d, std::size_t *end)
 {
     if (d.size() < 4 || U32(d.data()) != kContainer) {
@@ -47,8 +48,9 @@ bool BlocksEnd(const std::vector<unsigned char> &d, std::size_t *end)
         pos += 12 + packed;
     }
     *end = pos;
-    // Only the numbers may follow.
-    return pos == d.size() || (d.size() - pos >= 4 && U32(&d[pos]) == kTrailer);
+    // Their length in bytes is the second of them. It leaves out the last eight bytes of the file, which the game does not
+    // look at: one that ends in those counts as whole.
+    return d.size() - pos >= 8 && U32(&d[pos]) == kTrailer && U32(&d[pos + 4]) <= d.size() - pos;
 }
 
 // Where the ten records stand: the one place where each has its number.
@@ -91,7 +93,7 @@ State ReadFile(Campaign *c)
         return c->state = State::Damaged;
     }
     const std::size_t at = Records(s);
-    if (at == 0 || d.size() - end < kTrailerWords * 4 || U32(&d[end + 4]) != kTrailerWords * 4 ||
+    if (at == 0 || U32(&d[end + 4]) != kTrailerWords * 4 ||
         U32(&d[end + 4 * (kTrailerWords - 1)]) != kTrailer) {
         return Fail(c, State::Unknown, "not laid out as known");
     }
