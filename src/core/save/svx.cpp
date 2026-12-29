@@ -229,18 +229,20 @@ Check ParseHeader(const unsigned char *data, size_t have, uint64_t fileSize, con
 
 bool Unpack(const SectionView &s, std::vector<unsigned char> *out, std::string *why)
 {
+    out->clear();
+    if (s.unpacked > kMostUnpacked || (s.packing == Packing::Raw ? s.size != s.unpacked : s.unpacked == 0) ||
+        s.size > 0x7fffffff) {
+        if (why) {
+            *why = "a section of an impossible length";
+        }
+        return false;
+    }
     out->assign(s.unpacked, 0);
     if (s.packing == Packing::Raw) {
         if (s.size) {
             std::memcpy(out->data(), s.data, s.size);
         }
         return true;
-    }
-    if (s.unpacked == 0 || s.size > 0x7fffffff || s.unpacked > 0x7fffffff) {
-        if (why) {
-            *why = "a packed section of an impossible length";
-        }
-        return false;
     }
     int got = static_cast<int>(s.unpacked);
     if (!zip_decompress(s.data, static_cast<int>(s.size), out->data(), &got) || got != static_cast<int>(s.unpacked)) {

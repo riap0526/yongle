@@ -5404,7 +5404,7 @@ void SaveRefused()
         std::fclose(f);
     }
     if (FILE *f = std::fopen(kGoodFile, "wb")) {
-        std::fwrite("game", 1, 4, f);
+        std::fwrite("\5\0\0\0city", 1, 8, f); // an older version of the game: its blocks are not looked at
         std::fclose(f);
     }
     AtScreenR(0x30);

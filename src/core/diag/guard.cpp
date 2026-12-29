@@ -14,8 +14,8 @@ namespace core::diag {
 
 namespace {
 
-constexpr long kMaxHardware = 40, kMaxCpp = 20, kMaxLeft = 20; // logged per run
-std::atomic<long> g_loggedHardware{0}, g_loggedCpp{0};
+constexpr long kMaxHardware = 40, kMaxCpp = 20, kMaxLeft = 20, kMaxInLast = 6; // logged per run
+std::atomic<long> g_loggedHardware{0}, g_loggedCpp{0}, g_loggedInLast{0};
 HMODULE g_self = nullptr;
 constexpr unsigned kWhereSize = 1024; // module+offset, and the function and source line from the symbol table
 
@@ -27,9 +27,11 @@ struct GuardFrame {
     Feature *feature;
     Restore *undo;        // put back before the feature is switched off
     DWORD code;           // the exception that abandoned the call
+    bool last;            // only what nothing inside the call takes (GuardedLast): OnUnwind takes it, not Handler
     void *address;
 };
 thread_local GuardFrame *t_guard = nullptr;
+thread_local bool t_taking = false; // GuardedLast has taken an exception and unwinds what is inside
 bool g_ownRecord = false; // Guarded puts a record of its own into the SEH chain (RecordAllowed)
 
 bool Hardware(DWORD code)
@@ -409,9 +411,12 @@ LONG CALLBACK Handler(EXCEPTION_POINTERS *ep)
     if (!hardware && code != kCppException) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    GuardFrame *g = hardware ? t_guard : nullptr;
-    std::atomic<long> &count = hardware ? g_loggedHardware : g_loggedCpp;
-    if (g || count.fetch_add(1) < (hardware ? kMaxHardware : kMaxCpp)) {
+    const bool last = t_guard && t_guard->last;
+    GuardFrame *g = hardware && !last ? t_guard : nullptr;
+    // Those in GuardedLast apart: a program that takes its own there, at each save, must not use up what the log has for
+    // the game's.
+    std::atomic<long> &count = last ? g_loggedInLast : hardware ? g_loggedHardware : g_loggedCpp;
+    if (g || count.fetch_add(1) < (last ? kMaxInLast : hardware ? kMaxHardware : kMaxCpp)) {
         LogException(ep, g);
     }
     if (g && code != EXCEPTION_STACK_OVERFLOW) {
@@ -425,12 +430,28 @@ LONG CALLBACK Handler(EXCEPTION_POINTERS *ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-// Guarded's own record in the SEH chain. It takes no exception; the system also calls it when somebody outside Guarded
-// has taken one (the game's try/catch, its longjmp) and the stack is unwound past it.
+// Guarded's own record in the SEH chain. It takes no exception, except for GuardedLast; the system also calls it when
+// somebody outside Guarded has taken one (the game's try/catch, its longjmp) and the stack is unwound past it.
 struct UnwindRecord {
     EXCEPTION_REGISTRATION_RECORD r; // first: the system knows the record by its address
     GuardFrame *frame;
 };
+
+// GuardedLast's record is asked and nothing inside has taken the exception: the frames inside are unwound (their handlers
+// let go of what they hold), then back to Guarded.
+[[noreturn]] void Take(UnwindRecord *own, EXCEPTION_RECORD *er)
+{
+    GuardFrame *g = own->frame;
+    g->code = er->ExceptionCode;
+    g->address = er->ExceptionAddress;
+    t_taking = true;
+    // RtlUnwind(own, back here, er, 0) keeps neither ebx, esi and edi nor, on every system, ebp.
+    __asm__ volatile("pushl %%ebp\n\tpushl $0\n\tpushl %0\n\tpushl $1f\n\tpushl %1\n\tcall _RtlUnwind@16\n1:\n\tpopl %%ebp"
+                     : "+a"(er), "+d"(own) : : "ecx", "ebx", "esi", "edi", "memory", "cc");
+    // Nothing of the frame of this function is used from here on but by way of the thread.
+    t_taking = false;
+    Recover();
+}
 
 EXCEPTION_DISPOSITION __cdecl OnUnwind(EXCEPTION_RECORD *er, void *record, CONTEXT *, void *)
 {
@@ -440,11 +461,19 @@ EXCEPTION_DISPOSITION __cdecl OnUnwind(EXCEPTION_RECORD *er, void *record, CONTE
         GuardFrame *g = static_cast<UnwindRecord *>(record)->frame;
         t_guard = g->prev; // first: g's frame is gone after this
         const int restored = g->undo ? g->undo->Undo() : 0;
-        if (logged.fetch_add(1) < kMaxLeft) {
+        if (!t_taking && logged.fetch_add(1) < kMaxLeft) {
             core_log("diag: feature \"%s\" left in the middle of a call by an exception (0x%08lx) that the game takes "
                      "itself; %d changed value(s) put back; it stays on",
                      g->feature->name, er->ExceptionCode, restored);
         }
+        return ExceptionContinueSearch;
+    }
+    // Errors, and codes that are a program's own choice (RPC's, Delphi's); not what only tells somebody something (a
+    // debugger's), whose top two bits are 1 or 2.
+    auto *own = static_cast<UnwindRecord *>(record);
+    const DWORD severity = er->ExceptionCode >> 30;
+    if (own->frame->last && (severity == 0 || severity == 3) && er->ExceptionCode != EXCEPTION_STACK_OVERFLOW) {
+        Take(own, er);
     }
     return ExceptionContinueSearch;
 }
@@ -601,7 +630,9 @@ void Restore::Full()
     }
 }
 
-bool Guarded(Feature &f, void (*fn)(void *), void *arg, Restore *undo)
+namespace {
+
+__attribute__((noinline)) bool Run(Feature &f, void (*fn)(void *), void *arg, Restore *undo, bool last)
 {
     if (f.off.load()) {
         return false;
@@ -610,6 +641,7 @@ bool Guarded(Feature &f, void (*fn)(void *), void *arg, Restore *undo)
     g.prev = t_guard;
     g.feature = &f;
     g.undo = undo;
+    g.last = last && g_ownRecord; // without a record of ours nothing asks us last
     g.seh = reinterpret_cast<NT_TIB *>(NtCurrentTeb())->ExceptionList;
     if (__builtin_setjmp(g.jump)) {
         GuardFrame *self = t_guard; // &g, as it was when the exception happened
@@ -634,6 +666,18 @@ bool Guarded(Feature &f, void (*fn)(void *), void *arg, Restore *undo)
     tib->ExceptionList = own.r.Next;
     t_guard = g.prev;
     return true;
+}
+
+} // namespace
+
+bool Guarded(Feature &f, void (*fn)(void *), void *arg, Restore *undo)
+{
+    return Run(f, fn, arg, undo, false);
+}
+
+bool GuardedLast(Feature &f, void (*fn)(void *), void *arg)
+{
+    return Run(f, fn, arg, nullptr, true);
 }
 
 } // namespace core::diag

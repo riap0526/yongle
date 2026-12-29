@@ -1269,7 +1269,26 @@ int main(int argc, char **argv)
                   g_painter.Has(co::menu_text::kExportNotRecycled.english, co::Font::Disabled),
               "export: in the window, a newer .sav that cannot be recycled: kept, the line says why");
         g_recycleAnswer = sf::Removed::Recycled;
+        // The shell itself faults (a program that extends it): the export and the window's Delete say so and go on.
         sh::SetRecycleForTest(nullptr);
+        sf::SetShellForTest(+[](const wchar_t *) { *static_cast<volatile int *>(nullptr) = 1; });
+        Send(WM_KEYDOWN, VK_ESCAPE);
+        Check(!sh::ExportFile(svx, sav, &why) && Content("Delos.sav") == "NEWER" && sh::Available(),
+              "export: the shell faults over the newer .sav: kept, nothing written, the window still there");
+        Put("Delos.sav", "OLDER", Plus(svxTime, -minute));
+        Check(sh::ExportFile(svx, sav, &why) && Content("Delos.sav") == exported,
+              "export: ... the next one, with nothing to move, works");
+        sf::SetShellForTest(+[](const wchar_t *) { *static_cast<volatile int *>(nullptr) = 1; });
+        sh::Open(co::SaveMode::Delete);
+        Send(WM_CHAR, 'D');
+        Send(WM_KEYDOWN, VK_DOWN);
+        Send(WM_KEYDOWN, VK_RETURN);
+        Draw();
+        Check(sh::IsOpen() && sh::Available() && Content("Delos.sav") == exported &&
+                  g_painter.Has(co::menu_text::kSaveNotDeleted.english, co::Font::Disabled),
+              "delete: the shell faults: the file stays, the window says so and stays open");
+        Send(WM_KEYDOWN, VK_ESCAPE);
+        sf::SetShellForTest(nullptr);
         DeleteFileA(sav.c_str());
         DeleteFileA(binned.c_str());
     }

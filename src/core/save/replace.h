@@ -32,6 +32,9 @@ bool Failing(Step s);
 
 using core::save::Patience;
 
+// Whether the file is there and longer than this many bytes.
+bool LongerThan(const std::string &path, unsigned long long most);
+
 // The whole file, at most most bytes. False: it cannot be opened or read, or is longer (why says which). patience, when
 // given: opening it is tried again while another program has it.
 bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *out, std::string *why,

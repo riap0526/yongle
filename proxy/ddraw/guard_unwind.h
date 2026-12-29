@@ -18,6 +18,7 @@ namespace guard_unwind {
 
 using core::diag::Feature;
 using core::diag::Guarded;
+using core::diag::GuardedLast;
 using core::diag::Restore;
 
 constexpr DWORD kThrow = 0xE06D7363, kFault = EXCEPTION_ACCESS_VIOLATION;
@@ -266,6 +267,74 @@ inline void Test(void (*check)(bool, const char *), bool (*logHas)(const char *)
     check(!Guarded(g_after, &Fault, nullptr) && !core::diag::Enabled(g_after) && ChainHead() == head,
           "unwinding: a fault in a later guarded call: abandoned, the handlers as before");
     check(OwnFaultTaken(0), "unwinding: ... a later fault goes to the game's own handler");
+
+    // GuardedLast: what is taken inside is left to it; what nobody takes ends the call, after the frames inside let go.
+    {
+        static Feature last{"asked last"}, thrown{"asked last, thrown"}, around{"around the last"}, within{"within the last"},
+            plain{"plain, in the last"};
+        static bool taken, wentOn;
+        static int letGo;
+        check(GuardedLast(last, [](void *) {
+            taken = Try(kFault, &Fault, nullptr);
+            wentOn = true;
+        }, nullptr) && taken && wentOn && core::diag::Enabled(last) && ChainHead() == head,
+              "last: a fault that is taken inside: the call goes on, the feature stays on");
+        auto inside = [](void *) {
+            struct Holds {
+                EXCEPTION_REGISTRATION_RECORD r;
+            } h;
+            h.r.Next = static_cast<EXCEPTION_REGISTRATION_RECORD *>(ChainHead());
+            h.r.Handler = reinterpret_cast<PEXCEPTION_ROUTINE>(reinterpret_cast<void *>(
+                +[](EXCEPTION_RECORD *er, void *, CONTEXT *, void *) -> EXCEPTION_DISPOSITION {
+                    letGo += (er->ExceptionFlags & 6) != 0;
+                    return ExceptionContinueSearch;
+                }));
+            SetChainHead(&h.r);
+            Fault(nullptr);
+            wentOn = true;
+        };
+        wentOn = false;
+        check(!GuardedLast(last, inside, nullptr) && !wentOn && letGo == 1 && !core::diag::Enabled(last) && ChainHead() == head,
+              "last: a fault that nobody takes: abandoned, what is inside let go once, the feature off");
+        check(logHas("diag: feature \"asked last\" switched off: exception 0xc0000005"), "last: ... the log says what it was");
+        check(!GuardedLast(thrown, &Throw, nullptr) && !core::diag::Enabled(thrown) && ChainHead() == head,
+              "last: a C++ exception that nobody takes: abandoned too");
+        for (const DWORD code : {0x000006BAu, 0x0EEDFADEu}) { // RPC's and Delphi's
+            thrown.off = false;
+            static DWORD raise;
+            raise = code;
+            check(!GuardedLast(thrown, [](void *) { RaiseException(raise, 0, 0, nullptr); }, nullptr) &&
+                      !core::diag::Enabled(thrown), "last: a code of a program's own that nobody takes: abandoned too");
+        }
+        last.off = false;
+        wentOn = false;
+        check(Guarded(around, [](void *) {
+            const bool gone = !GuardedLast(last, &Fault, nullptr);
+            wentOn = gone && Guarded(plain, [](void *) {}, nullptr);
+        }, nullptr) && wentOn && core::diag::Enabled(around), "last: in a guarded call: that one goes on");
+        check(GuardedLast(within, [](void *) { wentOn = !Guarded(plain, &Fault, nullptr); }, nullptr) && wentOn &&
+                  !core::diag::Enabled(plain) && core::diag::Enabled(within),
+              "last: a guarded call in it takes its own faults first");
+        plain.off = false;
+        check(!GuardedLast(within, [](void *) { Guarded(plain, &Throw, nullptr); }, nullptr) && core::diag::Enabled(plain) &&
+                  !core::diag::Enabled(within) && ChainHead() == head,
+              "last: ... and an exception that passes that one ends only the outer");
+        check(!logHas("diag: feature \"plain, in the last\" left in the middle"), "last: ... and is not said to be the game's");
+        within.off = false;
+        for (int i = 0; i < 100; ++i) {
+            GuardedLast(within, [](void *) { Try(kFault, &Fault, nullptr); }, nullptr);
+        }
+        check(core::diag::Enabled(within), "last: a hundred that are taken inside");
+        static Feature later{"left later"};
+        const bool gameTook = Try(EXCEPTION_ILLEGAL_INSTRUCTION, [](void *) {
+            RaiseException(EXCEPTION_ILLEGAL_INSTRUCTION, 0, 0, nullptr);
+        }, nullptr);
+        check(gameTook && logHas("EXCEPTION 0xc000001d"), "last: ... the log still has room for one of the game's");
+        const bool passed = Try(kThrow, [](void *) { Guarded(later, &Throw, nullptr); }, nullptr);
+        check(passed && logHas("diag: feature \"left later\" left in the middle"),
+              "last: ... and says which feature the game's own exception leaves");
+        check(OwnFaultTaken(0), "last: ... a later fault goes to the game's own handler");
+    }
 
     bool other = false;
     if (HANDLE t = CreateThread(nullptr, 0, &OnAnotherThread, &other, 0, nullptr)) {

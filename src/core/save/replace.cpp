@@ -143,6 +143,13 @@ bool Exists(const std::string &path)
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+bool LongerThan(const std::string &path, unsigned long long most)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    return GetFileAttributesExW(Real(path).c_str(), GetFileExInfoStandard, &a) &&
+           (static_cast<unsigned long long>(a.nFileSizeHigh) << 32 | a.nFileSizeLow) > most;
+}
+
 bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *out, std::string *why, Patience *patience)
 {
     const std::wstring file = Real(path);

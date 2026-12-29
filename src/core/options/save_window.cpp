@@ -336,6 +336,26 @@ void SaveWindow::Edit()
     }
 }
 
+const sf::Entry *SaveWindow::InTheWay() const
+{
+    const sf::Entry *e = mode_ == SaveMode::Save ? SelectedEntry() : nullptr;
+    if (!e || !e->openable) {
+        return e;
+    }
+    for (int i = 0; i < RowCount(); ++i) {
+        if (!Row(i).openable && SameName(Row(i).shownName, e->shownName)) {
+            return &Row(i);
+        }
+    }
+    return nullptr;
+}
+
+const sf::Entry *SaveWindow::ShownEntry() const
+{
+    const sf::Entry *e = InTheWay();
+    return e ? e : SelectedEntry();
+}
+
 int SaveWindow::MaxFirst() const
 {
     return std::max(0, RowCount() - VisibleRows());
@@ -430,7 +450,7 @@ bool SaveWindow::ActionEnabled() const
     switch (mode_) {
     case SaveMode::Load: return e != nullptr && e->openable;
     case SaveMode::Delete: return e != nullptr;
-    case SaveMode::Save: return sf::Nameable(BoxText(), maxLength_, standInRoom_) && (e == nullptr || e->openable);
+    case SaveMode::Save: return sf::Nameable(BoxText(), maxLength_, standInRoom_) && InTheWay() == nullptr;
     }
     return false;
 }
@@ -902,7 +922,7 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     // starts under the name box and takes less room (the box stays clear above it).
     const bool save = mode_ == SaveMode::Save;
     const int ry = save ? kListY - 6 : kBoxY;
-    const sf::Entry *e = SelectedEntry();
+    const sf::Entry *e = ShownEntry();
     auto centred = [&](const std::string &s, int y, Font f, bool name) {
         const std::string fit = name ? Fit(p, s, kRightW - 16, f, true) : fit::Text(p, s, kRightW - 16, f);
         const int w = name ? p.NameTextWidth(fit, s, f) : p.TextWidth(fit.c_str(), f);
@@ -1000,7 +1020,7 @@ SaveWindow::PreviewPlaces SaveWindow::Places() const
 
 void SaveWindow::DrawPreview(Painter &p)
 {
-    const sf::Entry *e = SelectedEntry();
+    const sf::Entry *e = ShownEntry();
     if (!e || !e->openable || preview_.state == SavePreview::State::None) {
         return;
     }

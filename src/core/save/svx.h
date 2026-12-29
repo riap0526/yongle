@@ -103,7 +103,11 @@ Check Parse(const unsigned char *data, size_t size, const char (&mark)[kMarkSize
 Check ParseHeader(const unsigned char *data, size_t have, uint64_t fileSize, const char (&mark)[kMarkSize + 1],
                   File *out, std::string *why, bool sections = false);
 
-// A section's bytes as they were packed; false when they do not unpack to exactly its length.
+// Far above what a save holds: every table of the larger limits, and a whole parent city, are a few megabytes. A made file
+// may say anything, and memory that cannot be had ends the game.
+constexpr uint32_t kMostUnpacked = 64u * 1024 * 1024;
+
+// A section's bytes as they were packed; false when they do not unpack to exactly its length, or it is longer than that.
 bool Unpack(const SectionView &s, std::vector<unsigned char> *out, std::string *why);
 
 } // namespace core::save::svx

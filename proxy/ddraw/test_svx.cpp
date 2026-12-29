@@ -17,8 +17,6 @@
 #include <thread>
 #include <vector>
 
-extern "C" void core_log(const char *, ...) {} // replace.cpp's
-
 namespace svx = core::save::svx;
 namespace rp = core::save::replace;
 namespace files = core::save::svx_files;
@@ -502,13 +500,28 @@ void WhichFile()
     for (const char *name : {"b.svx", "b.svx.tmp", "B.SVX.PART", "b.svx.bak"}) {
         Put(g_dir + name, Bytes(3, 1));
     }
-    const files::Removed r = files::RemoveOurs(g_dir, {".svx", ".svx.tmp", ".svx.part"});
+    const files::Removed r = files::RemoveOurs(g_dir.substr(0, g_dir.size() - 1), {".svx", ".svx.tmp", ".svx.part"});
     Check(r.deleted == 3 && r.kept == 0 && !rp::Exists(g_dir + "b.svx") && !rp::Exists(g_dir + "b.svx.part"),
           "deleting a player: ours go");
     Check(rp::Exists(sav) && rp::Exists(linked) && rp::Exists(g_dir + "a.svxx") && rp::Exists(g_dir + "b.svx.bak"),
           "... files with other endings stay");
     HANDLE held = CreateFileA(linked.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-    const files::Removed k = files::RemoveOurs(g_dir, {".svc"});
+    // The game gives the folder of all players when none is chosen in its list.
+    const std::string all = g_dir + "all";
+    CreateDirectoryA(all.c_str(), nullptr);
+    Put(all + "\\City.svx", {1});
+    const files::Removed none = files::RemoveOurs(all + "\\", {".svx"}), empty = files::RemoveOurs("", {".svx"});
+    Check(none.deleted == 0 && none.kept == 0 && empty.deleted == 0 && rp::Exists(all + "\\City.svx"),
+          "no player's folder (it ends in '\\'): nothing is deleted");
+    Check(files::RemoveOurs(all, {".svx"}).deleted == 1 && RemoveDirectoryA(all.c_str()), "... a player's: deleted");
+    if (GetACP() == 950 || GetACP() == 936) { // where '\\' is also the second byte of a letter
+        const std::string player = g_dir + "\xb3\x5c";
+        CreateDirectoryA(player.c_str(), nullptr);
+        Put(player + "\\City.svx", {1});
+        Check(files::RemoveOurs(player, {".svx"}).deleted == 1 && RemoveDirectoryA(player.c_str()),
+              "... a player's whose name ends in the byte of '\\'");
+    }
+    const files::Removed k = files::RemoveOurs(g_dir.substr(0, g_dir.size() - 1), {".svc"});
     CloseHandle(held);
     Check(k.deleted == 0 && k.kept == 1 && rp::Exists(linked), "... one that is open: counted as kept");
 
@@ -595,6 +608,36 @@ void InsideOurs()
     bad.back() ^= 1;
     Check(look(bad) == C::Damaged, "a byte changed: refused");
     Check(look(svx::Build("YONGLE  ", fits, {blocks})) == C::Damaged, "a file of the other game: refused");
+
+    // A made file: every sum right, and a section that says it unpacks to nearly 2 GB. The memory for it cannot be had,
+    // which would end the game (no C++ exceptions here).
+    std::printf("(a section of 2 GB: without the check this program ends here)\n");
+    const std::vector<unsigned char> even(3000, 0); // packed: one stored as it is must have two equal lengths
+    svx::Section huge = svx::Pack(svx::Kind::Parent, 0, 0, 0, even.data(), even.size(), &svx::Implode);
+    Check(huge.packing == svx::Packing::Implode, "(it is packed)");
+    huge.unpacked = 2147483520u;
+    h = fits;
+    h.flags = svx::kHasParent;
+    both = svx::Build(kMark, h, {blocks, huge});
+    Check(look(both) == C::Damaged && parentOut.empty() && why.find("impossible length") != std::string::npos,
+          "a parent city that says it unpacks to 2 GB: refused");
+    Check(files::FindGameSave(format, both.data(), both.size(), &g, nullptr, &why) == C::GameSave,
+          "... the game's save is still found where the parent city is not asked for");
+    svx::SectionView v;
+    v.data = home.data();
+    v.size = 100;
+    std::vector<unsigned char> u;
+    for (const uint32_t length : {svx::kMostUnpacked + 1, 0x80000000u, 0xffffffffu}) {
+        v.packing = svx::Packing::Implode;
+        v.unpacked = length;
+        const bool packed = svx::Unpack(v, &u, &why);
+        v.packing = svx::Packing::Raw;
+        Check(!packed && !svx::Unpack(v, &u, &why) && u.empty(), "Unpack: more than any save of ours has: refused before the memory");
+    }
+    v.unpacked = 101;
+    Check(!svx::Unpack(v, &u, &why), "Unpack: stored as it is, but of another length: refused");
+    v.unpacked = v.size = 0;
+    Check(svx::Unpack(v, &u, &why) && u.empty(), "Unpack: a stored one of nothing: as before");
 }
 
 void Environment()

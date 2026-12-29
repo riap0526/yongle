@@ -121,7 +121,7 @@ bool WriteSymsVariant(const char *path, bool otherId)
 
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
     DeleteFileA("test_guard.log");
     core_log_open(GetModuleHandleW(nullptr), "test_guard.log");
@@ -226,8 +226,8 @@ int main()
     big[4095] = 7;
     Check(big[4095] == 7, "the stack is usable after the recoveries");
 
-    // Symbol table (test_guard.syms next to the exe, loaded by InstallExceptionLog).
-    {
+    // Symbol table (test_guard.syms next to the exe, loaded by InstallExceptionLog). --no-symbols: a copy without one.
+    if (argc < 2 || std::strcmp(argv[1], "--no-symbols") != 0) {
         char text[160];
         core::diag::Feature symFeature{"symbols"};
         Check(LogContains("diag: symbol table test_guard.syms: "), "symbols: test_guard.syms loaded at install");

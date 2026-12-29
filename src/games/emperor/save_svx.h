@@ -36,6 +36,8 @@
 // - The game clears the city before it opens the file, so everything is checked before the game is called: the whole
 //   file, and every block unpacked. A file refused leaves the city as it was, and the player is told.
 // - ".sav" not there, or older than the ".svx" of the same name: the ".svx" is read.
+// - A ".sav" is checked too: every block there and unpacking to its length and sum. The game itself ends on most
+//   damaged ones, with whatever was not saved.
 // - The game reads its own save from "<file>.part". When its game_serialize (0x52fda0) returns from that file, the
 //   routes past the game's count are put back (reading the building list cleared them) and the city is marked.
 // - The city of the campaign's last mission is opened by the start of a mission itself (0x42e7cd), after it cleared
@@ -169,6 +171,8 @@ const Site *const *SitesForTest(int *count); // every place Attach checks before
 void SetForTest(bool on, bool larger, bool writable); // as Attach would, and the feature on again after a fault
 void SaveHookMissingForTest();                        // as when Attach could not hook the game's save
 void ReadingOffForTest();      // as after a fault
+void SetCheckFaultForTest(bool fault); // true: the look at the game's own save before the game reads it faults
+bool GameSaveUnpacks(const std::vector<unsigned char> &file, std::string *why); // what that look asks
 bool PatchLooks(bool reads);   // the part of Attach that changes the calls (reads false: a hook is missing)
 int MissionBeginForTest(DWORD caller);
 void SetWalkForTest(save_preview::Walk_fn walk); // nullptr: the real one

@@ -406,7 +406,9 @@ int __cdecl GameLoad(const char *path, int)
         return 1;
     }
     std::string why;
-    save_preview::Unpack(f.data(), f.size(), &g_stream, &why);
+    if (!save_preview::Unpack(f.data(), f.size(), &g_stream, &why)) {
+        return 0; // as far as it goes: here nothing
+    }
     g_at = 0;
     g_archive[5] = 1;
     g_serialize(g_archive, 0);
@@ -538,6 +540,24 @@ void Writing()
     GameSave(kSav.c_str());
     g_check(Save(kSav, kPlayer) == 0 && !rp::Exists(kSav) && g_recycled == kSav,
             "svx: ... the player's own save: into the Recycle Bin all the same");
+    // The shell faults over the old .sav (a program that extends it): the save is done, and the next ones are.
+    {
+        namespace sf = core::options::save_files;
+        GameSave(kSav.c_str());
+        BuildingUse(10) = 5;
+        rp::SetRecycleForTest(nullptr);
+        sf::SetShellForTest(+[](const wchar_t *) { *static_cast<volatile int *>(nullptr) = 1; });
+        const int first = Save(kSav, kPlayer), shown = g_shown;
+        BuildingUse(10) = 0;
+        const bool readsNew = Load(kSav) == 0 && g_loaded == kSvx + ".part" && BuildingUse(10) == 5;
+        BuildingUse(10) = 1;
+        const int second = Save(kSav, kPlayer);
+        g_check(first == 0 && shown == 1 && !save_svx::LastSaveFailed() && Get(kSav) == own && readsNew && !g_posted,
+                "svx: Windows faults while the old .sav goes to the Recycle Bin: saved and said so; the .sav stays, the new one is read");
+        g_check(second == 0 && g_saved == kSvx + ".part" && g_shown == 1, "svx: ... the next save is ours again");
+        sf::SetShellForTest(nullptr);
+        rp::SetRecycleForTest(&Recycle);
+    }
     GameSave(kSav.c_str());
     r = Save(kSav, kAuto);
     DeleteFileA((kStem + "-old1.sav").c_str());
@@ -576,6 +596,11 @@ void Writing()
         }
     }
     g_check(ok, "svx: ... and routes 1,000..1,200 in sections of their own");
+    ok = true;
+    for (const auto *t : {&lt::kRoutePaths, &lt::kRouteFigures}) {
+        ok = ok && static_cast<uint64_t>(t->Count()) * t->size * 4 < svx::kMostUnpacked;
+    }
+    g_check(ok, "svx: the larger tables are each less than a quarter of the most a section may unpack to");
 
     // Back into another city.
     Fresh();
@@ -632,6 +657,35 @@ void Writing()
     r = Load(kSav);
     g_routeTaken = false;
     g_check(r == 0 && IsLarger(), "svx: a route past 1,000 taken while reading: logged, the file's still put back");
+
+    // A load that an error in the game ended half way: nothing of it is left for the next file.
+    Fresh();
+    GameSave(small.c_str());
+    const Bytes good = Get(small);
+    save_svx::BeginLoad(kSav.c_str());
+    Put(small, Bytes(good.begin(), good.end() - 9));
+    r = Load(small);
+    g_check(r == 1 && g_loads == 0 && g_posted == notice::kSaveDamaged.english && NoLeftovers(kStem),
+            "svx: a load that never ended, then a damaged .sav: refused");
+    Put(small, good);
+    save_svx::BeginLoad(kSav.c_str());
+    Fresh();
+    r = Load(small);
+    g_check(r == 0 && g_loaded == small && Owner(1200) == 0 && !g_posted && NoLeftovers(kStem),
+            "svx: ... then a good one: read, without the extra routes of the other");
+    const HANDLE h = CreateFileA(small.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    const LONG large = 65 * 1024 * 1024;
+    const bool made = SetFilePointer(h, large, nullptr, FILE_BEGIN) == static_cast<DWORD>(large) && SetEndOfFile(h);
+    CloseHandle(h);
+    r = Load(small);
+    g_check(made && r == 1 && g_loads == 0 && g_posted == notice::kSaveDamaged.english,
+            "the game's own save, 65 MB long: damaged, not read into memory");
+    save_svx::BeginLoad(kSav.c_str()); // not ended, then the start of a mission: its file, nothing of the other
+    g_check(rp::Exists(kSvx + ".part"), "(a load that never ended)");
+    save_svx::BeginLoad((std::string(kDir) + "none.sav").c_str());
+    g_check(NoLeftovers(kStem), "svx: ... one that is not there next: the other's file for the game is gone");
+    save_svx::EndLoad(1);
+    DeleteFileA(small.c_str());
 }
 
 // A file of ours whose first bytes are not ours any more, in the ways a disk or a program that ended leaves one.
@@ -800,10 +854,14 @@ void Refusals()
         save_svx::RefusedSave refused;
         const bool taken = save_svx::TakeRefusal(&refused);
         g_check(r == 1 && taken == held && (g_posted == nullptr) == held && NoLeftovers(kStem) &&
-                    (!held || (refused.path == kSvx && refused.why == &notice::kSaveDamaged && refused.emptied)),
-                held ? "svx: the game does not open its save: ... kept for who asked for the read"
-                     : "svx: the game does not open its save: the player told");
+                    (held ? refused.path == kSvx && refused.why == &notice::kSaveInUse && refused.emptied
+                          : g_posted == notice::kSaveInUse.english),
+                held ? "svx: the game cannot open its save: ... kept for who asked for the read"
+                     : "svx: the game cannot open its save: another program may be using it, not damaged");
     }
+    g_posted = nullptr;
+    game_load::LoadForTest(kSav.c_str(), 1, +[](const char *, int) { return 0; }, true);
+    g_check(g_posted == notice::kSaveDamaged.english, "svx: the game opens its save and does not read the city: damaged");
 
     // The newer of the two.
     Fresh();
@@ -866,6 +924,14 @@ void GameOwnInUse()
     g_check(refused(0), "... another program has it for itself: refused before the game empties the city");
     g_check(refused(kAll, GENERIC_READ | GENERIC_WRITE), "... another program is writing it: refused too");
     {
+        const Opened other(kSav, kAll); // it may be opened by anyone, and not read
+        const bool locked = LockFile(other.h, 0, 0, 100, 0) != 0;
+        Fresh();
+        g_check(locked && Load(kSav) == 1 && g_loads == 0 && g_posted == notice::kSaveInUse.english,
+                "... another program has locked what is in it: in use, not damaged");
+        UnlockFile(other.h, 0, 0, 100, 0);
+    }
+    {
         const Opened other(kSav, 0);
         g_check(other.Ok() && Load(kSav) == 1 && g_loads == 0 && g_posted == notice::kSaveInUse.english,
                 "... with nobody to ask why: the player told");
@@ -876,6 +942,8 @@ void GameOwnInUse()
     g_check(Opened(kSav, 0).Ok(), "... and it is let go after the load");
     const char *const begun = save_svx::BeginLoad(kSav.c_str()); // and the game faults
     g_check(begun && !Opened(kSav, 0).Ok(), "... a load that never ends: still held");
+    g_check(!Opened(kSav, kAll, GENERIC_WRITE).Ok() && Opened(kSav, kAll).Ok(),
+            "... and nobody can write it before the game has read it; reading is free");
     save_svx::LetGo();
     g_check(Opened(kSav, 0).Ok(), "... let go in the next pass");
 
@@ -906,6 +974,97 @@ void GameOwnInUse()
     }
     game_load::SetSharesForTest(false);
     DeleteFileA(kSav.c_str());
+}
+
+// The game's own container, damaged as a copy cut short or a bad disk leaves it: each block's place in it is known.
+std::vector<std::pair<const char *, Bytes>> DamagedGameSaves(const Bytes &good)
+{
+    std::vector<std::pair<const char *, Bytes>> out;
+    std::vector<size_t> blocks;
+    for (size_t at = 4; at < good.size(); at += 12 + (good[at + 4] | good[at + 5] << 8)) {
+        blocks.push_back(at);
+    }
+    auto cut = [&](size_t n) { return Bytes(good.begin(), good.begin() + static_cast<ptrdiff_t>(n)); };
+    out.emplace_back("nothing after its first number", cut(4));
+    out.emplace_back("cut in the first block's lengths", cut(9));
+    out.emplace_back("cut in the first block", cut(4 + 12 + 100));
+    out.emplace_back("cut in a later block's lengths", cut(blocks[1] + 6));
+    out.emplace_back("cut in a later block", cut(blocks[1] + 12 + 100));
+    out.emplace_back("its last byte missing", cut(good.size() - 1));
+    Bytes b = good;
+    std::fill_n(b.begin() + static_cast<ptrdiff_t>(blocks[1]) - 2000, 4096, static_cast<unsigned char>(0));
+    out.emplace_back("4,096 bytes 0 over the start of a block", b);
+    b = good;
+    b[blocks[1] + 12 + 500] ^= 0x40; // the stored data: only the block's sum tells
+    out.emplace_back("one byte changed inside a block", b);
+    out.emplace_back("nothing but 0", Bytes(good.size(), 0));
+    out.emplace_back("empty", Bytes());
+    out.emplace_back("3 bytes long", cut(3));
+    b = good;
+    b[0] ^= 1;
+    out.emplace_back("its first byte changed", b);
+    return out;
+}
+
+// The game reads such a save as far as it goes, with the city it had gone by then.
+void GameOwnDamaged()
+{
+    game_load::SetSharesForTest(true);
+    Fresh();
+    GameSave(kSav.c_str());
+    const Bytes good = Get(kSav);
+    const auto damaged = DamagedGameSaves(good);
+    for (const bool ours : {true, false}) { // false: our reader off after a fault
+        if (!ours) {
+            save_svx::ReadingOffForTest();
+        }
+        for (const auto &d : damaged) {
+            Put(kSav, d.second);
+            Fresh();
+            BuildingUse(77) = 0x5a;
+            int r = Load(kSav);
+            const bool told = r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && g_posted == notice::kSaveDamaged.english;
+            save_svx::HoldRefusal();
+            r = Load(kSav);
+            save_svx::RefusedSave why;
+            const bool taken = save_svx::TakeRefusal(&why);
+            const std::string what = std::string("the game's own save, ") + d.first + ": refused as damaged, the city as it was" +
+                                     (ours ? "" : ", also with our reader off");
+            g_check(told && r == 1 && g_loads == 0 && taken && why.path == kSav && why.why == &notice::kSaveDamaged &&
+                        !why.emptied && !g_posted && Get(kSav) == d.second && Opened(kSav, 0).Ok(),
+                    what.c_str());
+        }
+        for (const unsigned char version : {1, 9, 0xc, 0xd, 0x12, 0x13}) { // older ones have no container
+            Put(kSav, {version, 0, 1, 2, 3, 4, 5, 6});
+            g_check(Load(kSav) == 0 && g_loads == 1 && g_loaded == kSav && !g_posted,
+                    "the game's own save without the container, of a version it reads: the game's to read");
+        }
+        Put(kSav, good);
+        Fresh();
+        g_check(Load(kSav) == 0 && g_loads == 1 && g_loaded == kSav && !g_posted,
+                ours ? "... whole: read" : "... whole, our reader off: read");
+    }
+    save_svx::SetForTest(true, true, true);
+    // A fault in our look: the game reads the file as it did, and ours are still written and read.
+    Put(kSav, good);
+    save_svx::SetCheckFaultForTest(true);
+    g_check(Load(kSav) == 0 && g_loads == 1 && g_loaded == kSav && !g_posted, "... a fault in the check: the game reads it");
+    save_svx::SetCheckFaultForTest(false);
+    g_check(Load(kSav) == 0 && g_loads == 1 && Save(kSav, kAuto) == 0 && g_saved == kSvx + ".part",
+            "... after it: read again, and saves are still ours");
+    DeleteFileA(kSvx.c_str());
+    save_svx::SetForTest(true, true, true);
+    // The game reads a campaign's file with the same function: the same container, with more after it.
+    const std::string campaign = std::string(kDir) + "c.pak";
+    Bytes more = good;
+    more.insert(more.end(), 300, 5);
+    Put(campaign, more);
+    g_check(Load(campaign) == 0 && (g_loads == 1 && g_loaded == campaign && !g_posted),
+            "... a campaign's file, which has more after its container: the game's to read");
+    DeleteFileA(campaign.c_str());
+    DeleteFileA(kSav.c_str());
+    g_check(Load(std::string(kDir) + "none.sav") == 1 && g_loads == 1 && !g_posted, "... one that is not there: the game's to say");
+    game_load::SetSharesForTest(false);
 }
 
 void Failures()
@@ -1706,6 +1865,12 @@ void OtherNames()
     r = Load(sav);
     g_check(r == 0 && g_loaded == sav + ".part" && BuildingUse(10) == 1 && copyGone() && Get(sav) == games && there(own + L".sav"),
             "names: a .sav read by the game from a copy, which is gone after it; the file as it was");
+    Put(sav, Bytes(games.begin(), games.end() - 40));
+    BuildingUse(77) = 0x5a;
+    r = Load(sav);
+    g_check(r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && copyGone() && g_posted == notice::kSaveDamaged.english,
+            "names: ... cut short: refused as damaged, no copy left");
+    Put(sav, games);
     // An error in the game ended a load: its copy goes with the next one.
     const char *given = save_svx::BeginLoad(sav.c_str());
     const bool copied = given && given == sav + ".part" && rp::Exists(sav + ".part");
@@ -1770,6 +1935,9 @@ void OtherNames()
     Put(folder + in + ".sav.part", {1});
     Put(folder + "b.sav.tmp", {1});
     Put(folder + in + ".sav.part.tmp", {1});
+    save_svx::RemoveFolderForTest(folder.c_str()); // no player chosen in the list: the game's folder of all of them
+    g_check(rp::Exists(folder + "b.sav.tmp") && rp::Exists(folder + in + ".sav.part"),
+            "deleting a player, none chosen: the files in the folder of all players stay");
     g_check(save_svx::RemoveFolderForTest((dir + "Someone").c_str()) != 0, "names: deleting a player deletes these files too");
     DeleteFileW((at + own + L".sav").c_str());
     DeleteFileW((at + second + L".sav").c_str());
@@ -1813,7 +1981,7 @@ void Places()
     }
     Put(folder + "Bronzec01.dat", {1});
     Put(folder + "mine.txt", {1});
-    const BOOL gone = save_svx::RemoveFolderForTest(folder.c_str());
+    const BOOL gone = save_svx::RemoveFolderForTest(folder.substr(0, folder.size() - 1).c_str());
     ok = !gone && rp::Exists(folder + "Bronzec01.dat") && rp::Exists(folder + "mine.txt");
     DeleteFileA((folder + "Bronzec01.dat").c_str());
     DeleteFileA((folder + "mine.txt").c_str());
@@ -2335,6 +2503,7 @@ void SaveSvxTests(void (*check)(bool ok, const char *what))
     Writing();
     Refusals();
     GameOwnInUse();
+    GameOwnDamaged();
     Failures();
     Fallback();
     Linked();

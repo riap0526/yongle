@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include "core/diag/guard.h"
 #include "core/lang/strings.h"
 #include "core/save/file_names.h"
 
@@ -16,12 +17,18 @@
 namespace core::options::save_files {
 namespace {
 
+// The shell runs other programs' extensions here (cloud storage, virus scanners). An exception that none of them takes must
+// not end the call of ours that asked for the move: a save, with the city's only good file just put in place. Off after
+// that: what the shell held then is not known, so it is not asked again in this run.
+core::diag::Feature g_recycleFeature{"old files into the Recycle Bin (core/options/save_files)"};
+void (*g_shellForTest)(const wchar_t *file) = nullptr;
+
 // LoadRecycleBinAhead: its thread, and the file (written only while no thread runs).
 bool g_aheadOn = true;
 HANDLE g_aheadThread = nullptr;
 std::wstring g_aheadFile;
 
-void LoadAhead()
+void LoadAhead(void *ours)
 {
     // An empty one there already was left by a run that ended meanwhile; one with anything in it is not ours.
     const HANDLE h = CreateFileW(g_aheadFile.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
@@ -32,6 +39,7 @@ void LoadAhead()
     LARGE_INTEGER size{};
     const bool empty = GetFileSizeEx(h, &size) && size.QuadPart == 0;
     CloseHandle(h);
+    *static_cast<volatile bool *>(ours) = empty;
     if (!empty) {
         return;
     }
@@ -41,13 +49,22 @@ void LoadAhead()
     op.wFunc = FO_DELETE;
     op.pFrom = from.c_str();
     op.fFlags = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI; // no FOF_ALLOWUNDO: for good
-    SHFileOperationW(&op);
+    if (g_shellForTest) {
+        g_shellForTest(g_aheadFile.c_str());
+    }
+    else {
+        SHFileOperationW(&op);
+    }
     DeleteFileW(g_aheadFile.c_str()); // when the shell did not
 }
 
+// The first to ask the shell, and on a thread where nobody else would catch a fault of it: the game would end.
 DWORD WINAPI AheadThread(void *)
 {
-    LoadAhead();
+    bool empty = false; // the file is there and ours
+    if (!core::diag::GuardedLast(g_recycleFeature, &LoadAhead, &empty) && empty) {
+        DeleteFileW(g_aheadFile.c_str());
+    }
     return 0;
 }
 
@@ -467,10 +484,50 @@ std::string FormatFileTime(uint64_t written)
     return FormatTime(st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, date, time);
 }
 
+namespace {
+
+// Plain data only: nothing in the abandoned call is destroyed.
+struct Shell {
+    wchar_t full[MAX_PATH + 2] = {}; // ending in two zeros
+    uint64_t size = 0;
+    Removed result = Removed::Failed;
+};
+
+void ShellBody(void *p)
+{
+    Shell &s = *static_cast<Shell *>(p);
+    if (g_shellForTest) {
+        g_shellForTest(s.full);
+    }
+    else {
+        // A drive where the delete would be for good: no Recycle Bin (a network drive, some removable ones), Windows set
+        // to remove files at once on it, or a file larger than its Recycle Bin.
+        wchar_t root[MAX_PATH];
+        SHQUERYRBINFO info{};
+        info.cbSize = sizeof info;
+        if (!GetVolumePathNameW(s.full, root, MAX_PATH) || FAILED(SHQueryRecycleBinW(root, &info)) ||
+            !RecyclesOnDrive(root, s.size)) {
+            s.result = Removed::NoRecycleBin;
+            return;
+        }
+        SHFILEOPSTRUCTW op{};
+        op.wFunc = FO_DELETE;
+        op.pFrom = s.full;
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+        if (SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted) {
+            return;
+        }
+    }
+    s.result = GetFileAttributesW(s.full) == INVALID_FILE_ATTRIBUTES ? Removed::Recycled : Removed::Failed;
+}
+
+} // namespace
+
 Removed ToRecycleBin(const std::wstring &path)
 {
-    // The paths are relative to the game's folder: the full path, ending in two zeros.
-    wchar_t full[MAX_PATH + 2] = {};
+    // The paths are relative to the game's folder.
+    Shell s;
+    wchar_t (&full)[MAX_PATH + 2] = s.full;
     const DWORD n = path.empty() ? 0 : GetFullPathNameW(path.c_str(), MAX_PATH, full, nullptr);
     if (n == 0 || n >= MAX_PATH) {
         return Removed::Failed;
@@ -484,28 +541,25 @@ Removed ToRecycleBin(const std::wstring &path)
     if (!GetFileAttributesExW(full, GetFileExInfoStandard, &fa) || (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
         return Removed::Failed;
     }
-    // A drive where the delete would be for good: no Recycle Bin (a network drive, some removable ones), Windows set
-    // to remove files at once on it, or a file larger than its Recycle Bin.
-    wchar_t root[MAX_PATH];
-    SHQUERYRBINFO info{};
-    info.cbSize = sizeof info;
-    if (!GetVolumePathNameW(full, root, MAX_PATH) || FAILED(SHQueryRecycleBinW(root, &info)) ||
-        !RecyclesOnDrive(root, (static_cast<uint64_t>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow)) {
-        return Removed::NoRecycleBin;
-    }
-    SHFILEOPSTRUCTW op{};
-    op.wFunc = FO_DELETE;
-    op.pFrom = full;
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
-    if (SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted) {
+    s.size = (static_cast<uint64_t>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow;
+    if (!core::diag::Enabled(g_recycleFeature)) {
         return Removed::Failed;
     }
-    return GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES ? Removed::Recycled : Removed::Failed;
+    if (!core::diag::GuardedLast(g_recycleFeature, &ShellBody, &s)) { // the file may have gone before the exception
+        return GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES ? Removed::Recycled : Removed::Failed;
+    }
+    return s.result;
+}
+
+void SetShellForTest(void (*shell)(const wchar_t *file))
+{
+    g_shellForTest = shell;
+    g_recycleFeature.off = false;
 }
 
 void LoadRecycleBinAhead(const std::string &folder)
 {
-    if (!g_aheadOn) {
+    if (!g_aheadOn || !core::diag::Enabled(g_recycleFeature)) {
         return;
     }
     if (g_aheadThread) {

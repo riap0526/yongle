@@ -256,6 +256,58 @@ void Save()
     w.Key(0x24, false); // Home
     w.Key(0x2e, false); // Delete
     Check(w.BoxText().compare(0, 4, "y_ci") == 0, "save: Home and Delete edit at the cursor");
+    // Two files of the name, the .svx one that this run cannot read: saving would put the new one in its place.
+    for (const bool newer : {true, false}) { // which of the two is listed first
+        w = Make(co::SaveMode::Save, "");
+        std::vector<sf::Entry> two = Files();
+        sf::Entry ours = sf::Named(L"Troy.svx", 1000);
+        ours.written = newer ? 201 : 199;
+        ours.openable = false;
+        ours.note = "From a newer version.";
+        two.push_back(ours);
+        two.push_back(File("Troy", 200));
+        w.Open(co::SaveMode::Save, two, sf::Order::Newest, "Troy");
+        auto refused = [&](const char *how) {
+            FakePainter seen;
+            w.Draw(seen);
+            const Drawn *button = seen.Find("Save");
+            w.Key(0x0d, false);
+            const bool enter = w.Take().kind == co::SaveRequest::None;
+            w.MouseDown(kActionX, kButtonsY, 9000);
+            w.MouseUp(kActionX, kButtonsY);
+            Check(enter && w.Take().kind == co::SaveRequest::None && w.BoxText() == "Troy" && button &&
+                      button->font == co::Font::Disabled && seen.Find("From a newer version.") && seen.Find("Saved at " +
+                      std::to_string(ours.written)), how);
+        };
+        refused("save: another file of the name cannot be read: not saved over, the reason shown (the name it opens with)");
+        w.MouseDown(RowX(), RowY(newer ? 1 : 0), 20000); // the .sav, which can be read
+        refused("... after a click on the one that can be read");
+        w.MouseDown(RowX(), RowY(newer ? 1 : 0), 20100); // twice: as Save
+        refused("... after a double click on it");
+        w.Key(0x28, false); // Down, to the first after both, and up again
+        w.Key(0x28, false);
+        w.Key(0x26, false);
+        Check(w.Selected() >= 0, "... the arrow keys go past the two");
+    }
+    w = Make(co::SaveMode::Load);
+    {
+        std::vector<sf::Entry> two = {File("Troy", 200)};
+        sf::Entry ours = sf::Named(L"Troy.svx", 1000);
+        ours.written = 100;
+        ours.openable = false;
+        ours.note = "From a newer version.";
+        two.push_back(ours);
+        w.Open(co::SaveMode::Load, two, sf::Order::Newest, "");
+        w.MouseDown(RowX(), RowY(0), 30000);
+        FakePainter good;
+        w.Draw(good);
+        Check(w.SelectedEntry() && w.SelectedEntry()->openable && good.Find("Saved at 200") &&
+                  !good.Find("From a newer version."),
+              "load: one that can be read beside another of its name that cannot: its own on the right");
+        w.Open(co::SaveMode::Load, two, sf::Order::Newest, "");
+        w.Key(0x0d, false);
+        Check(w.Take().kind == co::SaveRequest::Confirm, "load: the one that can be read is, whatever else has its name");
+    }
     co::SaveWindow empty = Make(co::SaveMode::Save, "");
     empty.Key(0x0d, false);
     Check(empty.Take().kind == co::SaveRequest::None, "save: nothing to save under an empty name");

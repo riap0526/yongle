@@ -133,6 +133,14 @@ private:
 // is switched off.
 bool Guarded(Feature &f, void (*fn)(void *), void *arg, Restore *undo = nullptr);
 
+// The same around code that is neither ours nor the game's (Windows' shell with the programs that extend it): only an
+// exception that nothing inside fn takes. Windows loads a library under a lock and takes an exception of its start itself;
+// taken by the handler above, which is asked first, the lock would stay and every later thread would wait for it. What fn
+// holds is let go as for any handler (the frames on the way are unwound). Also other errors than the hardware's, a C++
+// exception among them; not a stack overflow, and not one in a function that Windows itself calls back (a window's, while
+// it is made): that ends the program before anybody here is asked.
+bool GuardedLast(Feature &f, void (*fn)(void *), void *arg);
+
 // The features switched off so far in this run, e.g. "smooth scrolling (games/emperor/scroll), ..." ("" when none).
 // Any thread.
 void SwitchedOff(char *out, size_t size);

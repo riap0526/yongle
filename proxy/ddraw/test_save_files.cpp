@@ -1,6 +1,7 @@
 // Offline test of core/options/save_files (no DLL, no game): the name rules, the cleaned default name, the filter,
 // listing a folder (makes and removes test_save_files_tmp\), sorting and the date in a user's Windows patterns. The
 // Recycle Bin is not used (the test would fill the user's); only a file that is not there is tried.
+#include "core/diag/guard.h"
 #include "core/options/save_files.h"
 #include "core/save/file_names.h"
 
@@ -261,6 +262,64 @@ void Recycle()
     Check(!sf::Openable("caf?", 50) && !sf::Openable("a*", 50), "not openable: '?' or '*' (a name the listing could not spell)");
 }
 
+int g_shellCalls = 0;
+
+// A program that extends the shell faults: with the file still there, or once it has gone.
+void Faults(const wchar_t *)
+{
+    ++g_shellCalls;
+    *static_cast<volatile int *>(nullptr) = 1;
+}
+
+void DeletesAndFaults(const wchar_t *file)
+{
+    ++g_shellCalls;
+    DeleteFileW(file);
+    *static_cast<volatile int *>(nullptr) = 1;
+}
+
+struct Outer {
+    sf::Removed removed = sf::Removed::Recycled;
+    bool wentOn = false;
+};
+
+void RecycleFaults()
+{
+    const char *f = "test_save_files_fault.sav";
+    const wchar_t *wide = L"test_save_files_fault.sav";
+    auto make = [&] { CloseHandle(CreateFileA(f, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr)); };
+    auto there = [&] { return GetFileAttributesA(f) != INVALID_FILE_ATTRIBUTES; };
+    static core::diag::Feature saves{"a save that is in place (the test's)"};
+    make();
+    sf::SetShellForTest(&Faults);
+    Outer o;
+    const bool ran = core::diag::Guarded(saves, [](void *p) {
+        Outer &out = *static_cast<Outer *>(p);
+        out.removed = sf::ToRecycleBin(L"test_save_files_fault.sav");
+        out.wentOn = true;
+    }, &o);
+    Check(ran && o.wentOn && core::diag::Enabled(saves) && o.removed == sf::Removed::Failed && there() && g_shellCalls == 1,
+          "recycle: the shell faults: only the move fails, the save around it goes on; the file stays");
+    Check(sf::ToRecycleBin(wide) == sf::Removed::Failed && there() && g_shellCalls == 1,
+          "recycle: ... the shell is not asked again in this run");
+    CreateDirectoryA("test_save_files_ahead", nullptr);
+    sf::SetRecycleBinAheadForTest(true);
+    sf::LoadRecycleBinAhead("test_save_files_ahead\\");
+    Check(!sf::WaitForRecycleBinAhead(60000) && g_shellCalls == 1, "recycle: ... nor its parts loaded ahead");
+    // It is the first to ask the shell, on a thread of its own: a fault there must not end the game either.
+    std::printf("(a fault on the thread that loads its parts: without a guard this program ends here)\n");
+    sf::SetShellForTest(&Faults);
+    sf::LoadRecycleBinAhead("test_save_files_ahead\\");
+    Check(sf::WaitForRecycleBinAhead(60000) && g_shellCalls == 2, "recycle: a fault while its parts are loaded ahead: caught");
+    Check(sf::ToRecycleBin(wide) == sf::Removed::Failed && there() && g_shellCalls == 2,
+          "recycle: ... the shell is not asked again after that either");
+    Check(RemoveDirectoryA("test_save_files_ahead"), "recycle: ... its empty file is gone");
+    sf::SetShellForTest(&DeletesAndFaults);
+    Check(sf::ToRecycleBin(wide) == sf::Removed::Recycled && !there(), "recycle: it faults once the file has gone: gone is said");
+    sf::SetShellForTest(nullptr);
+    DeleteFileA(f);
+}
+
 // The shell's parts loaded ahead: its own empty file made and gone again, every time it is asked for, nobody else's file touched.
 void RecycleBinAhead()
 {
@@ -309,11 +368,13 @@ void RecycleForReal()
 
 int main(int argc, char **argv)
 {
+    core::diag::InstallExceptionLog();
     Rules();
     Listing();
     RealNames();
     Dates();
     Recycle();
+    RecycleFaults();
     RecycleBinAhead();
     if (argc > 1 && std::strcmp(argv[1], "--recycle") == 0) {
         RecycleForReal();

@@ -132,10 +132,13 @@ const Var<BYTE> kMissionOwnMap{0xa4e5ac}, kMissionFrom{0xa4e5c0};
 const Var<char> kMission{0x10de118}; // campaign_index: the one played, from 0
 
 constexpr size_t kMostFile = 512u * 1024 * 1024;
+constexpr size_t kMostGameSave = 64u * 1024 * 1024; // the game's own are below 2 MB
 constexpr uint32_t kContainer = 0xfedcbaaa; // what a save of the game starts with: its zlib container
 constexpr uint32_t kSectionRecords = 4000;
 
 core::diag::Feature g_feature{"saves as .svx: written and read (games/emperor/save_svx)"};
+// Its own: a fault in it leaves our own saves written and read, and the game's read as without it.
+core::diag::Feature g_checkFeature{"the game's own saves checked before it reads them (games/emperor/save_svx)"};
 core::diag::Feature g_menuFeature{"saves as .svx: counted for the campaign menu (games/emperor/save_svx)"};
 core::diag::Feature g_repairFeature{"saves as .svx: the records freed by an unfinished save made again "
                                     "(games/emperor/save_svx)"};
@@ -251,11 +254,10 @@ namespace {
 
 // Every block of the game's container unpacks to the length it says, with zlib's sum (Adler-32, the last four bytes,
 // high byte first), which the decoder does not look at.
-bool Unpacks(const std::vector<unsigned char> &d)
+bool Unpacks(const std::vector<unsigned char> &d, std::string *why)
 {
     size_t end = 0;
-    std::string why;
-    if (!ContainerEnd(d.data(), d.size(), &end, &why)) {
+    if (!ContainerEnd(d.data(), d.size(), &end, why)) {
         return false;
     }
     std::vector<unsigned char> out(0x8000); // the most a block holds (ContainerEnd)
@@ -264,6 +266,7 @@ bool Unpacks(const std::vector<unsigned char> &d)
         const unsigned char *z = d.data() + pos + 12, *sum = z + packed - 4;
         if (core_zlib_inflate(z, static_cast<int>(packed), out.data(), static_cast<int>(out.size())) !=
             static_cast<int>(unpacked)) {
+            *why = Where("a block that does not unpack", pos);
             return false;
         }
         uint32_t a = 1, b = 0;
@@ -272,6 +275,7 @@ bool Unpacks(const std::vector<unsigned char> &d)
             b = (b + a) % 65521;
         }
         if ((b << 16 | a) != (uint32_t{sum[0]} << 24 | uint32_t{sum[1]} << 16 | uint32_t{sum[2]} << 8 | sum[3])) {
+            *why = Where("a block whose sum does not match", pos);
             return false;
         }
         pos += 12 + packed;
@@ -285,7 +289,7 @@ bool Whole(const std::vector<unsigned char> &d)
     std::string why;
     svx::File f;
     return svx::IsOurs(d.data(), d.size(), kMark) ? svx::Parse(d.data(), d.size(), kMark, &f, &why) != svx::Check::Damaged
-                                                  : Unpacks(d);
+                                                  : Unpacks(d, &why);
 }
 
 bool Whole(const std::string &file)
@@ -757,6 +761,7 @@ struct Pending {
     double checked = 0, start = 0; // ms spent on checking it; when the game was given it
 };
 Pending g_pending;
+bool g_checkFaultForTest = false;
 std::string g_loadPath;
 rp::Held g_held; // the game's own save, while the game reads it
 
@@ -917,7 +922,11 @@ void PrepareBody(void *p)
         a->pending.path = a->path;
         a->pending.part = a->path + ".part";
         bool read = false;
-        if (!rp::Copy(a->path, a->pending.part, kMostFile, &read, &a->why)) {
+        if (rp::LongerThan(a->path, kMostGameSave)) {
+            a->refusal = Refusal::Damaged;
+            a->why = "far longer than any save of the game";
+        }
+        else if (!rp::Copy(a->path, a->pending.part, kMostGameSave, &read, &a->why)) {
             a->refusal = read ? Refusal::DiskFull : Refusal::InUse;
         }
     }
@@ -951,7 +960,10 @@ void Refused(const LoadArgs &a, const char *follows)
 bool Choose(const char *path, const std::string &chosen, const files::Pair &names, const char *follows,
             std::string *use)
 {
-    if (g_pending.copy) { // an error in the game ended the load before this one
+    if (g_pending.copy || g_pending.active) { // an error in the game ended the load before this one
+        if (g_pending.active) {
+            lt::RouteItemsAsTheGame(false);
+        }
         DeleteFileA(g_pending.part.c_str());
         g_pending = Pending{};
     }
@@ -992,8 +1004,72 @@ bool Choose(const char *path, const std::string &chosen, const files::Pair &name
     return true;
 }
 
-// The game is done with the file it was given.
-void Finish(const char *what)
+// What the game would read of a damaged save of its own is a part of a city, or it ends, and it has cleared the city it
+// had either way: so every block of the file it is about to be given is unpacked first.
+struct GameSaveCheck {
+    std::string path;
+    Refusal refusal = Refusal::None;
+    std::string why;
+    double ms = 0;
+};
+
+// One without the container the game reads as it is, and its first word is the version then: 0xd to 0x13 (the jump table
+// 0x533eb0) or an older one (0x533546). What is in those is not known here: taken as good.
+bool GameReads(const std::vector<unsigned char> &d, std::string *why)
+{
+    if (d.size() >= 4 && U32(d.data()) != kContainer) {
+        const uint32_t version = U32(d.data()) & 0xffff;
+        if (version == 0 || version > kVersion) {
+            *why = "it does not start as a save of the game does";
+            return false;
+        }
+        return true;
+    }
+    return Unpacks(d, why);
+}
+
+void CheckGamesBody(void *p)
+{
+    GameSaveCheck &c = *static_cast<GameSaveCheck *>(p);
+    const double start = rp::Now();
+    if (g_checkFaultForTest) {
+        *static_cast<volatile int *>(nullptr) = 1;
+    }
+    std::vector<unsigned char> d;
+    if (rp::LongerThan(c.path, kMostGameSave)) {
+        c.refusal = Refusal::Damaged;
+        c.why = "far longer than any save of the game";
+    }
+    else if (!rp::ReadAll(c.path, kMostGameSave, &d, &c.why)) {
+        c.refusal = Refusal::InUse;
+    }
+    else if (!GameReads(d, &c.why)) {
+        c.refusal = Refusal::Damaged;
+    }
+    c.ms = rp::Now() - start;
+}
+
+// Only of a save: the same function of the game reads a campaign's file, the same container with more after it.
+Refusal CheckGames(const std::string &path, std::string *why)
+{
+    const bool save = files::EndsWith(path, kSaveNames.game) || files::EndsWith(path, kSaveNames.ours) || g_pending.copy;
+    if (!save || !core::diag::Enabled(g_checkFeature) || !rp::Exists(path)) {
+        return Refusal::None;
+    }
+    GameSaveCheck c;
+    c.path = path;
+    if (!core::diag::Guarded(g_checkFeature, &CheckGamesBody, &c)) {
+        return Refusal::None; // the game's to read, as it was before
+    }
+    if (c.refusal == Refusal::None) {
+        core_log("larger saves: \"%s\", the game's own save, unpacks (checked in %.1f ms)", path.c_str(), c.ms);
+    }
+    *why = c.why;
+    return c.refusal;
+}
+
+// The game is done with the file it was given. opened: it says that it could open it.
+void Finish(const char *what, bool opened)
 {
     if (g_pending.copy) {
         DeleteFileA(g_pending.part.c_str());
@@ -1015,8 +1091,8 @@ void Finish(const char *what)
     }
     else {
         core_log("larger saves: \"%s\": the game did not read it (%s)", g_pending.path.c_str(), what);
-        if (!g_pending.linked) {
-            TellRefusal(g_pending.path, notice::kSaveDamaged, true); // the game has emptied the city already
+        if (!g_pending.linked) { // the game has emptied the city already
+            TellRefusal(g_pending.path, opened ? notice::kSaveDamaged : notice::kSaveInUse, true);
         }
     }
     g_pending = Pending{};
@@ -1096,7 +1172,7 @@ int MissionBegin(DWORD caller)
 {
     g_noCity = NoCity{};
     const int r = Original(g_o.missionBegin, kMissionBegin)();
-    Finish("the start of a mission"); // its file is closed by now
+    Finish("the start of a mission", true); // its file is closed by now
     if (g_noCity.now && (r & 0xff) == 0) {
         core_log("larger saves: the mission does not start: \"%s\": %s", g_noCity.refused.path.c_str(),
                  g_noCity.refused.why ? g_noCity.refused.why->english : "there is no such file");
@@ -1179,7 +1255,7 @@ void __cdecl CampaignMenu_detour()
 
 void RemoveOursBody(void *p)
 {
-    const std::string folder = WithSlash(static_cast<const char *>(p));
+    const std::string folder = static_cast<const char *>(p);
     // Also what is left of the game's own: those whose names it could not have.
     const files::Removed r = files::RemoveOurs(
         folder, {".svx", ".svx.tmp", ".svx.part", ".svx.part.tmp", ".sav", ".sav.tmp", ".sav.part", ".sav.part.tmp",
@@ -1464,16 +1540,30 @@ const char *BeginLoad(const char *path)
         g_holding = false;
         return nullptr;
     }
-    if (!g_pending.active && !g_pending.copy) { // the game's own save, as it is
-        std::string why;
-        if (g_held.Open(g_loadPath, !game_load::SharesSaves(), &why) == rp::Held::State::InUse) {
-            core_log("larger saves: \"%s\" not read: %s; the city is as it was", g_loadPath.c_str(), why.c_str());
-            TellRefusal(g_loadPath, notice::kSaveInUse, false);
-            g_holding = false;
-            return nullptr;
-        }
+    if (g_pending.active) {
+        return g_loadPath.c_str();
     }
-    return g_loadPath.c_str();
+    // The game's own save, as it is or as a copy.
+    LoadArgs a;
+    a.path = g_pending.copy ? g_pending.path : g_loadPath;
+    if (!g_pending.copy &&
+        g_held.Open(g_loadPath, !game_load::SharesSaves(), &a.why) == rp::Held::State::InUse) {
+        a.refusal = Refusal::InUse;
+    }
+    else {
+        a.refusal = CheckGames(g_loadPath, &a.why);
+    }
+    if (a.refusal == Refusal::None) {
+        return g_loadPath.c_str();
+    }
+    g_held.Close();
+    if (g_pending.copy) {
+        DeleteFileA(g_pending.part.c_str());
+        g_pending = Pending{};
+    }
+    Refused(a, "the city is as it was");
+    g_holding = false;
+    return nullptr;
 }
 
 void LetGo()
@@ -1486,7 +1576,7 @@ void EndLoad(int r)
     g_held.Close();
     const bool ours = g_pending.active; // Finish tells of one of ours
     const std::string path = g_pending.copy ? g_pending.path : g_loadPath;
-    Finish(r != 0 ? "it could not open its save" : "it returned without reading the city");
+    Finish(r != 0 ? "it could not open its save" : "it returned without reading the city", r == 0);
     if (g_on && r != 0 && !ours && rp::Exists(path)) {
         core_log("larger saves: \"%s\": the game could not open it, and has emptied the city already", path.c_str());
         TellRefusal(path, notice::kSaveInUse, true);
@@ -1751,6 +1841,7 @@ void SetForTest(bool on, bool larger, bool writable)
     g_larger = larger;
     g_writable = writable;
     g_feature.off = false;
+    g_checkFeature.off = false;
     g_repairFeature.off = false;
     g_lastFailed = false;
     g_chosen.clear();
@@ -1770,6 +1861,16 @@ void ForgetForTest()
 void SetOriginalsForTest(const Originals &o)
 {
     g_o = o;
+}
+
+void SetCheckFaultForTest(bool fault)
+{
+    g_checkFaultForTest = fault;
+}
+
+bool GameSaveUnpacks(const std::vector<unsigned char> &file, std::string *why)
+{
+    return GameReads(file, why);
 }
 
 void ReadingOffForTest()

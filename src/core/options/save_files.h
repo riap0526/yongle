@@ -99,9 +99,12 @@ std::string FormatFileTime(uint64_t written);
 
 // Moves the file into the Recycle Bin. Where Windows would remove it for good instead (no Recycle Bin on the drive,
 // the drive set to remove files at once, a policy that turns the Recycle Bin off, a file larger than the drive's Recycle
-// Bin): nothing is deleted (NoRecycleBin). A path with a wildcard, a folder or a file that is not there: Failed.
+// Bin): nothing is deleted (NoRecycleBin). A path with a wildcard, a folder or a file that is not there: Failed. So is every
+// file after an exception in the shell (a program that extends it): the file stays, and no more are moved in this run.
 enum class Removed { Recycled, NoRecycleBin, Failed };
 Removed ToRecycleBin(const std::wstring &path);
+// For the offline tests: called in the shell's place with the full path (nullptr: the shell); on again after an exception.
+void SetShellForTest(void (*shell)(const wchar_t *file));
 
 // The first move into the Recycle Bin in a process loads some 26 DLLs of Windows, which takes longer than the move
 // itself (about 140 ms against 60, more when the disk is busy), and the game stands still meanwhile; Windows unloads

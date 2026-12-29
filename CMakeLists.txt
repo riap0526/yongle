@@ -782,7 +782,8 @@ target_include_directories(test_latest_page PRIVATE src)
 target_link_options(test_latest_page PRIVATE -static)
 
 # Offline test of core/options/save_files: the save window's name rules, listing a folder, sorting and dates.
-add_executable(test_save_files proxy/ddraw/test_save_files.cpp src/core/options/save_files.cpp)
+add_executable(test_save_files proxy/ddraw/test_save_files.cpp src/core/options/save_files.cpp src/core/diag/guard.cpp
+    src/core/log.cpp)
 target_include_directories(test_save_files PRIVATE src)
 target_link_options(test_save_files PRIVATE -static)
 
@@ -795,14 +796,15 @@ target_link_options(test_save_names PRIVATE -static)
 # Offline test of core/save/svx and core/save/replace: the larger cities' save file and writing it without losing the
 # old one.
 add_executable(test_svx proxy/ddraw/test_svx.cpp src/core/save/svx.cpp src/core/save/svx_files.cpp src/core/save/replace.cpp
-    src/core/options/save_files.cpp)
+    src/core/options/save_files.cpp src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(test_svx PRIVATE src)
 target_link_libraries(test_svx PRIVATE julius_zip)
 target_link_options(test_svx PRIVATE -static)
 
 # Offline test of core/options/save_window: the Load / Save / Delete window with a fake painter.
 add_executable(test_save_window proxy/ddraw/test_save_window.cpp src/core/options/save_window.cpp
-    src/core/options/save_files.cpp src/core/options/window.cpp src/core/ui/hotkey.cpp)
+    src/core/options/save_files.cpp src/core/options/window.cpp src/core/ui/hotkey.cpp src/core/diag/guard.cpp
+    src/core/log.cpp)
 target_include_directories(test_save_window PRIVATE src)
 target_link_options(test_save_window PRIVATE -static)
 

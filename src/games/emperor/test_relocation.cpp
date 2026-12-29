@@ -2,6 +2,8 @@
 // game, no DLL.
 //
 //   test_relocation.exe                    the switch (the modes Yongle offers); nothing else without the exe
+//   test_relocation.exe --saves <list>     the saves named in this file (UTF-8, one path a line): which of them the check
+//                                          before the game reads one would refuse, and how long it takes
 //   test_relocation.exe --exe <Emperor.exe> on your own Emperor.exe 1.0.1.0 (read only; its image is copied into
 //                                          memory of this program):
 //     - the list: every field, kept field and number holds what the list says; the larger layout with the game's
@@ -1040,11 +1042,54 @@ void SaveSvx(const char *path)
     SaveSvxTests(&Check);
 }
 
+// The saves named in a file (UTF-8, one path a line) through the check that decides whether the game is given one.
+int Saves(const char *list)
+{
+    std::FILE *f = std::fopen(list, "rb");
+    if (!f) {
+        return 1;
+    }
+    char line[2048];
+    int whole = 0, bad = 0;
+    double most = 0;
+    while (std::fgets(line, sizeof line, f)) {
+        line[std::strcspn(line, "\r\n")] = 0;
+        wchar_t wide[1024];
+        MultiByteToWideChar(CP_UTF8, 0, line, -1, wide, 1024);
+        std::vector<unsigned char> d;
+        const HANDLE h = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        DWORD got = 0;
+        if (h != INVALID_HANDLE_VALUE) {
+            d.resize(GetFileSize(h, nullptr));
+            ReadFile(h, d.data(), static_cast<DWORD>(d.size()), &got, nullptr);
+            CloseHandle(h);
+        }
+        LARGE_INTEGER from, to, per;
+        QueryPerformanceFrequency(&per);
+        QueryPerformanceCounter(&from);
+        std::string why = "cannot be read";
+        const bool ok = !d.empty() && got == d.size() && emperor::save_svx::GameSaveUnpacks(d, &why);
+        QueryPerformanceCounter(&to);
+        const double ms = static_cast<double>(to.QuadPart - from.QuadPart) * 1000 / static_cast<double>(per.QuadPart);
+        most = ms > most ? ms : most;
+        ++(ok ? whole : bad);
+        if (!ok) {
+            std::printf("NOT WHOLE: %s: %s\n", line, why.c_str());
+        }
+    }
+    std::fclose(f);
+    std::printf("%d whole, %d not; at most %.1f ms\n", whole, bad, most);
+    return bad ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 3 && std::strcmp(argv[1], "--saves") == 0) {
+        return Saves(argv[2]);
+    }
     core_log_open(GetModuleHandleW(nullptr), "test_relocation.log");
     core::diag::InstallExceptionLog(); // Guarded's handler (the save check's fault)
     Switch();

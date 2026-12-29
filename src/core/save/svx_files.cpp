@@ -166,7 +166,11 @@ bool AnyWith(const std::string &folder, const char *extension)
 Removed RemoveOurs(const std::string &folder, const std::vector<const char *> &endings)
 {
     Removed r;
-    const std::wstring in = file_names::Real(folder);
+    const std::string inside = file_names::WithSeparator(folder);
+    if (inside == folder) {
+        return r;
+    }
+    const std::wstring in = file_names::Real(inside);
     ForFiles(in, [&](const std::wstring &name) {
         for (const char *e : endings) {
             if (NameEndsWith(name, e)) {

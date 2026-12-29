@@ -132,6 +132,11 @@ public:
     std::string BoxText() const; // UTF-8
     int Selected() const { return selected_; } // an index into the shown rows, or -1
     const save_files::Entry *SelectedEntry() const;
+    // Save: a file of the selected one's name that cannot be read. A save would take its place: none is made under that
+    // name, and this file is the one shown on the right. nullptr: none.
+    const save_files::Entry *InTheWay() const;
+    // The file shown on the right: that one, else the selected one.
+    const save_files::Entry *ShownEntry() const;
     int RowCount() const { return static_cast<int>(shown_.size()); }
     const save_files::Entry &Row(int i) const { return files_[shown_[i]]; }
     int FirstRow() const { return first_; }

@@ -342,7 +342,7 @@ std::string Thousands(int v)
 void UpdatePreviewNow(void *)
 {
     const unsigned now = GetTickCount();
-    const sf::Entry *e = g_window.SelectedEntry();
+    const sf::Entry *e = g_window.ShownEntry();
     if (e && e->openable) {
         pl::Want(Path(e->real), e->written, e->size, now);
     }

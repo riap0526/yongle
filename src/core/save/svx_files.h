@@ -74,8 +74,9 @@ int CompareEither(const char *extension, const char *wanted, const Pair &ext);
 // Whether the folder (its path with the '\' at the end) has any file with this extension.
 bool AnyWith(const std::string &folder, const char *extension);
 
-// Deletes for good the folder's files (its path with the '\' at the end) whose names end with one of these: ours, when
-// the game deletes a player's own saves and then the folder.
+// Deletes for good the files of a player's folder whose names end with one of these: ours, when the game deletes a
+// player's own saves and then the folder. folder: as the game has it, "save\<name>". With no player chosen in its list it
+// deletes "save\", the folder of all of them: nothing is deleted then.
 struct Removed {
     int deleted = 0;
     int kept = 0; // could not be deleted
