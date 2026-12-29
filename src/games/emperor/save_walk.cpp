@@ -3,7 +3,8 @@
 // Evidence (Emperor.exe 1.0.1.0, SHA256 6373328bfc5c4886d9abc9544eb706e89e7d465b18176ea8205fe27aaee53c0e): each
 // procedure is the store branch of a Serialize read from the disassembly (its address is the procedure's fn), with
 // the version word the function stamps; the walk reached item 21 exactly where the end of the stream places it on
-// every save the table was made from.
+// every save at hand. Classes in none of those saves are from the disassembly alone, their store and load branches
+// the same.
 #include "games/emperor/save_walk.h"
 
 #include <cstdint>
@@ -14,7 +15,9 @@ namespace emperor::save_walk {
 namespace {
 
 enum class Op : uint8_t {
-    Ver,       // the version word: a, unless a is kAny
+    Ver,       // the version word: a, or b when b is not 0; any when a is kAny. The game writes what its version
+               // object holds, and only reading a save sets that to a: until it has read one with such a building,
+               // a new city's farms (0x4c05c0) and its palace (0x5095c0) are saved with b, the object's first value
     Skip,      // a bytes
     Call,      // procedure a
     Obj,       // one WriteObject
@@ -155,7 +158,7 @@ bool Walker::Proc(uint32_t p, int depth)
             if (!Need(2)) {
                 return false;
             }
-            if (op.a != kAny && U16() != op.a) {
+            if (op.a != kAny && U16() != op.a && (op.b == 0 || U16() != op.b)) {
                 char fn[16];
                 std::snprintf(fn, sizeof fn, "0x%lx", static_cast<unsigned long>(pr.fn));
                 return Fail("the version word of " + std::string(fn) + " is " + std::to_string(U16()) + ", not " +

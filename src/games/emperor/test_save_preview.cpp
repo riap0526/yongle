@@ -1,6 +1,6 @@
 // Offline test of games/emperor/save_preview (no DLL, no game): a save made here (the game's container around a stream
 // with the words and grids where the game's items put them, in stored zlib blocks) read back; the container cut
-// short, wrong headers, versions and sizes refused.
+// short, wrong headers, versions and sizes refused; and the walk over a head with every class the game can write.
 //
 //   test_save_preview                                   the checks above
 //   test_save_preview --counts <file...>              the lengths of each save's building and figure list
@@ -18,7 +18,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -325,6 +327,222 @@ void Checks()
     Check(walks == 0, "a walk over random bytes fails (and reads nothing past them)");
 }
 
+// The table's own copy for the writer below (save_walk.cpp's structs).
+namespace table {
+enum class Op : uint8_t { Ver, Skip, Call, Obj, FlagObj, LenBytes, CountObjs, Repeat, CountCall, FlagCall, Str, FlagStr, CountStr };
+struct WalkOp {
+    Op op;
+    uint32_t a, b;
+};
+struct WalkProc {
+    uint32_t fn;
+    uint16_t first, count;
+};
+struct WalkClass {
+    const char *name;
+    uint16_t proc;
+};
+struct WalkItem {
+    int item;
+    uint32_t proc, size;
+};
+#include "games/emperor/save_walk_table.inc"
+} // namespace table
+
+// Every class the game can write by name in the walk's part of a save: the classes of the exe derived from the base of
+// each list that have a CreateObject. A save with one that the table lacks has all its buildings drawn alike.
+const char *const kGoals[] = {
+    "cAlliedCitiesGoal", "cConquerGoal", "cEntertainmentGoal", "cGoalBase", "cHomageGoal", "cHousingGoal",
+    "cMenagerieGoal", "cMonumentGoal", "cPopulationGoal", "cSurvivalTimeGoal", "cTimeLimitGoal",
+    "cTradingPartnersGoal", "cTreasuryGoal", "cYearlyProductionGoal", "cYearlyProfitGoal",
+};
+const char *const kBuildings[] = {
+    "Building", "HouseBldg", "cAcrobatSchool", "cAcupuncturistBldg", "cAdminCity", "cBronzewareMaker",
+    "cCarpentersGuild", "cCavalryFort", "cCeramistsGuild", "cChariotFort", "cClayPit", "cConfucianAcademy", "cCrop",
+    "cCrossbowFort", "cDramaSchool", "cEntertainmentBldg", "cEntertainmentSquare", "cEntertainmentVenue", "cFarm",
+    "cFarmHold", "cFarmInfo", "cFerryBldg", "cFieldCrop", "cFillBldg", "cFishingQuay", "cFloweringTrees", "cGateHouse",
+    "cGoodReligiousBldg", "cGuildShop", "cHerbalistBldg", "cHuntersTent", "cIndustrialBldg", "cInfantryFort",
+    "cInspectorBldg", "cIrrigationPump", "cJadeCarver", "cKiln", "cLaborersGuild", "cLacquerwareMaker", "cLoggingShed",
+    "cMarket", "cMasonsGuild", "cMillBldg", "cMoneyPrinter", "cMonumentBldg", "cMultipleCropHold", "cMusicSchool",
+    "cOrchard", "cOrchardHold", "cPalace", "cPaperMaker", "cPond", "cPrivateGarden", "cReligiousBldg", "cResGate",
+    "cResWall", "cResourceBldg", "cSaltMine", "cSculptureBldg", "cShuMint", "cSiegeFort", "cSingleCropHold",
+    "cSmelter", "cSoloField", "cStall", "cStoneQuarry", "cTaiChiPark", "cTaxOffice", "cTheatre", "cTower",
+    "cTradingQuay", "cTradingStation", "cWarehouse", "cWatchtower", "cWaysidePavilion", "cWeaponsmith", "cWeaver",
+    "cWellBldg",
+};
+const char *const kFigures[] = {
+    "Figure", "cAlligatorFig", "cAnimalFig", "cAntelopeFig", "cArcherTroop", "cCatapultTroop", "cCavalryTroop",
+    "cChariotTroop", "cEmissaryDude", "cEnemyArcher", "cEnemyCatapult", "cEnemyCavalry", "cEnemyChariot", "cEnemyHero",
+    "cEnemyTroop", "cFriendlyHero", "cGobiBearFig", "cPandaBearFig", "cPheasantFig", "cSalamanderFig", "cTigerFig",
+    "cTowerSentry", "cTroop", "cVultureFig", "cWallGuy", "cWildPigFig",
+};
+
+// Writes items 0..10 as the game does, each list with the objects asked for: two of every class, the first with the
+// class's name and the second with its number. Everything else is 0 or empty.
+struct Writer {
+    Bytes d = {0x13, 0};
+    std::vector<std::string> numbered = {""}; // the archive's numbers, from 1: a class's name, or "" for an object
+    std::vector<const char *> list;           // what the next list holds
+    bool known = true;                        // every class asked for is in the table
+    int slots = -1;                           // in the list of buildings: the next slot
+    bool fresh = false;                       // the version words as before the game has read a save
+    std::vector<int> types;                   // the type written into each slot (-1: a plain Building)
+
+    void Zeros(size_t n) { d.resize(d.size() + n); }
+    void Word(uint32_t v)
+    {
+        d.push_back(static_cast<unsigned char>(v));
+        d.push_back(static_cast<unsigned char>(v >> 8));
+    }
+    void Proc(uint32_t p)
+    {
+        const table::WalkProc &pr = table::kProcs[p];
+        for (int i = 0; i < pr.count; ++i) {
+            const table::WalkOp &op = table::kOps[pr.first + i];
+            switch (op.op) {
+            case table::Op::Ver: Word(op.a == 0xffffffff ? 0 : fresh && op.b ? op.b : op.a); break;
+            case table::Op::Skip: Zeros(op.a); break;
+            case table::Op::Call: Proc(op.a); break;
+            case table::Op::Obj: Zeros(2); break;
+            case table::Op::FlagObj:
+            case table::Op::FlagCall:
+            case table::Op::FlagStr: Zeros(1); break;
+            case table::Op::LenBytes:
+            case table::Op::CountCall:
+            case table::Op::Str:
+            case table::Op::CountStr: Zeros(4); break;
+            case table::Op::Repeat:
+                for (uint32_t k = 0; k < op.a; ++k) {
+                    Proc(op.b);
+                }
+                break;
+            case table::Op::CountObjs: {
+                const std::vector<const char *> now = std::move(list);
+                list.clear();
+                Add32(d, static_cast<uint32_t>(2 * now.size()));
+                for (int round = 0; round < 2; ++round) {
+                    for (const char *name : now) {
+                        Object(name);
+                    }
+                }
+                break;
+            }
+            }
+        }
+    }
+    void Object(const char *name)
+    {
+        size_t number = 1;
+        while (number < numbered.size() && numbered[number] != name) {
+            ++number;
+        }
+        if (number < numbered.size()) {
+            Word(0x8000 | static_cast<uint32_t>(number));
+        }
+        else {
+            Word(0xffff);
+            Word(0);
+            Word(static_cast<uint32_t>(std::strlen(name)));
+            d.insert(d.end(), name, name + std::strlen(name));
+            numbered.push_back(name);
+        }
+        numbered.push_back("");
+        const size_t at = d.size();
+        bool found = false;
+        for (const table::WalkClass &c : table::kClasses) {
+            if (std::strcmp(c.name, name) == 0) {
+                Proc(c.proc);
+                found = true;
+            }
+        }
+        if (!found) {
+            Zeros(200);
+            std::printf("not in the table: %s\n", name);
+        }
+        known = known && found;
+        if (slots >= 0 && found) {
+            const bool used = std::strcmp(name, "Building") != 0;
+            types.push_back(used ? 100 + slots : -1);
+            Put16(d, at + table::kBuildingTypeAt, static_cast<uint16_t>(100 + slots));
+            Put32(d, at + table::kBuildingSlotAt, static_cast<uint32_t>(slots));
+            ++slots;
+        }
+    }
+};
+
+template <size_t N> std::vector<const char *> All(const char *const (&names)[N]) { return {names, names + N}; }
+
+Writer WriteHead(const std::vector<const char *> &goals, const std::vector<const char *> &buildings,
+                 const std::vector<const char *> &figures, bool fresh = false)
+{
+    Writer w;
+    w.fresh = fresh;
+    for (const table::WalkItem &item : table::kItems) {
+        w.list = item.item == 2 ? goals : item.item == 7 ? buildings : item.item == 8 ? figures : std::vector<const char *>();
+        w.slots = item.item == 7 ? 0 : -1;
+        if (item.proc == 0xffffffff) {
+            w.Zeros(item.size);
+        }
+        else {
+            w.Proc(item.proc);
+        }
+    }
+    return w;
+}
+
+void EveryClass()
+{
+    const Writer w = WriteHead(All(kGoals), All(kBuildings), All(kFigures));
+    Check(w.known && std::size(table::kClasses) == std::size(kGoals) + std::size(kBuildings) + std::size(kFigures),
+          "the table has every class the game can write there, and no other");
+    es::Walked walked;
+    std::string why;
+    const bool ok = emperor::save_walk::Walk(w.d, &walked, &why);
+    Check(ok && walked.slotsRead && walked.citiesRead, ("a save with two objects of every class is walked whole (" + why + ")").c_str());
+    Check(walked.buildingCount == 2 * std::size(kBuildings) && walked.figureCount == 2 * std::size(kFigures),
+          "the lengths of its two lists");
+    bool same = walked.slots.size() == w.types.size();
+    for (size_t i = 0; same && i < w.types.size(); ++i) {
+        same = walked.slots[i].used == (w.types[i] >= 0) && (w.types[i] < 0 || walked.slots[i].type == w.types[i]);
+    }
+    Check(same, "each building's type, whatever its class");
+
+    // The same before the game has read a save: four version objects still hold their first value then (0x41fbc0's
+    // argument at 0x4bf250, 0x4bf170, 0x507380 and 0x507330), not the one a load sets (0x41fc00's).
+    const struct {
+        uint32_t fn, set, first;
+    } kTwo[] = {{0x4c05c0, 2, 1}, {0x4c21e0, 1, 2}, {0x5095c0, 1, 2}, {0x507a10, 1, 2}};
+    size_t two = 0, right = 0;
+    for (const table::WalkProc &pr : table::kProcs) {
+        for (int i = 0; i < pr.count; ++i) {
+            const table::WalkOp &op = table::kOps[pr.first + i];
+            two += op.op == table::Op::Ver && op.b != 0;
+            for (const auto &t : kTwo) {
+                right += op.op == table::Op::Ver && pr.fn == t.fn && op.a == t.set && op.b == t.first;
+            }
+        }
+    }
+    Check(two == std::size(kTwo) && right == std::size(kTwo), "the version words with two values, and no other");
+    const Writer f = WriteHead(All(kGoals), All(kBuildings), All(kFigures), true);
+    const bool freshOk = f.d != w.d && emperor::save_walk::Walk(f.d, &walked, &why);
+    Check(freshOk && walked.buildingCount == 2 * std::size(kBuildings) && walked.figureCount == 2 * std::size(kFigures),
+          ("a save made before the game has read one is walked whole (" + why + ")").c_str());
+
+    // A class the game does not have: in each of the three lists the walk stops there, and says which.
+    const std::vector<const char *> other = {"cNoSuchClass"};
+    const Bytes goal = WriteHead(other, All(kBuildings), All(kFigures)).d;
+    const Bytes building = WriteHead(All(kGoals), other, All(kFigures)).d;
+    const Bytes figure = WriteHead(All(kGoals), All(kBuildings), other).d;
+    auto stops = [&](const Bytes &d) {
+        return !emperor::save_walk::Walk(d, &walked, &why) && why.find("cNoSuchClass") != std::string::npos && !walked.citiesRead;
+    };
+    Check(stops(goal) && !walked.slotsRead && walked.buildingCount == 0 && stops(building) && !walked.slotsRead &&
+              walked.buildingCount == 0,
+          "an unknown goal or building: no buildings, and no length");
+    Check(stops(figure) && walked.slotsRead && walked.buildingCount == 2 * std::size(kBuildings) && walked.figureCount == 0,
+          "an unknown figure: the buildings are read all the same");
+}
+
 int DumpFiles(int argc, char **argv)
 {
     const std::string dir = argv[2];
@@ -419,6 +637,7 @@ int main(int argc, char **argv)
         return sp::MinimapFiles(argc, argv, read, &es::MinimapSetup, 0);
     }
     Checks();
+    EveryClass();
     std::printf(g_failed ? "%d FAILED\n" : "all passed\n", g_failed);
     return g_failed ? 1 : 0;
 }

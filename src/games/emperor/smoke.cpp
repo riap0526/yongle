@@ -110,13 +110,16 @@ bool Lose(char *why, int size)
 }
 
 // The building preview (the colorblind mode's shots): the building tool as the sidebar sets it, with the cursor where the
-// script's last click left it; nothing is built without a click.
+// script's last click left it; nothing is built without a click. The first two: 2 x 2 and 5 x 5 tiles, feng shui
+// values 2 and 5.
 const Var<int> kBuildTool{0x88ebdc};
 const struct {
     const char *name;
     int tool;
 } kPreviews[] = {{"preview_small", 2}, {"preview_large", 53}, {"preview_bronzeware", 42}, {"preview_monument", 0x4d},
-               {"preview_kiln", 43},  {"preview_none", 0}}; // 2 x 2 and 5 x 5 tiles; feng shui values 2 and 5
+               {"preview_kiln", 43},  {"preview_none", 0},
+               {"preview_laborers", 233}, {"preview_masons", 235},
+               {"preview_palace", 110},  {"preview_farmhouse", 193}, {"preview_crop", 196}};
 
 bool Preview(const char *name)
 {
@@ -221,6 +224,7 @@ bool NextWindow(char *why, int size)
 
 const char kActions[] =
     "win lose side_pause message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
+    "preview_laborers preview_masons preview_palace preview_farmhouse preview_crop "
     "colorblind_on colorblind_off save_load save_save save_delete save_export_check save_export_check_once "
     "leave_city box_ok box_yes_no replay replay_menu display_options options_next pause_menu language_next "
     "message_next window_next";

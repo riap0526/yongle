@@ -102,11 +102,15 @@ Because of the line `check = on`, Yongle checks the pack each time it loads it, 
 
 If the game is in a folder that programs can't write to, such as Program Files, Yongle puts these files in `Documents\My Games\Yongle\language_check`.
 
-Before you replace a file that you have already worked on, make Yongle read your files again, as described below. Yongle writes the files in the `check` folder when it reads yours, so anything that you translated after that is not in them, and you would lose it. Then read the new `report.txt`. If it lists lines that are not in the right form, or lines that were not read, those translations are not in the `check` folder either. Correct the lines in your own file and make Yongle read your files again. The files in the `check` folder never have the notes that you wrote yourself, on lines that start with `#`, so keep a copy of your notes.
+**Before you put a file from the `check` folder in place of one that you have worked on**, make sure that nothing gets lost:
+
+- Make Yongle read your files again first: in the game, change the language to English and back, as described below. The files in the `check` folder only have what you had translated the last time Yongle read your files.
+- Read the new `report.txt`. If it lists lines that are not in the right form, or lines that were not read, those translations may be missing from the files in the `check` folder. Correct them in your own file, and make Yongle read your files again.
+- If you wrote notes of your own, on lines that start with `#`, copy them to another file first, and put them back into the new file. The files in the `check` folder never have them.
 
 This is a good way to work:
 
-1. Copy `common.txt` and `game.txt` from the `check` folder to your language's folder, in place of the ones you have there.
+1. Copy `common.txt` and `game.txt` from the `check` folder to your language's folder, in place of the ones you have there. You only need to do this the first time, and when a new version of Yongle has new lines. (Before you do it again, do the three things above.)
 2. Translate some lines and save the files.
 3. In the game, change the language to English and close the Options window. Then open it, choose your language and close it again. This makes Yongle read your files again. Restarting the game does the same.
 4. Read the new `report.txt`.
@@ -190,7 +194,7 @@ In the next version, we plan to let Yongle write out the English of these files 
 
 ### Translating the `.eng` files with ENGConverter
 
-[ENGConverter 0.5.1](https://github.com/bvschaik/citybuilding-tools/releases/tag/engconverter-v0.5.1) is a free Windows program. We didn't make it. You don't need to install it, but it has no digital signature, so Windows may warn you when you start it. We converted both `.eng` files to `.xml` and back with it, and all the texts were right, including the ones that we had changed. We haven't tried the result in the game yet. The game's own files stay as they are, because your copy is only in your pack: if something is wrong with it, change the language back to English.
+[ENGConverter 0.5.1](https://github.com/bvschaik/citybuilding-tools/releases/tag/engconverter-v0.5.1) is a free Windows program. We didn't make it. You don't need to install it, but it has no digital signature, so Windows may warn you when you start it. We converted both `.eng` files to `.xml` and back with it, and all the texts were right, including the ones that we had changed. The game's own files stay as they are, because your copy is only in your pack: if something is wrong with it, change the language back to English.
 
 1. Download `engconverter-0.5.1.exe` from the page above and start it.
 2. Under **ENG to XML**, choose `EmperorText.eng` in the game's folder as the ENG file. (ENGConverter only reads it.) As the XML file, choose a new file outside the game's folder, for example `EmperorText.xml` on your desktop. Leave **Encoding** on **Windows-1252 - Default** and click **Convert**. When it is done, it says "Conversion OK".

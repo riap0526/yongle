@@ -2,8 +2,8 @@
 // type in item 7 and where the 22 cities of item 10 start. The stream is one MFC archive (game_serialize 0x52fda0):
 // objects are written with CArchive::WriteObject (a null, a new class with its name, a class or an object written
 // before, by one number counted from the start of the archive), each followed by its class's Serialize. Every
-// Serialize met in the saves at hand is a procedure of save_walk_table.inc; a class or a version word it does not know
-// ends the walk (the preview then reads without it). Any thread.
+// class the game can write there is in save_walk_table.inc, read from the exe; a class or a version word it does not
+// know ends the walk (the preview then reads without it). Any thread.
 #pragma once
 
 #include <string>
