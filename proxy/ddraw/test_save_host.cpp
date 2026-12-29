@@ -725,6 +725,94 @@ void OtherNames()
     sh::Attach(kSave);
 }
 
+// Text from an input method (core/input/ime gives it to the slot's box): a name never on the disk before, which the
+// game can only have by one that stands for it.
+void InputMethod()
+{
+    namespace fn = core::save::file_names;
+    using core::input::ime::Wanted;
+    const core::input::ime::Box *const box = g_modal->text;
+    auto file = [](const std::string &name, const char *ext) { return fn::Real(std::string(kDir) + name + ext); };
+    sh::SetRecycleForTest(&RecycleLike);
+    sh::Attach(kSaveS);
+    Clear();
+    g_city = "Athens";
+    RECT r{};
+    Check(box && box->wanted() == Wanted::No && !box->place(&r), "input method: closed: the box takes nothing");
+    box->composing(L"\u9577", 1);
+    box->typed(L"\u9577");
+    sh::Open(co::SaveMode::Save);
+    Origin_x = 100;
+    Origin_y = 200;
+    Draw();
+    Check(box->wanted() == Wanted::Yes && g_painter.Has("Athens"), "input method: open: it does, and nothing came before");
+    Check(box->place(&r) && r.left == 100 + co::SaveWindow::kX + 24 + 12 + 6 * 7 && r.top == 200 + co::SaveWindow::kY + 48 &&
+              r.bottom == r.top + 32, "input method: where the text goes on, in the game's picture");
+    Origin_x = Origin_y = 0;
+
+    // Two letters every double-byte page has, one that none has; and a name of 30 letters, too long in bytes.
+    const std::wstring names[] = {L"\u5929\u4e00\u0e01", std::wstring(30, L'\u4e00')};
+    for (const std::wstring &own : names) {
+        sh::Open(co::SaveMode::Save);
+        Send(WM_KEYDOWN, VK_END);
+        for (int i = 0; i < 40; ++i) {
+            Send(WM_KEYDOWN, VK_BACK);
+        }
+        box->composing(own, own.size());
+        Draw();
+        const std::string shown = fn::Utf8(own);
+        Check(g_painter.Has(shown.c_str()), "input method: composed text drawn");
+        box->composing(std::wstring(), 0);
+        box->typed(own);
+        Draw();
+        Check(g_painter.Has(shown.c_str()) && g_painter.Has("New file"), "input method: a new file's name");
+        Send(WM_KEYDOWN, VK_RETURN);
+        sh::RunPending();
+        const std::string forGame = g_confirmName;
+        std::string exact; // a Windows whose ANSI code page is UTF-8 has every letter, but not that many bytes
+        const bool own8 = fn::Exact(own, &exact) && exact.size() <= 50;
+        Check(!sh::IsOpen() && fn::IsStandIn(forGame) == !own8 && file(forGame, ".svx") == kLikeDir + own + L".svx",
+              "input method: saved: the game's name for it makes the file of its own name");
+        // What the game layer does with that name: the file, and nothing beside it.
+        const HANDLE h = CreateFileW(file(forGame, ".svx").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+        DWORD done = 0;
+        WriteFile(h, "MADE", 4, &done, nullptr);
+        CloseHandle(h);
+        int others = 0;
+        WIN32_FIND_DATAW fd;
+        const HANDLE f = FindFirstFileW((kLikeDir + L"file-*").c_str(), &fd);
+        if (f != INVALID_HANDLE_VALUE) {
+            ++others;
+            FindClose(f);
+        }
+        Check(GetW(own + L".svx") == "MADE" && others == 0, "input method: ... and no file of our name for it");
+        // After a restart the game asks for the last save by that name.
+        fn::ForgetForTest();
+        Check(file(forGame, ".svx") == kLikeDir + own + L".svx", "input method: ... found again by it in the next run");
+        g_city.clear();
+        g_last = forGame;
+        sh::Open(co::SaveMode::Save);
+        Draw();
+        Check(g_painter.Has(shown.c_str()), "input method: ... and the next save starts with it");
+        Send(WM_KEYDOWN, VK_ESCAPE);
+        g_city = "Athens";
+    }
+
+    // The search.
+    PutW(L"Athens.sav", "PLAIN", 3);
+    sh::Open(co::SaveMode::Load);
+    box->typed(L"\u0e01");
+    Send(WM_KEYDOWN, VK_RETURN);
+    sh::RunPending();
+    Check(file(g_confirmName, ".svx") == kLikeDir + names[0] + L".svx", "input method: the search finds it, Enter loads it");
+
+    Clear();
+    g_city = "New Atlantis.";
+    g_last = "older";
+    sh::SetRecycleForTest(nullptr);
+    sh::Attach(kSave);
+}
+
 } // namespace
 
 int main()
@@ -738,6 +826,10 @@ int main()
     sf::SetRecycleBinAheadForTest(false); // no thread of the shell in this folder, but in its own check below
     sh::RegisterSettings();
     oh::Attach(kOptions);
+    RECT place{};
+    Check(!g_modal->text->finishes(10, 10) && !g_modal->text->place(&place) &&
+              g_modal->text->wanted() == core::input::ime::Wanted::Never,
+          "the options window without the save window: a click there asks a box that is not there");
     Check(!sh::AttachWhen(false, kSave) && !sh::Available() && !sh::Open(co::SaveMode::Load) &&
               !sh::Open(co::SaveMode::Save) && !sh::Open(co::SaveMode::Delete),
           "not every function hooked: none opens our window");
@@ -1149,6 +1241,7 @@ int main()
     CreateDirectoryW(L"test_save_host_tmp", nullptr);
     LookAlikes();
     OtherNames();
+    InputMethod();
     Check(RemoveDirectoryW(L"test_save_host_tmp") != 0, "alike: nothing left");
     MoveFileW(L"test_save_host_kept", L"test_save_host_tmp");
     sh::Attach(kSaveX);
@@ -1177,6 +1270,7 @@ int main()
     g_fault = false;
     Check(!sh::IsOpen() && !g_capture, "an error while drawing closes the window");
     Check(!sh::Open(co::SaveMode::Load) && !sh::Available(), "... and it is not available any more");
+    Check(g_modal->text->wanted() == core::input::ime::Wanted::Never, "... nor its box for an input method");
 
     for (const char *f : {"Athens.sav", "Troy.sav"}) {
         DeleteFileA((std::string(kDir) + f).c_str());

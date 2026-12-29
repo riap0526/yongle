@@ -27,6 +27,7 @@
 #include <windows.h>
 
 #include "core/config.h"
+#include "core/input/ime.h"
 #include "core/output/sdl_output.h"
 
 namespace core::display {
@@ -110,9 +111,13 @@ HWND GameWindow();
 // characters and mouse messages go to message() on the game thread instead of the game (mouse positions in the mode's
 // coordinates; the wheel too), after our panel and the action keys had them; Alt+F4 still reaches the game. A button
 // released after the window closed is kept from the game when its press went to the window. One; nullptr removes it.
+//
+// text: its box for typed text, for an input method (core/input/ime; place in the mode's coordinates), or nullptr. While
+// our panel is open over the window the box takes none.
 struct ModalInput {
     bool (*active)();
     void (*message)(UINT message, WPARAM wparam, LPARAM lparam, int x, int y);
+    const core::input::ime::Box *text = nullptr;
 };
 void SetModalInput(const ModalInput *input);
 

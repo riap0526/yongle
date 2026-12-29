@@ -27,6 +27,8 @@
 #               removes test_svx_tmp\; the Recycle Bin is not used)
 #   test_save_window core/options/save_window: the Load / Save / Delete window with a fake painter (selection, the
 #               filter, the name box, clicks, the double click, keys, the sort button, what is drawn) (no DLL)
+#   test_ime    core/input/ime: an input method's messages into the save window's box, on a fake of Windows' functions
+#               (text finished, composed, dropped; clicks; the box gone; the candidates' place; an error) (no DLL)
 #   test_save_host core/options/save_host: the save window in a game on a fake game layer, through the options
 #               window's input slot (the hand-over to the game, a declined save, a file gone, Cancel, the sort setting,
 #               an error) (no DLL; makes and removes test_save_host_tmp\; the Recycle Bin is not used)
@@ -348,6 +350,7 @@ Run 'test_save_files' 'emulated' @()
 Run 'test_save_names' 'emulated' @()
 Run 'test_svx' 'emulated' @()
 Run 'test_save_window' 'emulated' @()
+Run 'test_ime' 'emulated' @()
 Run 'test_save_host' 'emulated' @()
 Run 'test_save_minimap' 'emulated' @()
 Run 'test_display_dialog' 'emulated' @()

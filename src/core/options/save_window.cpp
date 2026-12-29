@@ -60,18 +60,8 @@ int BoxW(SaveMode m)
 
 bool SameName(const std::string &a, const std::string &b)
 {
-    if (a.size() != b.size()) {
-        return false;
-    }
-    for (size_t i = 0; i < a.size(); ++i) {
-        char x = a[i], y = b[i];
-        x = (x >= 'A' && x <= 'Z') ? static_cast<char>(x - 'A' + 'a') : x;
-        y = (y >= 'A' && y <= 'Z') ? static_cast<char>(y - 'A' + 'a') : y;
-        if (x != y) {
-            return false;
-        }
-    }
-    return true;
+    namespace names = core::save::file_names;
+    return names::SameName(names::FromAnsi(a, 65001), names::FromAnsi(b, 65001)); // as the file system does (UTF-8)
 }
 
 std::u32string Characters(const std::string &utf8)
@@ -81,6 +71,22 @@ std::u32string Characters(const std::string &utf8)
         const core::lang::cjk::Decoded d = core::lang::cjk::Decode(utf8, at);
         out += d.character == core::lang::cjk::kBadByte || d.character == core::lang::cjk::kCutOff ? U'\ufffd' : d.character;
         at += static_cast<size_t>(d.bytes);
+    }
+    return out;
+}
+
+// A half of a character outside the basic plane without its other one is left out.
+std::u32string Characters(const std::wstring &text)
+{
+    std::u32string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char32_t c = text[i];
+        if (c < 0xd800 || c > 0xdfff) {
+            out += c;
+        }
+        else if (c < 0xdc00 && i + 1 < text.size() && text[i + 1] >= 0xdc00 && text[i + 1] <= 0xdfff) {
+            out += 0x10000 + ((c - 0xd800) << 10) + (text[++i] - 0xdc00);
+        }
     }
     return out;
 }
@@ -214,6 +220,9 @@ void SaveWindow::Open(SaveMode mode, std::vector<sf::Entry> files, sf::Order ord
     sf::Sort(files_, order_);
     box_ = mode == SaveMode::Save ? Characters(name) : std::u32string();
     caret_ = box_.size();
+    composed_.clear();
+    composedCaret_ = 0;
+    composedX_ = kNotDrawn;
     Deselect();
     preview_ = SavePreview{};
     export_ = SaveExport{};
@@ -698,14 +707,73 @@ void SaveWindow::Paste()
         return;
     }
     const bool erased = EraseSelection();
-    const std::string typed = sf::Narrow(text, acp_);
-    size_t added = 0;
-    for (const char ch : typed) { // each as a typed character
-        added += Insert(static_cast<unsigned char>(ch)) ? 1 : 0;
-    }
-    if (erased || added > 0) {
+    if (InsertText(text) > 0 || erased) {
         Edit();
     }
+}
+
+size_t SaveWindow::InsertText(const std::wstring &text)
+{
+    size_t added = 0;
+    for (const char32_t c : Characters(text)) { // each as a typed character
+        added += InsertLetter(c) ? 1 : 0;
+    }
+    return added;
+}
+
+bool SaveWindow::InsertLetter(char32_t c)
+{
+    if (mode_ == SaveMode::Save && standInRoom_ <= 0) { // the game has to have the name itself: as from the keyboard
+        const std::string typed = sf::Narrow(Wide(std::u32string(1, c)), acp_);
+        return typed.size() == 1 && Insert(static_cast<unsigned char>(typed[0]));
+    }
+    if (c < 0x80) {
+        return Insert(static_cast<unsigned char>(c));
+    }
+    const bool space = c == 0xa0 || c == 0x3000;
+    if (!sf::TypableLetter(c) || static_cast<int>(box_.size()) >= maxLength_ || (space && caret_ == 0)) {
+        return false;
+    }
+    box_.insert(caret_, 1, c);
+    ++caret_;
+    return true;
+}
+
+bool SaveWindow::Type(const std::wstring &text)
+{
+    if (mode_ != SaveMode::Save && (pressed_.hit == Hit::Action || pressed_.hit == Hit::Export)) {
+        return false;
+    }
+    const bool erased = EraseSelection();
+    const size_t added = InsertText(text);
+    if (added > 0) {
+        ClearMessages();
+        Edit();
+    }
+    else if (erased) {
+        Edit();
+    }
+    return added == Characters(text).size();
+}
+
+void SaveWindow::Compose(const std::wstring &text, size_t cursor)
+{
+    composed_ = Characters(text);
+    composedCaret_ = std::min(composed_.size(), Characters(text.substr(0, std::min(cursor, text.size()))).size());
+    if (!composed_.empty() && EraseSelection()) {
+        Edit();
+    }
+}
+
+bool SaveWindow::ClickFinishes(int x, int y) const
+{
+    const Hit hit = At(x, y).hit;
+    return hit == Hit::Box || (mode_ == SaveMode::Save && (hit == Hit::Action || hit == Hit::None));
+}
+
+SaveWindow::BoxPlace SaveWindow::TextPlace() const
+{
+    return BoxPlace{composedX_ != kNotDrawn ? composedX_ : BoxX(mode_) + 12, kBoxY, kBoxH};
 }
 
 bool SaveWindow::Insert(unsigned char c)
@@ -756,18 +824,24 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
     const int bx = BoxX(mode_), bw = BoxW(mode_);
     p.Inset(bx, kBoxY, bw, kBoxH);
     const int inner = bw - 24;
-    if (box_.empty() && mode_ != SaveMode::Save) {
+    if (box_.empty() && composed_.empty() && mode_ != SaveMode::Save) {
+        composedX_ = bx + 12;
         p.Text(fit::Text(p, texts_.filter, inner, Font::Label).c_str(), bx + 12, kBoxY + 10, Font::Label);
         if (caretOn) {
             p.Caret(bx + 12, kBoxY + 10, Font::Label); // under the hint's first letter
         }
     }
     else {
-        const std::string whole = BoxText();
-        const auto wide = [&](size_t a, size_t b) { return p.NameTextWidth(Part(a, b), whole, Font::Label); };
+        std::u32string text = box_; // with what is being composed, at the caret
+        const size_t start = std::min(caret_, text.size()), end = start + composed_.size();
+        text.insert(start, composed_);
+        const size_t caret = composed_.empty() ? caret_ : start + composedCaret_;
+        const auto part = [&](size_t a, size_t b) { return core::save::file_names::Utf8(Wide(text.substr(a, b - a))); };
+        const std::string whole = part(0, text.size());
+        const auto wide = [&](size_t a, size_t b) { return p.NameTextWidth(part(a, b), whole, Font::Label); };
         // What is in view: from the start, or so that the caret is at the right end when the text is longer.
-        size_t from = 0, to = box_.size();
-        while (from < caret_ && wide(from, caret_) > inner - 4) {
+        size_t from = 0, to = text.size();
+        while (from < caret && wide(from, caret) > inner - 4) {
             ++from;
         }
         while (to > from && wide(from, to) > inner) {
@@ -782,8 +856,13 @@ void SaveWindow::Draw(Painter &p, unsigned nowMs)
                 p.Selection(bx + 11 + x0, kBoxY + 7, x1 - x0 + 2, 18);
             }
         }
-        p.NameText(Part(from, to), whole, bx + 12, kBoxY + 10, Font::Label);
-        const int cx = bx + 12 + wide(from, caret_) + 1;
+        if (!composed_.empty()) { // what is being composed, the same way
+            const int x0 = wide(from, std::clamp(start, from, to)), x1 = wide(from, std::clamp(end, from, to));
+            p.Selection(bx + 11 + x0, kBoxY + 7, x1 - x0 + 2, 18);
+        }
+        p.NameText(part(from, to), whole, bx + 12, kBoxY + 10, Font::Label);
+        const int cx = bx + 12 + wide(from, caret) + 1;
+        composedX_ = composed_.empty() ? cx - 1 : bx + 12 + wide(from, std::clamp(start, from, to));
         if (caretOn) {
             p.Caret(cx, kBoxY + 10, Font::Label);
         }

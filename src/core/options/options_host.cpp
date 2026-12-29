@@ -355,7 +355,10 @@ void OnMessage(UINT m, WPARAM w, LPARAM l, int x, int y)
     }
 }
 
-const core::display::ModalInput kInput{&Active, &OnMessage};
+// The save window has the only box for typed text.
+const core::input::ime::Box kText{&save_host::TextWanted, &save_host::Composing, &save_host::Typed, &save_host::ClickFinishes,
+                                  &save_host::TextPlace};
+const core::display::ModalInput kInput{&Active, &OnMessage, &kText};
 
 void DrawNow(void *)
 {

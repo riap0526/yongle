@@ -8,8 +8,9 @@
 // long for that buffer would make the game read or overwrite another file. The game's file functions are the ANSI ones:
 // a name the ANSI code page does not have exactly would be another file's (core/save/file_names). Such files are listed
 // by their own names and given to the game under one of ours (file_names::StandIn), where the game layer reads and
-// writes the files for it; else they are not offered to it. Letters beyond ASCII are typed only where the ANSI code page
-// is the one the game's font draws.
+// writes the files for it; else they are not offered to it. A letter beyond ASCII is taken from the keyboard only where
+// the ANSI code page is the one the game's font draws; from an input method or the clipboard, which give the letter
+// itself, any that shows.
 //
 // Threads: any (no globals).
 #pragma once
@@ -33,6 +34,11 @@ int MaxNameLength(int folderLength);
 // A character a player may type into a name (ASCII letters and digits, space, - _ ( ) + = ! , ' and the game's extra
 // letters when the ANSI code page is theirs). acp: the ANSI code page in use (GetACP; a parameter for the tests).
 bool Typable(unsigned char c, const ExtraLetters &extra, unsigned acp);
+
+// The same for a letter beyond ASCII from an input method or the clipboard, for a name the game need not have in its code
+// page: every one that shows (no control character, no space but the common ones, none that only turns the direction of the
+// text or picks another form of a letter, no private one).
+bool TypableLetter(char32_t c);
 
 // A name the game can be given (to read, or to save over): not empty, no '.', not longer than maxLength; no '?' or '*'
 // (no file has them).

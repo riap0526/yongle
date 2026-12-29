@@ -843,6 +843,25 @@ void HandleNow(void *p)
     Act();
 }
 
+struct TextInput {
+    const std::wstring &text;
+    size_t cursor;
+    bool finished;
+    bool all = false; // the box took all of the finished text
+};
+
+void TextNow(void *p)
+{
+    TextInput &t = *static_cast<TextInput *>(p);
+    g_window.Touch(GetTickCount());
+    if (t.finished) {
+        t.all = g_window.Type(t.text);
+    }
+    else {
+        g_window.Compose(t.text, t.cursor);
+    }
+}
+
 void DrawNow(void *)
 {
     if (g_takeUnder) {
@@ -885,6 +904,17 @@ void HandOverNow(void *p)
     if (!h.done && h.mode == SaveMode::Load && g_game->refused) {
         h.refused = g_game->refused(&h.why);
     }
+}
+
+bool TakeText(TextInput t)
+{
+    if (g_open && !core::diag::Guarded(g_feature, &TextNow, &t)) {
+        Reset();
+        g_game->pause.redraw();
+        core_log("save window: closed after an error; the game's own dialog opens from now on");
+        return false;
+    }
+    return t.all;
 }
 
 } // namespace
@@ -979,6 +1009,44 @@ void HandleMessage(UINT m, WPARAM w, LPARAM l, int x, int y)
         g_game->pause.redraw();
         core_log("save window: closed after an error; the game's own dialog opens from now on");
     }
+}
+
+core::input::ime::Wanted TextWanted()
+{
+    using core::input::ime::Wanted;
+    return !Available() ? Wanted::Never : g_open ? Wanted::Yes : Wanted::No;
+}
+
+void Composing(const std::wstring &text, size_t cursor)
+{
+    TakeText(TextInput{text, cursor, false});
+}
+
+bool Typed(const std::wstring &text)
+{
+    return TakeText(TextInput{text, 0, true});
+}
+
+bool ClickFinishes(int x, int y)
+{
+    if (!g_open) { // (also in a game whose save window is not hooked: g_game is not there)
+        return false;
+    }
+    int ox = 0, oy = 0;
+    g_game->pause.origin(&ox, &oy);
+    return g_window.ClickFinishes(x - ox, y - oy);
+}
+
+bool TextPlace(RECT *where)
+{
+    if (!g_open) {
+        return false;
+    }
+    int ox = 0, oy = 0;
+    g_game->pause.origin(&ox, &oy);
+    const SaveWindow::BoxPlace b = g_window.TextPlace();
+    *where = RECT{ox + b.x, oy + b.y, ox + b.x + 1, oy + b.y + b.h};
+    return true;
 }
 
 void OnPresent(unsigned long caller)

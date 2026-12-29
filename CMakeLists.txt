@@ -137,6 +137,7 @@ set(CORE_SOURCES
     src/core/sound/layer1.cpp
     src/core/ui/panel.cpp
     src/core/ui/hotkey.cpp
+    src/core/input/ime.cpp
     src/core/input/keys.cpp
     src/core/options/window.cpp
     src/core/options/menu.cpp
@@ -801,6 +802,13 @@ add_executable(test_save_window proxy/ddraw/test_save_window.cpp src/core/option
     src/core/options/save_files.cpp src/core/options/window.cpp src/core/ui/hotkey.cpp)
 target_include_directories(test_save_window PRIVATE src)
 target_link_options(test_save_window PRIVATE -static)
+
+# Offline test of core/input/ime: an input method's messages into the save window's box, on a fake of Windows' functions.
+add_executable(test_ime proxy/ddraw/test_ime.cpp src/core/input/ime.cpp src/core/options/save_window.cpp
+    src/core/options/save_files.cpp src/core/options/window.cpp src/core/ui/hotkey.cpp src/core/diag/guard.cpp
+    src/core/log.cpp)
+target_include_directories(test_ime PRIVATE src)
+target_link_options(test_ime PRIVATE -static)
 
 # Offline test of core/options/save_minimap and save_preview_loader: the minimap with fake pictures, the painters'
 # blit, and the previews read with a fake reader (the wait, the cache, the reading thread, a fault on it).

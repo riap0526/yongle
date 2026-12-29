@@ -42,6 +42,7 @@
 #include <string>
 #include <vector>
 
+#include "core/input/ime.h"
 #include "core/options/options_host.h"
 #include "core/options/pause_menu.h"
 #include "core/options/save_files.h"
@@ -177,6 +178,12 @@ bool IsOpen();
 
 // For core/options/options_host (one input slot): this window's input while it is open.
 void HandleMessage(UINT m, WPARAM w, LPARAM l, int x, int y);
+// The same, for text from an input method (core/input/ime): the window's box while it is open.
+core::input::ime::Wanted TextWanted();
+void Composing(const std::wstring &text, size_t cursor);
+bool Typed(const std::wstring &text); // true: the box took all of it
+bool ClickFinishes(int x, int y);
+bool TextPlace(RECT *where); // in the mode's coordinates
 // Before the game's frame is presented: draws the window over it (options_host passes it on while this is open).
 void OnPresent(unsigned long caller);
 

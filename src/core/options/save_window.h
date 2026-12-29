@@ -145,9 +145,23 @@ public:
     void RightClick();        // closes, as the games' dialogs
     // ctrl: Ctrl held without Alt (Ctrl+Alt is AltGr on many keyboards: its letters are typed, not shortcuts). In the
     // box: Ctrl+A selects all of it; Ctrl+C or Ctrl+Insert copies the selection, Ctrl+X or Shift+Delete cuts it,
-    // Ctrl+V or Shift+Insert pastes (each character as the box takes a typed one).
+    // Ctrl+V or Shift+Insert pastes (each character as the box takes one from an input method).
     void Key(int vk, bool ctrl, bool shift = false);
     void Char(unsigned char c);
+    // From an input method: finished text at the caret, as much of it as the box takes; and the text still being
+    // composed ("" none), which is only shown there (cursor: where in it, in UTF-16 units). The first of it takes the
+    // place of selected text, as a typed letter does. Type: true when the box took all of the text; it takes none while a
+    // button that acts on the selected file is held down, because the filter could select another file.
+    bool Type(const std::wstring &text);
+    void Compose(const std::wstring &text, size_t cursor);
+    // Whether a click there finishes the text being composed. A click acts on what the player sees: where the finished
+    // text would first change the list under the mouse, or which file the button is for, it is dropped instead.
+    bool ClickFinishes(int x, int y) const;
+    // Where the text being composed starts in the box as last drawn: the box's top and height.
+    struct BoxPlace {
+        int x, y, h;
+    };
+    BoxPlace TextPlace() const;
     bool HasSelection() const { return selFrom_ < selTo_; }
     size_t Caret() const { return caret_; }
 
@@ -208,6 +222,8 @@ private:
     void Deselect() { selFrom_ = selTo_ = 0; }
     std::string Part(size_t from, size_t to) const; // the box's characters [from, to), UTF-8
     bool Insert(unsigned char c); // a typed character at the caret, when the box takes it
+    bool InsertLetter(char32_t c); // ... one that did not come from the keyboard alone
+    size_t InsertText(const std::wstring &text); // how many characters of it
     bool EraseSelection(); // true when there was one (the caret where it started)
     void Copy();
     void Paste();
@@ -225,6 +241,10 @@ private:
     std::vector<int> shown_;               // indexes into files_ that the filter holds
     std::u32string box_;                   // the filter (Load, Delete) or the name (Save), a character each
     size_t caret_ = 0;
+    std::u32string composed_; // shown at the caret, not in box_
+    size_t composedCaret_ = 0;
+    int composedX_ = kNotDrawn; // where it starts, at the last Draw
+    static constexpr int kNotDrawn = -0x10000;
     size_t selFrom_ = 0, selTo_ = 0; // the box's selected text [selFrom_, selTo_) (none when equal)
     Clipboard clipboard_;
     PixelsRef populationIcon_, fundsIcon_;

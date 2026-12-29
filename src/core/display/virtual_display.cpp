@@ -965,6 +965,30 @@ bool ModalActive()
     return g_modal && g_modal->active();
 }
 
+// The modal window's box for core/input/ime.
+core::input::ime::Wanted TextWanted()
+{
+    using core::input::ime::Wanted;
+    const Wanted wanted = g_modal && g_modal->text ? g_modal->text->wanted() : Wanted::Never;
+    return wanted == Wanted::Yes && core::ui::IsOpen() ? Wanted::No : wanted;
+}
+
+bool TextPlace(RECT *where)
+{
+    RECT r{};
+    if (!g_active || !g_modal->text->place(&r)) {
+        return false;
+    }
+    const POINT from = ToRealClient(POINT{r.left, r.top}), to = ToRealClient(POINT{r.right, r.bottom});
+    *where = RECT{from.x, from.y, to.x, to.y};
+    return true;
+}
+
+const core::input::ime::Box kTextBox{
+    &TextWanted, [](const std::wstring &text, size_t cursor) { g_modal->text->composing(text, cursor); },
+    [](const std::wstring &text) { return g_modal->text->typed(text); },
+    [](int x, int y) { return g_modal->text->finishes(x, y); }, &TextPlace};
+
 bool ModalMessage(HWND hwnd, UINT m, WPARAM w, LPARAM l)
 {
     if (!g_modal) {
@@ -995,6 +1019,9 @@ bool ModalMessage(HWND hwnd, UINT m, WPARAM w, LPARAM l)
         p = ToVirtual(p);
         if (bit) {
             g_modalButtons = up ? g_modalButtons & ~bit : g_modalButtons | bit;
+        }
+        if (bit && !up && g_modal->text && core::input::ime::BeforeClick(hwnd, kTextBox, bit == 1, p.x, p.y)) {
+            return true;
         }
         g_modal->message(m, w, l, p.x, p.y);
         return true;
@@ -1234,6 +1261,10 @@ LRESULT CALLBACK SubclassProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
     }
     if (hwnd == g_hwnd && m == WM_CLOSE && g_closeHandler && g_closeHandler()) {
         return 0;
+    }
+    LRESULT answer = 0;
+    if (hwnd == g_hwnd && core::input::ime::Message(hwnd, m, w, l, kTextBox, &answer)) {
+        return answer;
     }
     if (hwnd == g_hwnd && PanelMessage(m, w, l)) {
         return 0;
@@ -1767,6 +1798,7 @@ void SetModalInput(const ModalInput *input)
 void Present(const void *pixels, int pitch, int w, int h, const char *how)
 {
     core::diag::NotePresent(how);
+    core::input::ime::Sync(g_hwnd, kTextBox);
     g_lastPixels = pixels;
     g_lastPitch = pitch;
     g_lastW = w;

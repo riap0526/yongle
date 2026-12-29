@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <iterator>
 
 namespace core::options::save_files {
 namespace {
@@ -153,6 +154,37 @@ bool Typable(unsigned char c, const ExtraLetters &extra, unsigned acp)
         return std::strchr(reinterpret_cast<const char *>(extra.letters), c) != nullptr;
     }
     return false;
+}
+
+bool TypableLetter(char32_t c)
+{
+    if (c < 0xa0 || c > 0x10ffff || (c & 0xfffe) == 0xfffe) {
+        return false; // ASCII is Typable's; the control characters after it; no characters
+    }
+    struct Range {
+        char32_t from, to;
+    };
+    static constexpr Range kNot[] = {
+        {0xad, 0xad},       // a hyphen that does not show
+        {0x034f, 0x034f},   // no width
+        {0x061c, 0x061c},   // direction
+        {0x115f, 0x1160},   // Korean fillers
+        {0x1680, 0x1680},   // a space
+        {0x180b, 0x180f},   // forms
+        {0x2000, 0x200f},   // spaces, no width, direction
+        {0x2028, 0x202f},   // ends of lines, direction, a space
+        {0x205f, 0x206f},   // a space, no width, direction
+        {0x2800, 0x2800},   // an empty Braille cell
+        {0x3164, 0x3164},   // a Korean filler
+        {0xd800, 0xf8ff},   // halves of characters, private ones
+        {0xfdd0, 0xfdef},   // no characters
+        {0xfe00, 0xfe0f},   // forms
+        {0xfeff, 0xfeff},   // no width
+        {0xffa0, 0xffa0},   // a Korean filler
+        {0xfff0, 0xfffd},   // marks in place of others
+        {0xe0000, 0x10ffff}, // tags, forms, private ones
+    };
+    return std::none_of(std::begin(kNot), std::end(kNot), [c](const Range &r) { return c >= r.from && c <= r.to; });
 }
 
 bool Openable(const std::string &name, int maxLength)
