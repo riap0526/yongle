@@ -179,9 +179,11 @@ set(CORE_SOURCES
     src/core/settings/ini_text.cpp
     src/core/settings/intro_movie.cpp
     src/core/lang/eng_check.cpp
+    src/core/lang/text_room.cpp
     src/core/lang/check.cpp
     src/core/lang/pack.cpp
     src/core/lang/originals.cpp
+    src/core/lang/player_names.cpp
     src/core/lang/game_texts.cpp
     src/core/lang/names.cpp
     src/core/lang/strings.cpp
@@ -693,7 +695,7 @@ add_executable(test_layout_table proxy/ddraw/test_layout_table.cpp src/core/hook
 target_include_directories(test_layout_table PRIVATE src)
 target_link_options(test_layout_table PRIVATE -static)
 target_link_libraries(test_layout_table PRIVATE minhook)
-add_executable(test_lang proxy/ddraw/test_lang.cpp src/core/lang/eng_check.cpp src/core/lang/pack.cpp src/core/lang/game_texts.cpp src/core/lang/glyphs.cpp src/core/lang/made_letters.cpp src/core/assets/sg3.cpp src/core/diag/guard.cpp src/core/hook/hook.cpp
+add_executable(test_lang proxy/ddraw/test_lang.cpp src/core/lang/eng_check.cpp src/core/lang/text_room.cpp src/core/lang/pack.cpp src/core/lang/game_texts.cpp src/core/lang/glyphs.cpp src/core/lang/made_letters.cpp src/core/assets/sg3.cpp src/core/diag/guard.cpp src/core/hook/hook.cpp
     src/core/options/menu_text.cpp src/core/ui/notice_text.cpp
     src/core/settings/ini_text.cpp src/core/log.cpp)
 target_include_directories(test_lang PRIVATE src)
@@ -706,16 +708,17 @@ target_include_directories(test_made_letters PRIVATE src)
 target_link_options(test_made_letters PRIVATE -static -municode)
 
 # Offline test of core/lang/game_texts (the game's own texts out of a language folder's files in lines).
-add_executable(test_game_texts proxy/ddraw/test_game_texts.cpp src/core/lang/eng_check.cpp src/core/lang/pack.cpp src/core/lang/game_texts.cpp
+add_executable(test_game_texts proxy/ddraw/test_game_texts.cpp src/core/lang/eng_check.cpp src/core/lang/text_room.cpp src/core/lang/pack.cpp src/core/lang/game_texts.cpp
     src/core/lang/glyphs.cpp src/core/lang/made_letters.cpp src/core/assets/sg3.cpp src/core/diag/guard.cpp src/core/hook/hook.cpp src/core/settings/ini_text.cpp src/core/log.cpp)
 target_include_directories(test_game_texts PRIVATE src)
+target_compile_definitions(test_game_texts PRIVATE TEXT_ROOMS="games/${ENGINE_GAME}/text_rooms.h" TEXT_GAME=${ENGINE_GAME})
 target_link_options(test_game_texts PRIVATE -static)
 target_link_libraries(test_game_texts PRIVATE minhook)
 
 # Offline test of core/lang/check and core/options/language_check (the check of a language for whoever makes it): what the
 # report says, the files to go on with, what is measured in the windows, where it is written.
 add_executable(test_lang_check proxy/ddraw/test_lang_check.cpp src/core/lang/check.cpp src/core/options/language_check.cpp
-    src/core/lang/eng_check.cpp src/core/lang/pack.cpp src/core/lang/game_texts.cpp src/core/hook/hook.cpp
+    src/core/lang/eng_check.cpp src/core/lang/text_room.cpp src/core/lang/pack.cpp src/core/lang/game_texts.cpp src/core/hook/hook.cpp
     src/core/lang/glyphs.cpp src/core/lang/made_letters.cpp src/core/assets/sg3.cpp
     src/core/options/window.cpp src/core/options/menu.cpp src/core/options/menu_text.cpp src/core/ui/notice_text.cpp
     src/core/ui/hotkey.cpp src/core/settings/ini_text.cpp src/core/platform/files.cpp src/core/game.cpp
@@ -735,7 +738,7 @@ target_link_options(test_cjk PRIVATE -static)
 
 # Offline test of core/lang/font_text (texts in a language's own font through the game's two text functions, on a small
 # game of its own; a language folder with fonts; how a text without blanks is broken and cut).
-add_executable(test_font_text proxy/ddraw/test_font_text.cpp src/core/lang/pack.cpp src/core/lang/game_texts.cpp src/core/lang/eng_check.cpp
+add_executable(test_font_text proxy/ddraw/test_font_text.cpp src/core/lang/pack.cpp src/core/lang/game_texts.cpp src/core/lang/eng_check.cpp src/core/lang/text_room.cpp
     src/core/lang/glyphs.cpp src/core/lang/made_letters.cpp src/core/assets/sg3.cpp src/core/diag/guard.cpp src/core/hook/hook.cpp src/core/settings/ini_text.cpp
     src/core/ui/side_rows.cpp src/core/options/menu_text.cpp src/core/log.cpp)
 target_include_directories(test_font_text PRIVATE src)

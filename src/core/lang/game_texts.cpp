@@ -26,7 +26,7 @@ const Game *g_game = nullptr;
 constexpr size_t kGroups = 1000, kGroupsAt = 0x1c, kGroupsSize = kGroups * 8, kTextsAt = kGroupsAt + kGroupsSize;
 constexpr size_t kMessages = 1000, kMessagesAt = 0x18, kMessageSize = 80, kMessageTextsAt = 0x13898;
 constexpr std::pair<const char *, size_t> kFields[] = {{"title", 0x44}, {"subtitle", 0x48}, {"body", 0x4c}};
-constexpr size_t kFieldCount = 3;
+constexpr size_t kFieldCount = 3, kTitle = 0;
 
 uint32_t U32(const char *at)
 {
@@ -171,6 +171,18 @@ void Tell(const char *name, const Lines &lines, const Result &r)
     }
 }
 
+constexpr const char *kNoRoom = "it is longer than the room the game has for it";
+
+// A translation that is not used because the game has no room for it.
+void NotedTooLong(const Lines &lines, const text_room::Text &text, const text_room::TooLong &tooLong)
+{
+    static int s_noted = 0;
+    if (s_noted < 40) {
+        ++s_noted;
+        core_log("language: %s: %s; the English is used", lines.name.c_str(), text_room::Tell(text, tooLong).c_str());
+    }
+}
+
 // A zero that ends a text for the game: not one after a control character.
 bool Ends(std::string_view texts, size_t at)
 {
@@ -220,6 +232,38 @@ int Corrected(const Wrongs &wrong, std::string_view name, std::string_view engli
         *out = text;
     }
     return right;
+}
+
+// One of the texts of a file of the game, in their order.
+struct Piece {
+    std::string_view whole; // as it is there
+    size_t control;         // the control characters it begins with
+    int group, index;
+    bool ends, fixed;       // a zero is after it; it stays as it is
+    bool translated = false;
+    std::string text = {};  // when translated
+    const char *why = nullptr;
+};
+
+// Those that the game has no room for are English again.
+void KeepRoom(std::vector<Piece> *pieces, const Lines &lines, const text_room::Rooms &rooms, bool editor)
+{
+    std::vector<text_room::Text> texts;
+    std::vector<size_t> which;
+    for (size_t i = 0; i < pieces->size(); ++i) {
+        const Piece &p = (*pieces)[i];
+        if (p.group >= 0) {
+            const size_t english = p.whole.size() - p.control;
+            texts.push_back(text_room::Text{p.group, p.index, english, p.translated ? p.text.size() : english});
+            which.push_back(i);
+        }
+    }
+    for (const text_room::TooLong &t : text_room::Check(rooms, texts, editor)) {
+        Piece &p = (*pieces)[which[t.text]];
+        p.translated = false;
+        p.why = kNoRoom;
+        NotedTooLong(lines, texts[t.text], t);
+    }
 }
 
 // A file of the game to make again: a language's lines, or none of them and only the mistakes to put right.
@@ -586,6 +630,9 @@ bool Translate(const Lines &lines, const Letters &letters, const Asked &asked, s
         *out = e.text;
         *why = Prepare(out, letters, asked.english);
     }
+    if (!*why && text_room::Far(asked.english.size(), out->size())) {
+        *why = "it is many times as long as the English text";
+    }
     return !*why;
 }
 
@@ -608,9 +655,8 @@ bool MakeTexts(const std::string &english, const Lines &lines, const Letters &le
         }
     }
     // Every text in its order, also those after a group's count: the game can come to them from the group before.
-    std::map<uint32_t, uint32_t> moved;
-    made->texts.assign(1, '\0');
-    made->texts.reserve(texts.size() * 2);
+    std::vector<Piece> pieces;
+    std::map<uint32_t, size_t> first; // a group's first text, by where the group starts
     int group = -1, index = 0;
     bool passed = false; // the text before is a name and empty: the game passes over it and takes this one
     for (size_t at = 0; at < texts.size();) {
@@ -618,7 +664,7 @@ bool MakeTexts(const std::string &english, const Lines &lines, const Letters &le
         if (start != starts.end()) {
             group = start->second;
             index = 0;
-            moved[start->first] = static_cast<uint32_t>(made->texts.size());
+            first[start->first] = pieces.size();
         }
         size_t end = at;
         while (end < texts.size() && !Ends(texts, end)) {
@@ -633,47 +679,61 @@ bool MakeTexts(const std::string &english, const Lines &lines, const Letters &le
             ++control;
         }
         const std::string_view text = whole.substr(control);
-        std::string translated;
-        const char *why = nullptr;
-        const std::string key = std::to_string(group) + "." + std::to_string(index);
         const bool ends = end < texts.size() && Ends(texts, end);
         const bool fixed = passed || IsFixed(game, editor, group, index);
         passed = fixed && text.empty();
-        if (group >= 0 && ends && !fixed &&
-            Translate(lines, letters, Asked{key, text, nullptr}, &translated, &why)) {
-            made->texts.append(whole.substr(0, control));
-            made->texts += translated;
+        Piece piece{whole, control, group, index, ends, fixed || group < 0 || !ends};
+        if (!piece.fixed) {
+            const std::string key = std::to_string(group) + "." + std::to_string(index);
+            piece.translated = Translate(lines, letters, Asked{key, text, nullptr}, &piece.text, &piece.why);
+        }
+        pieces.push_back(std::move(piece));
+        ++index;
+        at = ends ? end + 1 : end;
+    }
+    if (game.rooms) {
+        KeepRoom(&pieces, lines, *game.rooms, editor);
+    }
+
+    made->texts.assign(1, '\0');
+    made->texts.reserve(texts.size() * 2);
+    std::vector<uint32_t> places(pieces.size());
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const Piece &p = pieces[i];
+        const std::string key = std::to_string(p.group) + "." + std::to_string(p.index);
+        places[i] = static_cast<uint32_t>(made->texts.size());
+        if (p.translated) {
+            made->texts.append(p.whole.substr(0, p.control));
+            made->texts += p.text;
             ++result->used;
-            if (group == game.noticeGroup) {
-                NoteRoom(lines, key, translated.size(), game.noticeMost);
+            if (p.group == game.noticeGroup) {
+                NoteRoom(lines, key, p.text.size(), game.noticeMost);
             }
         }
         else {
-            const int right = group >= 0 && ends && !fixed ? Corrected(game.wrongTexts, key, text, &translated) : 0;
-            made->texts.append(right > 0 ? whole.substr(0, control) : whole);
+            std::string text;
+            const int right = p.fixed ? 0 : Corrected(game.wrongTexts, key, p.whole.substr(p.control), &text);
+            made->texts.append(right > 0 ? p.whole.substr(0, p.control) : p.whole);
             if (right > 0) {
-                made->texts += translated;
+                made->texts += text;
                 result->right += right;
             }
-            if (why) {
-                Left(result, key, why);
+            if (p.why) {
+                Left(result, key, p.why);
             }
         }
-        ++index;
-        if (ends) {
+        if (p.ends) {
             made->texts += '\0';
-            ++end;
         }
-        at = end;
     }
     made->texts.append("\0 \0", 3); // a text asked for past the end finds one
     made->offsets.resize(kGroups);
     for (size_t g = 0; g < kGroups; ++g) {
-        const auto it = moved.find(old[g]);
-        if (it == moved.end() && U32(english.data() + kGroupsAt + 8 * g + 4) > 0) {
+        const auto it = first.find(old[g]);
+        if (it == first.end() && U32(english.data() + kGroupsAt + 8 * g + 4) > 0) {
             return false; // it starts outside of the texts
         }
-        made->offsets[g] = it == moved.end() ? kStays : it->second;
+        made->offsets[g] = it == first.end() ? kStays : places[it->second];
     }
     return true;
 }
@@ -695,7 +755,16 @@ bool MakeMessages(const std::string &english, const Lines &lines, const Letters 
             const std::string key = std::to_string(m) + "." + kFields[f].first;
             const char *text = english.c_str() + kMessageTextsAt + offset, *why = nullptr;
             std::string shown;
-            const bool translated = Translate(lines, letters, Asked{key, text, nullptr}, &shown, &why);
+            bool translated = Translate(lines, letters, Asked{key, text, nullptr}, &shown, &why);
+            const size_t most = translated && f == kTitle && game.rooms
+                                    ? text_room::TitleTooLong(*game.rooms, static_cast<int>(m), std::strlen(text), shown.size())
+                                    : 0;
+            if (most > 0) {
+                translated = false;
+                why = kNoRoom;
+                core_log("language: %s: %s has %d bytes and the game has room for %d; the English is used", lines.name.c_str(), key.c_str(),
+                         static_cast<int>(shown.size()), static_cast<int>(most));
+            }
             const int right = translated ? 0 : Corrected(game.wrongMessages, key, text, &shown);
             if (translated || right > 0) {
                 made->offsets[kFieldCount * m + f] = static_cast<uint32_t>(made->texts.size());

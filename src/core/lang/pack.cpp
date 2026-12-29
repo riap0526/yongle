@@ -29,12 +29,15 @@ constexpr DWORD kLargestOurs = 4 * 1024 * 1024; // bytes; about 100 times what a
 // The game's texts in lines (core/lang/game_texts.h), by FileKind.
 constexpr const char *kLineFiles[] = {"text.txt", "mm.txt", "eventmsg.txt"};
 constexpr DWORD kLargestLines = 16 * 1024 * 1024; // about 30 times what the largest one takes
+// Whole files of the game. A file that does not fit into memory would end the program before anything is in the log.
+constexpr DWORD kLargestWhole = kLargestLines;
 
 } // namespace
 
 struct Prepared {
     const GameFile *files = nullptr;
     int count = 0;
+    const text_room::Rooms *rooms = nullptr;
     std::string base;   // "" in the game
     std::string folder; // "": English
     PackInfo info;      // its pack.ini
@@ -72,7 +75,8 @@ std::string LowerAscii(std::string s)
     return s;
 }
 
-bool ReadWhole(const std::string &path, std::string *out)
+// false: not there, cannot be read, or larger than most (then *tooLarge).
+bool ReadWhole(const std::string &path, DWORD most, std::string *out, bool *tooLarge = nullptr)
 {
     // Windows' own functions: the folders are looked at while our DLL is being loaded (core/lang/setting.h).
     const HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
@@ -85,6 +89,13 @@ bool ReadWhole(const std::string &path, std::string *out)
     DWORD n = 0;
     bool ok;
     while ((ok = ReadFile(f, buffer.data(), static_cast<DWORD>(buffer.size()), &n, nullptr) != 0) && n > 0) {
+        if (n > most - out->size()) {
+            ok = false;
+            if (tooLarge) {
+                *tooLarge = true;
+            }
+            break;
+        }
         out->append(buffer.data(), n);
     }
     CloseHandle(f);
@@ -119,8 +130,9 @@ bool FolderUsable(const GameFiles &files, const std::string &base, const std::st
         return no(": this name has a meaning of its own in the settings");
     }
     std::string ini;
-    if (!ReadWhole(LanguagePath(base, folder, "pack.ini"), &ini)) {
-        return no(": no pack.ini");
+    bool tooLarge = false;
+    if (!ReadWhole(LanguagePath(base, folder, "pack.ini"), kLargestPack, &ini, &tooLarge)) {
+        return no(tooLarge ? "\\pack.ini: too large" : ": no pack.ini");
     }
     *info = ReadPack(ini, files.game);
     if (info->utf8 && !files.utf8) {
@@ -168,7 +180,7 @@ const Table *ReadOurs(const std::string &base, const std::string &folder, const 
         if (found.nFileSizeHigh != 0 || found.nFileSizeLow > kLargestOurs) {
             core_log("language: %s: too large; not used", file.name.c_str());
         }
-        else if (!ReadWhole(path, &file.text)) {
+        else if (!ReadWhole(path, kLargestOurs, &file.text)) {
             core_log("language: %s: cannot be read; not used", file.name.c_str());
         }
         else {
@@ -344,7 +356,7 @@ bool ReadLinesFile(const std::string &path, const std::string &name, std::string
     if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &found)) {
         return false;
     }
-    if (found.nFileSizeHigh != 0 || found.nFileSizeLow > kLargestLines || !ReadWhole(path, text)) {
+    if (found.nFileSizeHigh != 0 || found.nFileSizeLow > kLargestLines || !ReadWhole(path, kLargestLines, text)) {
         core_log("language: %s: too large, or cannot be read; not used", name.c_str());
         return false;
     }
@@ -381,6 +393,7 @@ const char *FileOf(const Prepared &p, int i)
     if (p.verdict[i] == 0) {
         const std::string path = LanguagePath(p.base, p.folder, f.name);
         std::string lang, english;
+        bool tooLarge = false;
         Verdict v{false, {}, {}};
         if (!p.info.gameFilesOk) {
             v.why = p.info.gameFilesWhy;
@@ -388,16 +401,22 @@ const char *FileOf(const Prepared &p, int i)
         else if (!Exists(path)) {
             v.why = "not in the language folder";
         }
-        else if (!ReadWhole(path, &lang)) {
-            v.why = "cannot be read";
+        else if (!ReadWhole(path, kLargestWhole, &lang, &tooLarge)) {
+            v.why = tooLarge ? "too large" : "cannot be read";
         }
-        else if (!ReadWhole(p.base + f.name, &english)) {
+        else if (!ReadWhole(p.base + f.name, kLargestWhole, &english)) {
             v.why = "the English file to compare with cannot be read";
         }
         else {
             v = f.kind == FileKind::Text       ? CheckText(lang, english)
                 : f.kind == FileKind::Messages ? CheckMessages(lang, english)
                                                : CheckKeyed(lang, english);
+            if (v.ok && f.kind == FileKind::Text && p.rooms) {
+                v = CheckRoom(lang, english, *p.rooms, p.rooms->editorFile && SameText(f.name, p.rooms->editorFile));
+            }
+            if (v.ok && f.kind == FileKind::Messages && p.rooms) {
+                v = CheckTitles(lang, english, *p.rooms);
+            }
             if (v.ok && p.info.utf8) {
                 v = CheckUtf8(lang, f.kind == FileKind::Text ? kTextStrings : f.kind == FileKind::Messages ? kMessageStrings : 0,
                               std::move(v));
@@ -488,6 +507,7 @@ const Prepared *Prepare(const GameFiles &files, const std::string &base, const s
     Prepared *p = new Prepared;
     p->files = files.files;
     p->count = files.count < kMaxFiles ? files.count : kMaxFiles;
+    p->rooms = files.rooms;
     p->base = base;
     p->folder = usable[static_cast<size_t>(chosen)].folder;
     p->info = std::move(usable[static_cast<size_t>(chosen)].info);
@@ -649,7 +669,7 @@ FileLines GivenLines(const char *name)
         const GameFile &f = g_state->files[i];
         if (SameText(f.name, name) && !FileOf(*g_state, i)) {
             given.lines = LinesOf(*g_state, f.kind);
-            if (given.lines && f.kind != FileKind::Keyed && !ReadWhole(g_state->base + f.name, &given.english)) {
+            if (given.lines && f.kind != FileKind::Keyed && !ReadWhole(g_state->base + f.name, kLargestWhole, &given.english)) {
                 core_log("language: %s: the English texts (the file could not be read)", name);
                 g_state->left[i] = 1;
                 given.lines = nullptr;
@@ -661,7 +681,7 @@ FileLines GivenLines(const char *name)
 
 bool EnglishFile(const char *name, std::string *english)
 {
-    return name && *name && ReadWhole(g_base + name, english);
+    return name && *name && ReadWhole(g_base + name, kLargestWhole, english);
 }
 
 void NoteLeft(const char *name, int left)

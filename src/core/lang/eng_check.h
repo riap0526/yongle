@@ -9,6 +9,8 @@
 // Only bytes in, a verdict out: no files, no game (offline tests).
 #pragma once
 
+#include "core/lang/text_room.h"
+
 #include <string>
 #include <vector>
 
@@ -24,6 +26,13 @@ struct Verdict {
 // (offset, count) up to 0x1f5c, then the strings. Same title and counts, the same count in every group, every offset
 // inside the strings, and every group's strings ending inside the file.
 Verdict CheckText(const std::string &lang, const std::string &english);
+
+// A text file that passed CheckText: whether the game has room for its texts (core/lang/text_room.h). One that is too long is
+// enough for the whole file not to be used: the game reads it itself, no text of it can be left out. editor: it is the editors'.
+Verdict CheckRoom(const std::string &lang, const std::string &english, const text_room::Rooms &rooms, bool editor);
+
+// The same for a messages file that passed CheckMessages: its titles.
+Verdict CheckTitles(const std::string &lang, const std::string &english, const text_room::Rooms &rooms);
 
 // Messages (*MM.eng): a 16-byte title, two counts, 1000 entries of 80 bytes up to 0x13898, then the strings; each
 // entry's title, subtitle and body offsets at +0x44, +0x48, +0x4c. Same title and counts, every offset inside the

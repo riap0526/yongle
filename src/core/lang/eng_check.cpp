@@ -64,6 +64,23 @@ bool GroupFits(const std::string &file, uint32_t offset, uint32_t count)
     return true;
 }
 
+// The length of the text at *at without the control characters before it; *at goes on to the next one. As the game counts: a zero
+// after a control character ends no text.
+size_t LengthAt(const std::string &file, size_t *at)
+{
+    const auto control = [&file](size_t i) { return static_cast<unsigned char>(file[i]) < 0x20; };
+    size_t start = *at;
+    while (start < file.size() && file[start] != '\0' && control(start)) {
+        ++start;
+    }
+    size_t end = start;
+    while (end < file.size() && !(file[end] == '\0' && (end == *at || file[end - 1] == '\0' || !control(end - 1)))) {
+        ++end;
+    }
+    *at = end + 1;
+    return end - start;
+}
+
 std::string Lower(std::string s)
 {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -105,6 +122,25 @@ Verdict CheckText(const std::string &lang, const std::string &english)
     return Verdict{true, {}, {}};
 }
 
+Verdict CheckRoom(const std::string &lang, const std::string &english, const text_room::Rooms &rooms, bool editor)
+{
+    std::vector<text_room::Text> texts;
+    for (int g = 0; g < kTextGroups; ++g) {
+        const size_t entry = kTextIndex + 8 * static_cast<size_t>(g);
+        size_t at = kTextIndexEnd + U32(lang, entry), there = kTextIndexEnd + U32(english, entry);
+        for (uint32_t i = 0, count = U32(english, entry + 4); i < count; ++i) {
+            const size_t bytes = LengthAt(lang, &at), was = LengthAt(english, &there);
+            texts.push_back(text_room::Text{g, static_cast<int>(i), was, bytes});
+        }
+    }
+    const std::vector<text_room::TooLong> tooLong = text_room::Check(rooms, texts, editor);
+    if (tooLong.empty()) {
+        return Verdict{true, {}, {}};
+    }
+    const std::string more = tooLong.size() > 1 ? " (and " + std::to_string(tooLong.size() - 1) + " more)" : "";
+    return Verdict{false, "the text " + text_room::Tell(texts[tooLong[0].text], tooLong[0]) + more, {}};
+}
+
 Verdict CheckMessages(const std::string &lang, const std::string &english)
 {
     if (english.size() <= kMessagesIndexEnd) {
@@ -126,6 +162,24 @@ Verdict CheckMessages(const std::string &lang, const std::string &english)
             if (offset != 0 && !Terminated(lang, kMessagesIndexEnd, offset)) {
                 return Bad("message %ld points past the end of the file", m);
             }
+        }
+    }
+    return Verdict{true, {}, {}};
+}
+
+Verdict CheckTitles(const std::string &lang, const std::string &english, const text_room::Rooms &rooms)
+{
+    const auto length = [](const std::string &file, int m) {
+        const uint32_t offset = U32(file, kMessagesIndex + kMessageSize * static_cast<size_t>(m) + kMessageOffsets[0]);
+        return offset < file.size() - kMessagesIndexEnd ? std::strlen(file.c_str() + kMessagesIndexEnd + offset) : 0; // 0: the first text
+    };
+    for (int m = 0; m < kMessages; ++m) {
+        const size_t bytes = length(lang, m);
+        if (const size_t most = text_room::TitleTooLong(rooms, m, length(english, m), bytes)) {
+            return Verdict{false,
+                           "the title of message " + std::to_string(m) + " has " + std::to_string(bytes) + " bytes, the game has room for " +
+                               std::to_string(most),
+                           {}};
         }
     }
     return Verdict{true, {}, {}};

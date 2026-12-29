@@ -4,7 +4,7 @@ Yongle is C++20 (with a small C entry point), built as a 32-bit DLL with [llvm-m
 
 ## Tools
 
-The versions used for the releases (the scripts take the paths as parameters, so other locations work):
+The versions used for the releases. You can install the tools in any folder, because the scripts take their paths as parameters.
 
 | Tool | Version | Notes |
 |---|---|---|
@@ -13,7 +13,7 @@ The versions used for the releases (the scripts take the paths as parameters, so
 | Python | 3.x | makes the symbol table `ddraw.syms` |
 | [SDL3](https://github.com/libsdl-org/SDL/releases) | 3.4.18 (source release) | built once as a static 32-bit library |
 
-MinHook, Dear ImGui, the Augustus files and SDL's copy of miniz (for PNG screenshots) are included in `third_party/`.
+The other libraries, such as MinHook and Dear ImGui, are included in `third_party/`.
 
 ## Steps
 
@@ -30,7 +30,7 @@ powershell -File proxy\ddraw\build.ps1 -Toolchain <llvm-mingw folder> -CMake <cm
 powershell -File proxy\ddraw\run_tests.ps1
 ```
 
-Step 1 is only needed once (or after deleting `build\`). A few offline tests read the game's interface pictures; give them your game folder with `run_tests.ps1 -GamePath <game folder>` (nothing there is written). Without it, they are listed as not run.
+Step 1 is only needed once (or after deleting `build\`). A few offline tests read the game's interface pictures; give them your game folder with `run_tests.ps1 -GamePath <game folder>` (nothing is written there). Without it, they are listed as not run. Some of the tests open windows for a short time; add `-Set background` to run only the others.
 
 ## Output
 
@@ -45,7 +45,7 @@ In `build\emperor\`:
 ## Code layout
 
 - `proxy/` — the DLL's entry point (C), its export and the offline tests.
-- `src/core/` — the game-independent engine: hooks, the DirectDraw emulation and output (SDL3), settings, the panel (Dear ImGui), diagnostics. **No game addresses here**, so other games can be added later.
+- `src/core/` — the game-independent engine: hooks, the DirectDraw emulation and output (SDL3), settings, the panel (Dear ImGui), diagnostics. **No game addresses here**: the same engine is used for [Pericles](https://github.com/riap0526/pericles), for *Zeus: Master of Olympus* and *Poseidon*.
 - `src/games/emperor/` — everything specific to Emperor: addresses, structures and the hooks on the game's functions. Every hook checks the game's bytes before installing and falls back to the original behavior on failure.
 - `third_party/` — vendored libraries (licenses in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)).
 

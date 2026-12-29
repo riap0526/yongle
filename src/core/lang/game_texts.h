@@ -12,7 +12,8 @@
 //
 // A translation that does not fit is not shown, the English is: made from another English text; values (%d, #) that are not the
 // English ones in the same order; a link of the English left out, a [tag] that is not in it; not UTF-8; a letter the fonts do not have
-// (a language without fonts of its own); empty. So are the texts the game uses as names (Game::fixed).
+// (a language without fonts of its own); empty; longer than the room the game has for it (core/lang/text_room.h). So are the
+// texts the game uses as names (Game::fixed).
 //
 // Failure: an error switches this off; the texts are the English ones from the next load on, and the index is only changed
 // after everything was made.
@@ -21,6 +22,7 @@
 #pragma once
 
 #include "core/lang/originals.h"
+#include "core/lang/text_room.h"
 
 #include <cstdint>
 #include <map>
@@ -63,6 +65,8 @@ struct Game {
     const char *editorFile = nullptr;
     const Fixed *editorFixed = nullptr;
     int editorFixedCount = 0;
+    // The places without a check of the length that the interface texts go into.
+    const text_room::Rooms *rooms = nullptr;
 };
 
 // Before the languages are looked at (core/lang/hooks.h Attach). Without it a language's files in lines are not used.

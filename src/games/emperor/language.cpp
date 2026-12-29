@@ -8,6 +8,7 @@
 #include "core/lang/pack.h"
 #include "core/lang/setting.h"
 #include "core/lang/text_record.h"
+#include "games/emperor/text_rooms.h"
 
 #include <iterator>
 
@@ -30,7 +31,7 @@ const GameFile kFiles[] = {
 };
 constexpr DWORD kGlyphMap = 0x8549cc; // the letter table (below)
 const core::lang::GameFiles kGameFiles{"emperor", kFiles, static_cast<int>(sizeof(kFiles) / sizeof(kFiles[0])),
-                                       kGlyphMap, true};
+                                       kGlyphMap, true, &kTextRooms};
 
 // The accented letters (core/lang/glyphs.h). The four functions, __cdecl, the font being its first image's number
 // (a letter's image = font + table value - 1): text_draw_glyph(font, character - 0x20, x, y) and the rich text's

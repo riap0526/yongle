@@ -219,6 +219,9 @@ void __cdecl SelectEnglish(int group, int index)
     g_select(group, index);
     if (const char *english = Text(group, index)) {
         *At<const char *>(g_selected) = english;
+        if (g_taken) {
+            g_taken(english);
+        }
     }
 }
 

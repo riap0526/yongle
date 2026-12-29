@@ -6,7 +6,7 @@ Yongle shows the game's menu pictures (the main menu and its sub-menus, briefing
 
 ## Using a picture of your own
 
-1. Put the picture in Yongle's folder or in the game folder (next to `Emperor.exe`) and name it **`menu_background.png`**, or **`menu_background.bmp`**.
+1. Put the picture in the game folder (next to `Emperor.exe`), or in Yongle's folder if that is a different one (see above). Name it **`menu_background.png`**, or **`menu_background.bmp`**.
 2. Start the game. The picture is used instead of your last city.
 
 - **Any size works.** The picture is scaled to cover the whole screen, keeping its proportions (cropped at the edges, never stretched), then blurred and darkened exactly like the city picture, so the menu stays readable.
@@ -24,8 +24,8 @@ The menu frame is *Menu screens* in Options > Video (`[video] menu_screens` in `
 | `framed` | a fret border, black around |
 | `original` | the game's own picture, black around (as the game itself on a wide screen) |
 
-The older values are converted at the first start: `native_city` becomes `city`, `parchment`, `native` and `scaled` become `panel`, and `scaled_black` becomes `original`. For the old `scaled_black` look (the whole picture as large as it fits), choose `original` and a larger display scale.
+The older values are converted at the first start: `native_city` becomes `city`; `parchment`, `native` and `scaled` become `panel`; and `scaled_black` becomes `original`. For the old `scaled_black` look (the whole picture as large as it fits), choose `original` and a larger display scale.
 
-How much the picture is blurred and darkened: *City background: blur* and *City background: brightness* in Options > Video (`background_blur`, 0 to 8, default 2, 0 is not blurred; `background_brightness`, 30 to 100 percent, default 65).
+You can set how much the picture is blurred and darkened with *City background: blur* and *City background: brightness* in Options > Video (`background_blur`, 0 to 8, default 2, 0 is not blurred; `background_brightness`, 30 to 100 percent, default 65).
 
 Please only use pictures you have the right to use.

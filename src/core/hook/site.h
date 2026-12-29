@@ -12,6 +12,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <cstdint>
 #include <cstring>
 
 #include "core/hook/hook.h"
@@ -225,6 +226,18 @@ inline bool PatchCode(DWORD address, const BYTE *bytes, size_t size)
     VirtualProtect(p, size, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, size);
     return true;
+}
+
+// Makes the game's `call` (e8, rel32) at `at` call ours instead; theirs: what it called. The caller has checked what is there.
+template <typename F> bool TakeCall(BYTE *at, F ours, F &theirs)
+{
+    int32_t to = 0;
+    std::memcpy(&to, at + 1, sizeof(to));
+    theirs = reinterpret_cast<F>(at + 5 + to);
+    BYTE code[5] = {0xe8};
+    const DWORD away = reinterpret_cast<DWORD>(ours) - reinterpret_cast<DWORD>(at + 5);
+    std::memcpy(code + 1, &away, sizeof(away));
+    return PatchCode(reinterpret_cast<DWORD>(at), code, sizeof(code));
 }
 
 // A call of ours in place of the game's `call dword ptr [import]` at site (6 bytes: call rel32; nop; the caller has

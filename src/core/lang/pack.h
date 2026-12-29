@@ -12,6 +12,7 @@
 
 #include "core/lang/cjk/font_set.h"
 #include "core/lang/game_texts.h"
+#include "core/lang/text_room.h"
 
 #include <string>
 #include <vector>
@@ -41,8 +42,10 @@ struct GameFiles {
     int count;
     unsigned long letters;
     bool utf8;
-    GameFiles(const char *game, const GameFile *files, int count, unsigned long letters, bool utf8)
-        : game(game), files(files), count(count), letters(letters), utf8(utf8)
+    const text_room::Rooms *rooms; // for the interface texts (core/lang/text_room.h), or nullptr
+    GameFiles(const char *game, const GameFile *files, int count, unsigned long letters, bool utf8,
+              const text_room::Rooms *rooms = nullptr)
+        : game(game), files(files), count(count), letters(letters), utf8(utf8), rooms(rooms)
     {
     }
 };
@@ -75,6 +78,9 @@ bool FolderNameUsable(const std::string &name);
 // texts. A folder with one of these names is not used.
 constexpr const char *kAuto = "auto";
 constexpr const char *kEnglish = "english";
+
+// A pack.ini larger than this is not read (bytes). It is read for every folder there is, whichever language is chosen.
+constexpr unsigned long kLargestPack = 64 * 1024;
 
 // Which of the usable folders "auto" takes (-1: none, the game's English files): the one named as Windows' display
 // language (e.g. "nl-NL"), else the one named as its first part ("nl"); case does not matter.

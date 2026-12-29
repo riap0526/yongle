@@ -157,9 +157,8 @@ std::wstring Wide(const std::string &ansi)
     return out;
 }
 
-bool ReadWhole(const std::wstring &path, std::string *out)
+bool ReadWhole(const std::wstring &path, std::string *out, DWORD most = 16u << 20)
 {
-    constexpr DWORD kLargest = 16u << 20;
     out->clear();
     const HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                                  FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -168,7 +167,7 @@ bool ReadWhole(const std::wstring &path, std::string *out)
     }
     const DWORD size = GetFileSize(f, nullptr);
     DWORD got = 0;
-    bool ok = size != INVALID_FILE_SIZE && size <= kLargest;
+    bool ok = size != INVALID_FILE_SIZE && size <= most;
     if (ok && size > 0) {
         out->resize(size);
         ok = ReadFile(f, out->data(), size, &got, nullptr) && got == size;
@@ -299,8 +298,8 @@ void CheckUnusable()
         std::string ini;
         if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || folder == "." || folder == ".." ||
             std::any_of(usable.begin(), usable.end(), [&](const core::lang::Language &l) { return l.folder == folder; }) ||
-            !ReadWhole(PathIn(folder, "pack.ini"), &ini) || !check::Asked(ini)) {
-            continue;
+            !ReadWhole(PathIn(folder, "pack.ini"), &ini, core::lang::kLargestPack) || !check::Asked(ini)) {
+            continue; // one that is too large is told in the log only
         }
         check::Given given = About(folder);
         given.info = core::lang::ReadPack(ini, g_files->game);
@@ -334,11 +333,20 @@ check::GameFileFound GameFileIn(const std::string &folder, const core::lang::Gam
     switch (file.kind) {
     case core::lang::FileKind::Text:
         out.verdict = core::lang::CheckText(lang, english);
+        if (out.verdict.ok && g_files->rooms) {
+            const char *const editor = g_files->rooms->editorFile;
+            out.verdict = core::lang::CheckRoom(lang, english, *g_files->rooms, editor && _stricmp(file.name, editor) == 0);
+        }
         if (out.verdict.ok) {
             out.changedNames = check::ChangedNames(lang, english, *g_texts);
         }
         break;
-    case core::lang::FileKind::Messages: out.verdict = core::lang::CheckMessages(lang, english); break;
+    case core::lang::FileKind::Messages:
+        out.verdict = core::lang::CheckMessages(lang, english);
+        if (out.verdict.ok && g_files->rooms) {
+            out.verdict = core::lang::CheckTitles(lang, english, *g_files->rooms);
+        }
+        break;
     case core::lang::FileKind::Keyed: out.verdict = core::lang::CheckKeyed(lang, english); break;
     }
     return out;
@@ -412,7 +420,7 @@ void RunNow(void *p)
     }
     const std::string folder = core::lang::Current();
     std::string ini;
-    if (folder.empty() || !ReadWhole(PathIn(folder, "pack.ini"), &ini) || !check::Asked(ini)) {
+    if (folder.empty() || !ReadWhole(PathIn(folder, "pack.ini"), &ini, core::lang::kLargestPack) || !check::Asked(ini)) {
         return;
     }
     const DWORD start = GetTickCount();

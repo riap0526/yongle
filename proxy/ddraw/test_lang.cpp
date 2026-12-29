@@ -333,6 +333,71 @@ void Folder()
     Setup(game, base, "nl", "en-US", nullptr);
     Check(Redirect("Game_MM.eng") == nullptr, "folder: a file the language does not have: the English one");
 
+    // A whole file with a text the game has no room for, one in the editors' file, and files that are far too large.
+    {
+        static constexpr text_room::Row kRows[] = {{20, 1, false, {{0, 0, 0}, {0, 1, 1}}}, {9, 1, true, {{1, 0, 0}}}};
+        static constexpr text_room::Rooms kRooms{kRows, 2, "game_editor.ENG"};
+        const GameFile roomFiles[] = {{"Game_Text.eng", FileKind::Text}, {"Game_Editor.eng", FileKind::Text}};
+        const GameFiles roomy{"zeus", roomFiles, 2, 0, false, &kRooms};
+        WriteFile(base + "Game_Editor.eng", MakeText({{"Pause", "Game paused"}, {"Farm"}}));
+        const auto use = [&](const char *name, const std::vector<std::vector<std::string>> &groups) {
+            WriteFile(nl + name, MakeText(groups));
+            Setup(roomy, base, "nl", "en-US", nullptr);
+            return Redirect(name) != nullptr;
+        };
+        Check(use("Game_Text.eng", {{"Pauze", "Spel gepauzeer"}, {"Boerderijen"}}), "room: a whole file whose texts fit to the last byte: used");
+        Check(!use("Game_Text.eng", {{"Pauze", "Spel gepauzeerd"}, {"Boerderij"}}), "room: ... a byte more: the English one");
+        Check(use("Game_Text.eng", {{"\x03Pauze", "\x02\x02Spel gepauzeer"}, {"x"}}), "room: ... the control characters before a text do not count");
+        Check(use("Game_Editor.eng", {{"Pauze", "Spel"}, {"Boerderi"}}) && !use("Game_Editor.eng", {{"Pauze", "Spel"}, {"Boerderij"}}),
+              "room: the editors' file has places of its own (its name in any case)");
+        Check(!use("Game_Text.eng", {{"Pauze", "Spel"}, {std::string(201, 'x')}}), "room: a text many times as long as the English: the English file");
+        const Verdict v = CheckRoom(MakeText({{"Pauze", "Spel gepauzeerd"}, {std::string(300, 'x')}}), MakeText({{"Pause", "Game paused"}, {"Farm"}}), kRooms, false);
+        Check(!v.ok && v.why == "the text 1.0: 300 bytes with the texts next to it, the game has room for 200 (and 1 more)", "room: what the log says");
+
+        static constexpr text_room::Titles kTitles[] = {{1, 3, 2, 8}};
+        static constexpr text_room::Rooms kTitled{nullptr, 0, nullptr, kTitles, 1};
+        const std::string mm = MakeMessages({{"Fire", "", "x"}, {"Rain", "", "x"}, {"Snow", "", "x"}, {"A long one", "", "x"}, {"Wind", "", "x"}});
+        const auto titles = [&](const char *a, const char *b, const char *c, const char *d) {
+            return CheckTitles(MakeMessages({{a, "", "x"}, {b, "Long enough", "Long enough"}, {c, "", "x"}, {d, "", "x"}, {"Windvlaag", "", ""}}), mm, kTitled);
+        };
+        Check(titles("Vuur en vlam", "Regen!!", "Sneeuwvlok", "Een lange!").ok, "titles: one that fits to the last byte; others have no limit");
+        Check(titles("Vuur", "Regenbui", "Sneeuw", "Kort").why == "the title of message 1 has 8 bytes, the game has room for 7",
+              "titles: a byte more");
+        Check(!titles("Vuur", "Regen", "Sneeuw", "Een langere").ok, "titles: longer than an English one that does not fit either");
+        std::string first = MakeMessages({{"", "", ""}, {"", "", ""}});
+        first.replace(first.size() - 1, 1, std::string("The first text") + '\0');
+        Check(CheckMessages(first, mm).ok && !CheckTitles(first, mm, kTitled).ok, "titles: a title without a place is the file's first text");
+        static constexpr text_room::Titles kTwoRows[] = {{1, 1, 1, 8}, {1, 3, 1, 16}};
+        static constexpr text_room::Rooms kBoth{nullptr, 0, nullptr, kTwoRows, 2};
+        Check(text_room::TitleTooLong(kBoth, 1, 0, 8) == 7 && text_room::TitleTooLong(kBoth, 2, 0, 15) == 0 &&
+                  text_room::TitleTooLong(kBoth, 2, 0, 16) == 15,
+              "titles: the first row with a message counts");
+        const GameFile messageFiles[] = {{"Game_MM.eng", FileKind::Messages}};
+        const GameFiles titled{"zeus", messageFiles, 1, 0, false, &kTitled};
+        WriteFile(nl + "Game_MM.eng", MakeMessages({{"Brand", "", "Een huis brandde"}, {"Regenbui", "", ""}}));
+        Setup(titled, base, "nl", "en-US", nullptr);
+        Check(Redirect("Game_MM.eng") == nullptr, "titles: a whole file with one that is too long: the English one");
+        WriteFile(nl + "Game_MM.eng", MakeMessages({{"Een grote brand", "", "Een huis brandde"}, {"Regen", "", ""}}));
+        Setup(titled, base, "nl", "en-US", nullptr);
+        Check(Redirect("Game_MM.eng") != nullptr, "titles: ... with those that fit: used");
+
+        WriteFile(nl + "Game_Text.eng", MakeText({{"Pauze", "Spel"}, {"Akker"}}) + std::string(16 * 1024 * 1024, '\0'));
+        Setup(roomy, base, "nl", "en-US", nullptr);
+        Check(Current() == "nl" && Redirect("Game_Text.eng") == nullptr, "size: a whole file that is far too large: the English one");
+        const std::string head = "[pack]\nformat = 1\n#";
+        const std::string xx = base + "languages\\xx\\";
+        CreateDirectoryA(xx.c_str(), nullptr);
+        WriteFile(xx + "common.txt", "a - = b\n");
+        WriteFile(xx + "pack.ini", head + std::string(64 * 1024 - head.size(), '-'));
+        Check(Languages(game, base, true).size() == 2, "size: a pack.ini of 64 KB: read");
+        WriteFile(xx + "pack.ini", head + std::string(64 * 1024 - head.size() + 1, '-'));
+        Check(Languages(game, base, true).size() == 1, "size: a larger one: that language is not used, the others are");
+        RemoveTree(xx);
+        DeleteFileA((nl + "Game_MM.eng").c_str());
+        DeleteFileA((nl + "Game_Editor.eng").c_str());
+        DeleteFileA((base + "Game_Editor.eng").c_str());
+    }
+
     // Two languages: Windows' language decides; a broken pack.ini is not counted.
     const std::string de = base + "languages\\de\\";
     CreateDirectoryA(de.c_str(), nullptr);

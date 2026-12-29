@@ -57,6 +57,8 @@ body:
         - Main menu, loading screens or other full-screen pictures
         - Empire map or campaign map
         - Dialogs, the Options window (F6) or the Pause menu
+        - Loading, saving or exporting a game
+        - Language packs and translated text
         - Windowed mode (F5 / Alt+Enter)
         - Debug panel (Insert)
         - Sound or music

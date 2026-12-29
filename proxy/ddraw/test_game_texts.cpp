@@ -8,14 +8,20 @@
 //       a look at real files: every text the game would find with languages\<language> in that folder, one a line:
 //       "<file>\t<key>\t<hex bytes>" (event messages: by the names in the player's file). letters: a file with the game's
 //       letter table: as for a language without fonts of its own
+//   test_game_texts room <the English text file> <text.txt or a whole file of a language> [<letters>]
+//       which texts of a real language the game (the one this is built for) has no room for; fails when there is one, or when the
+//       English itself does not fit (then a place is listed wrongly)
 #include "core/hook/site.h"
 #include "core/lang/eng_check.h"
 #include "core/lang/font_text.h"
 #include "core/lang/game_texts.h"
 #include "core/lang/pack.h"
 #include "core/lang/strings.h"
+#include "core/lang/text_room.h"
 #include "core/log.h"
+#include TEXT_ROOMS
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -337,6 +343,95 @@ void Made()
     Check(!gt::MakeTexts(bad, lines, gt::Letters{false, nullptr}, g_game, &made, &result) &&
               !gt::MakeTexts("short", lines, gt::Letters{false, nullptr}, g_game, &made, &result),
           "made: a file that is none: nothing");
+}
+
+// The room of the game's places (core/lang/text_room.h).
+namespace tr = core::lang::text_room;
+constexpr tr::Row kRows[] = {
+    {20, 4, false, {{0, 0, 0}, {0, 1, 1}}},                         // two behind each other
+    {13, 1, false, {{1, 0, tr::kAll, 2}}},                           // the longest of a group, twice
+    {11, 1, false, {{2, 0, 1}, {3, 0, tr::kAll, 1, true}}},          // out of one group or the other
+    {9, 1, true, {{4, 0, 0}}},                                       // only in the editor
+};
+constexpr tr::Rooms kRooms{kRows, 4, "Game_Editor_Text.eng"};
+
+std::string Long(const std::vector<tr::Text> &texts, bool editor = false)
+{
+    std::string out;
+    for (const tr::TooLong &t : tr::Check(kRooms, texts, editor)) {
+        out += std::to_string(texts[t.text].group) + "." + std::to_string(texts[t.text].index) + ":" + std::to_string(t.bytes) + ">" +
+               std::to_string(t.most) + " ";
+    }
+    return out;
+}
+
+void Room()
+{
+    Check(Long({{0, 0, 5, 8}, {0, 1, 5, 8}}).empty() && Long({{0, 0, 5, 8}, {0, 1, 5, 9}}) == "0.0:17>16 0.1:17>16 ",
+          "room: two texts that fit to the last byte; a byte more: both are English");
+    Check(Long({{0, 0, 5, 5}, {0, 1, 5, 40}}) == "0.1:45>16 " && Long({{0, 0, 5, 1}, {0, 1, 5, 15}}).empty() &&
+              Long({{0, 0, 5, 15}, {0, 1, 5, 1}}).empty() &&
+              Long({{0, 0, 5, 3}, {0, 1, 5, 40}}) == "0.1:43>16 ",
+          "room: one that is no longer than its English stays; a long one next to a short one fits");
+    Check(Long({{0, 0, 12, 12}, {0, 1, 12, 12}}).empty(), "room: English that does not fit is not looked at");
+    Check(Long({{1, 0, 3, 6}, {1, 1, 3, 6}, {1, 7, 3, 6}}).empty() && Long({{1, 0, 3, 6}, {1, 1, 3, 7}, {1, 2, 3, 8}}) == "1.2:16>12 1.1:14>12 ",
+          "room: a text that is there twice counts twice; the longest go one after the other until the rest fits");
+    Check(Long({{2, 0, 3, 4}, {3, 5, 3, 10}, {2, 2, 3, 30}}).empty() && Long({{2, 0, 3, 11}, {3, 5, 3, 12}}) == "3.5:12>10 2.0:11>10 ",
+          "room: texts instead of each other: the longest of both groups, not the sum; one that is not in the list is not looked at");
+    Check(Long({{4, 0, 3, 9}}).empty() && Long({{4, 0, 3, 9}}, true) == "4.0:9>8 ", "room: a place of the editor's counts there only");
+    Check(!tr::Far(3, 200) && tr::Far(3, 201) && !tr::Far(100, 800) && tr::Far(100, 801) && Long({{9, 0, 3, 201}}) == "9.0:201>200 " &&
+              Long({{9, 0, 3, 200}}).empty(),
+          "room: a text of no place: only what is many times as long as the English");
+    Check(tr::Tell({167, 19, 246, 600}, {0, 640, 486}) == "167.19: 640 bytes with the texts next to it, the game has room for 486",
+          "room: what the log says");
+
+    // In a file: the lengths are the bytes the game gets, without the control characters before a text.
+    gt::Game game = g_game;
+    game.rooms = &kRooms;
+    const std::string english = MakeText({{0, {"\x02One", "Two"}}, {1, {"a", "b"}}, {4, {"Short", "Other"}}});
+    const std::string six = "\xd0\x9e\xd0\xb4\xd0\xb8"; // three letters, six bytes
+    const auto make = [&](const std::string &one, const std::string &two, bool editor, gt::Result *result) {
+        gt::MadeTexts made;
+        const gt::Lines lines = gt::ReadLines("x", "0.0 - = " + one + "\n0.1 - = " + two + "\n1.0 - = cc\n4.0 - = " + six + "abc\n4.1 - = Ander\n", false);
+        *result = {};
+        gt::MakeTexts(english, lines, gt::Letters{true, nullptr}, game, &made, result, editor);
+        std::string all = made.texts;
+        std::replace(all.begin(), all.end(), '\0', '|');
+        return all;
+    };
+    gt::Result result;
+    Check(make(six + "ab", six + "ab", false, &result) == "|\x02" + six + "ab|" + six + "ab|cc|b|" + six + "abc|Ander|| |" && result.left == 1,
+          "room: a file whose translations fit, to the last byte");
+    Check(make(six + "ab", six + "abc", false, &result) == "|\x02One|Two|cc|b|" + six + "abc|Ander|| |" && result.used == 3 && result.left == 3 &&
+              result.first == "0.0: it is longer than the room the game has for it",
+          "room: a byte more: these two in English, the others translated, and the places of all of them right");
+    Check(make("a", "b", true, &result) == "|\x02" "a|b|cc|b|Short|Ander|| |", "room: ... the editor's file has its own places");
+    const std::string control = MakeText({{0, {"One", "Two"}}, {1, {"\x02sixsix", "b"}}});
+    gt::MadeTexts one;
+    result = {};
+    gt::MakeTexts(control, gt::ReadLines("x", "1.0 - = sevenss\n", false), gt::Letters{true, nullptr}, game, &one, &result, false);
+    Check(result.used == 0 && one.texts.find("sixsix") != std::string::npos,
+          "room: the control characters before the English text are not part of its length");
+    // The titles of messages, one by one.
+    static constexpr tr::Titles kTitles[] = {{1, 3, 2, 8}};
+    static constexpr tr::Rooms kTitled{nullptr, 0, nullptr, kTitles, 1};
+    game.rooms = &kTitled;
+    const std::string messages = MakeMessages({{"Fire", "Sub", "Body"}, {"Rain", "Sub", "Body"}, {"Snow", "", ""}, {"Hail", "", ""}});
+    gt::MadeMessages mm;
+    result = {};
+    gt::MakeMessages(messages,
+                     gt::ReadLines("x", "0.title - = Vuur en vlam\n1.title - = Regenbui\n1.subtitle - = Regenachtig\n1.body - = Het regent\n"
+                                        "2.title - = Sneeuwvlok\n3.title - = Hagel!!\n", false),
+                     gt::Letters{true, nullptr}, game, &mm, &result);
+    std::string shown = mm.texts;
+    std::replace(shown.begin(), shown.end(), '\0', '|');
+    Check(shown == "|Vuur en vlam|Regenachtig|Het regent|Sneeuwvlok|Hagel!!|" && mm.offsets[3] == 0 && result.used == 5,
+          "titles: one that is a byte too long is English, its message and the other titles are translated");
+    game.rooms = nullptr;
+    Check(make(six + "ab", six + "abc", false, &result).find("One") == std::string::npos, "room: a game that lists none: all translated");
+    Check(make(std::string(201, 'x'), "b", false, &result).find("One") != std::string::npos &&
+              result.first == "0.0: it is many times as long as the English text",
+          "room: ... but for one that is many times as long");
 }
 
 // Places of a file where the game's way to find a text matters.
@@ -715,6 +810,74 @@ void InTheGame()
     RemoveFolder();
 }
 
+// A real language against the real places.
+int RealRoom(int argc, char **argv)
+{
+    const std::string english = Read(argv[2]), other = Read(argv[3]);
+    const std::string table = argc > 4 ? Read(argv[4]) : std::string();
+    const tr::Rooms &rooms = TEXT_GAME::language::kTextRooms;
+    const bool editor = rooms.editorFile && std::string(argv[2]).find(rooms.editorFile) != std::string::npos;
+    if (english.size() < 0x1f5c || other.empty() || (argc > 4 && table.size() != 224)) {
+        std::printf("a file cannot be read\n");
+        return 1;
+    }
+    // The English itself, as if every text of it were a translation a byte longer than its English: a place it does not fit into
+    // is listed wrongly.
+    std::vector<tr::Text> own;
+    LoadText(english);
+    for (int g = 0; g < 1000 && std::string(argv[2]).find("MM.eng") == std::string::npos; ++g) {
+        for (int i = 0; i < static_cast<int>(U32(english.data() + 0x1c + 8 * g + 4)); ++i) {
+            const size_t bytes = std::strlen(TextAt(g, i));
+            own.push_back(tr::Text{g, i, bytes > 0 ? bytes - 1 : 0, bytes});
+        }
+    }
+    int wrong = 0;
+    if (std::string(argv[2]).find("MM.eng") != std::string::npos) {
+        const bool whole = other.compare(0, 16, english, 0, 16) == 0;
+        gt::MadeMessages made;
+        gt::Result with, without;
+        gt::Game game = g_game;
+        const gt::Letters letters{argc <= 4, argc > 4 ? reinterpret_cast<const unsigned char *>(table.data()) : nullptr};
+        if (!whole) {
+            const gt::Lines lines = gt::ReadLines("mm.txt", other, true);
+            gt::MakeMessages(english, lines, letters, game, &made, &without);
+            game.rooms = &rooms;
+            gt::MakeMessages(english, lines, letters, game, &made, &with);
+        }
+        const Verdict v = whole ? CheckMessages(other, english) : Verdict{true, {}, {}};
+        const Verdict titles = whole && v.ok ? CheckTitles(other, english, rooms) : v;
+        std::printf("%d texts translated, %d titles have no room; %s\n%s\n", without.used, without.used - with.used,
+                    titles.ok ? "fits" : titles.why.c_str(), titles.ok && without.used == with.used ? "ROOM: PASS" : "ROOM: FAIL");
+        return titles.ok && without.used == with.used ? 0 : 1;
+    }
+    for (const tr::TooLong &t : tr::Check(rooms, own, editor)) {
+        ++wrong;
+        std::printf("the English does not fit: %s\n", tr::Tell(own[t.text], t).c_str());
+    }
+    int left = 0;
+    if (other.compare(0, 16, english, 0, 16) == 0) {
+        const Verdict v = CheckText(other, english), room = v.ok ? CheckRoom(other, english, rooms, editor) : v;
+        left = room.ok ? 0 : 1;
+        std::printf("a whole file: %s\n", room.ok ? "fits" : room.why.c_str());
+    }
+    else {
+        const gt::Letters letters{argc <= 4, argc > 4 ? reinterpret_cast<const unsigned char *>(table.data()) : nullptr};
+        gt::MadeTexts made;
+        gt::Result with, without;
+        gt::Game game = g_game;
+        game.fixedCount = 0;
+        const gt::Lines lines = gt::ReadLines("text.txt", other, true);
+        gt::MakeTexts(english, lines, letters, game, &made, &without, editor);
+        game.rooms = &rooms;
+        gt::MadeTexts again;
+        gt::MakeTexts(english, lines, letters, game, &again, &with, editor);
+        left = without.used - with.used;
+        std::printf("%d texts translated, %d of them have no room\n", without.used, left);
+    }
+    std::printf("%s\n", wrong + left == 0 ? "ROOM: PASS" : "ROOM: FAIL");
+    return wrong + left == 0 ? 0 : 1;
+}
+
 // Every text the game would find, for comparing with files made in another way.
 int Dump(char **argv)
 {
@@ -824,8 +987,12 @@ int main(int argc, char **argv)
     if ((argc == 6 || argc == 7) && std::strcmp(argv[1], "dump") == 0) {
         return Dump(argv);
     }
+    if ((argc == 4 || argc == 5) && std::strcmp(argv[1], "room") == 0) {
+        return RealRoom(argc, argv);
+    }
     Codes();
     Made();
+    Room();
     MadeEdges();
     InTheGame();
     PutRight(); // (from here on the game takes files in lines)

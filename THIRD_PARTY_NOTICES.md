@@ -2,6 +2,15 @@
 
 This project's DLL (built from proxy/ and the engine sources) includes the following third-party software. Their license texts are reproduced below as required. Each entry gives the source and version.
 
+## Fonts in language packs
+
+Some releases come with language packs, in the `languages` folder. If a pack has a `fonts` folder, the fonts in it are separate files that the DLL reads while the game runs. They are not part of the DLL, and each has its own license. `FONTS.txt` in the same folder says where each font comes from and how it was changed for the pack. The full license texts are there too.
+
+The fonts are made from:
+
+- Nightgazer-Bitmap 1.0, by Firefly, modified by Luke036@Fancytype Foundry: https://github.com/scott0107000/Nightgazer-Bitmap. License: GNU General Public License (`GPL-LICENSE.txt`)
+- Noto Serif CJK 2.003, (C) 2017-2024 Adobe: https://github.com/notofonts/noto-cjk. License: SIL Open Font License 1.1 (`OFL-LICENSE.txt`)
+
 ## SDL3 3.4.18
 
 - Source: https://github.com/libsdl-org/SDL (release-3.4.18), statically linked

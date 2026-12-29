@@ -43,5 +43,7 @@ void Keep(const char *english);
 // there. From now on that pointer is the English text. A game can have several, all of the same function and pointer.
 // False: the call is not the one known (logged).
 bool AttachName(const core::site::Site &call, unsigned long selected);
+// Told each English name the game takes so; nullptr: nobody.
+inline void (*g_taken)(const char *english) = nullptr;
 
 } // namespace core::lang::originals
