@@ -18,7 +18,7 @@ const Str kCityTooLargeToSave{"notice.city_too_large_to_save",
 // longer message is two notices.
 const Str kGameNotSaved{"notice.game_not_saved", "Game not saved. The old file is kept."};
 const Str kParentNotSaved{"notice.parent_not_saved", "Home city not saved. Save it under a new name."};
-const Str kParentStayHere{"notice.parent_stay_here", "Please don't go on to the next mission."};
+const Str kParentStayHere{"notice.parent_stay_here", "Please don't go on to the next episode."};
 const Str kParentNotRead{"notice.parent_not_read", "Your home city can't be read. Load an earlier save."};
 const Str kSaveNeedsLargerLimits{"notice.save_needs_larger_limits", "Can't open now: this city is too large."};
 const Str kSaveFromNewerVersion{"notice.save_from_newer_version", "Can't open: this save is from a newer version."};

@@ -8,6 +8,8 @@
 // Threads: the game thread (the failure set for a test is a global).
 #pragma once
 
+#include "core/save/patience.h"
+
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -28,8 +30,12 @@ void SetFailForTest(Step s);
 Step FailFromEnvironment();
 bool Failing(Step s);
 
-// The whole file, at most most bytes. False: it cannot be opened or read, or is longer (why says which).
-bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *out, std::string *why);
+using core::save::Patience;
+
+// The whole file, at most most bytes. False: it cannot be opened or read, or is longer (why says which). patience, when
+// given: opening it is tried again while another program has it.
+bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *out, std::string *why,
+             Patience *patience = nullptr);
 // Its first bytes (fewer when the file is shorter). False: it cannot be opened.
 bool ReadStart(const std::string &path, size_t count, std::vector<unsigned char> *out);
 bool Exists(const std::string &path);
@@ -64,11 +70,19 @@ struct Times {
 // Milliseconds since an earlier Now(): QueryPerformanceCounter.
 double Now();
 
-// Writes bytes as path, as described above. backup: when path is there, it is copied to "<path>.bak" first (the copy
-// replaces an older one; failing to make it fails the whole write). False: why says which step and why, the old file
-// is as it was. times, when given, gets each step's time.
+// The file at path copied to "<path>.bak" (the copy replaces an older one), or to "<path>.bad" when another program has
+// the .bak for more than a moment: what is to take the file's place is not given up for that. False: neither can be made
+// (why).
+bool KeepCopy(const std::string &path, Patience *patience, std::string *why);
+
+// Deletes what an earlier write may have left at path; waits when another program has it.
+void ClearAway(const std::string &path, Patience *patience);
+
+// Writes bytes as path, as described above. backup: when path is there, KeepCopy first; failing that fails the whole
+// write. False: why says which step and why, the old file is as it was. times,
+// when given, gets each step's time. patience: the save's, when it has other steps that may wait.
 bool Write(const std::string &path, const std::vector<unsigned char> &bytes, bool backup, std::string *why,
-           Times *times = nullptr);
+           Times *times = nullptr, Patience *patience = nullptr);
 
 // The file at from again as to, for the game to read (through Write). False: why says why, nothing is left of it.
 bool Copy(const std::string &from, const std::string &to, size_t most, bool *read, std::string *why);

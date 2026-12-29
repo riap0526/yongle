@@ -31,11 +31,13 @@ extern "C" {
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 // The settings registry and the smoke test's state: only what autosave uses.
@@ -912,6 +914,33 @@ void TestRotate()
           "a copy that cannot be deleted: Failed with its name, nothing else changed");
     Check(as::Rotate(P("autosave_history"), 1, &why) == as::Rotated::Kept,
           "a name without an extension: both extensions looked at");
+
+    // Another program has the newest file for a moment: it is copied all the same.
+    ClearFolder();
+    WriteFile(P("autosave_1.sav"), "N");
+    for (const int ms : {200, 3000}) {
+        const HANDLE h = CreateFileA(P("autosave_1.sav").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        std::atomic<bool> done{false};
+        std::thread other([&] {
+            for (const ULONGLONG end = GetTickCount64() + ms; GetTickCount64() < end && !done;) {
+                Sleep(10);
+            }
+            CloseHandle(h);
+        });
+        const ULONGLONG from = GetTickCount64();
+        const as::Rotated r = as::RotateNumbered(P("autosave_1.sav"), 2, &why);
+        const ULONGLONG took = GetTickCount64() - from;
+        done = true;
+        other.join();
+        if (ms == 200) {
+            Check(h != INVALID_HANDLE_VALUE && r == as::Rotated::Kept && ReadFile(P("autosave_2.sav")) == "N",
+                  "the newest file in use for a moment: waited for, and copied");
+            WriteFile(P("autosave_1.sav"), "M");
+        }
+        else {
+            Check(r == as::Rotated::Failed && took >= 400 && took < 1500, "... for long: given up after about half a second");
+        }
+    }
 
     // Numbered: _1 the newest, copies _2 .. _<keep + 1>.
     ClearFolder();

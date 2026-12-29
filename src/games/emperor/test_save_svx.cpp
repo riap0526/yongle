@@ -17,10 +17,12 @@
 #include "games/emperor/zoom.h"
 
 #include <windows.h>
+#include <sddl.h>
 
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -191,7 +193,8 @@ Bytes Get(const std::string &path)
 {
     Bytes v;
     std::string why;
-    rp::ReadAll(path, 1u << 28, &v, &why);
+    rp::Patience patience; // a virus scanner may look at a file just written
+    rp::ReadAll(path, 1u << 28, &v, &why, &patience);
     return v;
 }
 
@@ -1112,6 +1115,41 @@ int __cdecl MissionBegin()
     return 1;
 }
 
+// Another program that has a file open for so long.
+class HeldFor {
+public:
+    HeldFor(const std::string &path, DWORD share, int ms)
+        : h_(CreateFileA(path.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING, 0, nullptr)), t_([this, ms] {
+              for (const ULONGLONG end = GetTickCount64() + ms; GetTickCount64() < end && !done_;) {
+                  Sleep(10);
+              }
+              CloseHandle(h_);
+          })
+    {
+    }
+    ~HeldFor()
+    {
+        done_ = true;
+        t_.join();
+    }
+
+private:
+    volatile bool done_ = false;
+    HANDLE h_;
+    std::thread t_;
+};
+
+// A file nobody may read, though it can be renamed and replaced; and the same undone.
+bool Deny(const std::string &path, bool deny)
+{
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    const bool ok = ConvertStringSecurityDescriptorToSecurityDescriptorA(
+                        deny ? "D:P(D;;0x1;;;WD)(A;;FA;;;WD)" : "D:P(A;;FA;;;WD)", SDDL_REVISION_1, &sd, nullptr) &&
+                    SetFileSecurityA(path.c_str(), DACL_SECURITY_INFORMATION, sd);
+    LocalFree(sd);
+    return ok;
+}
+
 void Linked()
 {
     const std::string stem = std::string(kDir) + "Bronzec02", dat = stem + ".dat", svc = stem + ".svc";
@@ -1131,6 +1169,38 @@ void Linked()
     r = Save(dat, kLinked);
     g_check(r == 0 && Get(svc + ".bak") == first && Get(svc) != first && Get(dat + ".bak") == Bytes({1, 2, 3}),
             "svc: written again: the one replaced is kept as .svc.bak, the .dat.bak as it was");
+    const Bytes second = Get(svc);
+    for (const DWORD share : {0ul, static_cast<DWORD>(FILE_SHARE_READ)}) {
+        Put(svc, first);
+        Put(svc + ".bak", second);
+        const HeldFor other(svc, share, 300);
+        r = Save(dat, kLinked);
+        g_check(r == 0 && Get(svc + ".bak") == first && Get(svc) != first,
+                share ? "svc: ... also while another program reads it for a moment"
+                      : "svc: ... and while another program has it for a moment, for itself alone: the .bak is made, too");
+    }
+    {
+        Put(svc, first);
+        Put(svc + ".bak", second);
+        const HeldFor other(svc + ".bak", FILE_SHARE_READ, 4000);
+        r = Save(dat, kLinked);
+        g_check(r == 0 && Get(svc) != first && Get(svc + ".bad") == first && Get(svc + ".bak") == second,
+                "svc: another program has the .svc.bak: the new city is kept, the one before it as .svc.bad");
+    }
+    DeleteFileA((svc + ".bad").c_str());
+    {
+        Put(svc, first);
+        Put(svc + ".bak", second);
+        bool ok = Deny(svc, true);
+        r = Save(dat, kLinked);
+        // A save that failed puts it out of the way of the later missions, under a name of its own.
+        ok = Deny(svc + ".bad", false) && ok;
+        g_check(ok && r != 0 && Get(svc + ".bad") == first && Get(svc + ".bak") == second && !rp::Exists(svc) &&
+                    NoLeftovers(stem),
+                "svc: the one there cannot be read, so it may be good: it is not replaced without a copy");
+        DeleteFileA((svc + ".bad").c_str());
+    }
+    Put(svc + ".bak", first);
     Put(svc, first);
 
     g_linkedPath = dat.c_str();

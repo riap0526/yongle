@@ -94,7 +94,7 @@ const core::lang::check::OurText kOurs[] = {
 {"notice.minimap_picture_saved", "Minimap screenshot saved in the shots folder.", true},
 {"notice.parent_not_read", "Your home city can't be read. Load an earlier save.", true},
 {"notice.parent_not_saved", "Home city not saved. Save it under a new name.", true},
-{"notice.parent_stay_here", "Please don't go on to the next mission.", true},
+{"notice.parent_stay_here", "Please don't go on to the next episode.", true},
 {"notice.picture_busy", "Still saving the last screenshot.", true},
 {"notice.picture_close_panel", "Close the debug panel first.", true},
 {"notice.picture_no_memory", "No memory for the screenshot; not saved.", true},

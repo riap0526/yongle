@@ -280,16 +280,19 @@ bool Unpacks(const std::vector<unsigned char> &d)
 }
 
 // Ours with every section's sum right, or the game's own with every block unpacking.
+bool Whole(const std::vector<unsigned char> &d)
+{
+    std::string why;
+    svx::File f;
+    return svx::IsOurs(d.data(), d.size(), kMark) ? svx::Parse(d.data(), d.size(), kMark, &f, &why) != svx::Check::Damaged
+                                                  : Unpacks(d);
+}
+
 bool Whole(const std::string &file)
 {
     std::vector<unsigned char> d;
     std::string why;
-    svx::File f;
-    if (!rp::ReadAll(file, kMostFile, &d, &why)) {
-        return false;
-    }
-    return svx::IsOurs(d.data(), d.size(), kMark) ? svx::Parse(d.data(), d.size(), kMark, &f, &why) != svx::Check::Damaged
-                                                  : Unpacks(d);
+    return rp::ReadAll(file, kMostFile, &d, &why) && Whole(d);
 }
 
 // False: the file is there under its name and could not be renamed. *said: what became of it, for the log.
@@ -365,7 +368,8 @@ bool WriteSteps(WriteArgs *a)
         return WriteFail(a, "not a name of the game's saves");
     }
     const std::string part = target + ".part";
-    DeleteFileA(part.c_str());
+    rp::Patience patience; // of this save, all its steps together
+    rp::ClearAway(part, &patience);
 
     double ms[5] = {}; // the game's writing, reading it, checking and packing, building the file, the other file
     double at = rp::Now();
@@ -395,7 +399,7 @@ bool WriteSteps(WriteArgs *a)
     std::string why;
     // The failure first: the game returns 0 also when its writes failed.
     const bool read = !g_writing.failed && wrote == 0 && !rp::Failing(rp::Step::Part) &&
-                      rp::ReadAll(part, kMostFile, &game, &why);
+                      rp::ReadAll(part, kMostFile, &game, &why, &patience);
     DeleteFileA(part.c_str());
     lap(&ms[1]);
     if (g_writing.failed) {
@@ -446,7 +450,15 @@ bool WriteSteps(WriteArgs *a)
     const std::vector<unsigned char> file = svx::Build(kMark, h, sections);
     lap(&ms[3]);
     rp::Times wt;
-    if (!rp::Write(target, file, linked && files::IsOurs(target, kMark) && Whole(target), &why, &wt)) {
+    bool backup = false;
+    if (linked && rp::Exists(target)) {
+        std::vector<unsigned char> before;
+        if (!rp::ReadAll(target, kMostFile, &before, &why, &patience)) {
+            return WriteFail(a, "the one there may be good, and no copy of it can be made: " + why);
+        }
+        backup = svx::IsOurs(before.data(), before.size(), kMark) && Whole(before);
+    }
+    if (!rp::Write(target, file, backup, &why, &wt, &patience)) {
         return WriteFail(a, why);
     }
     a->placed = true;

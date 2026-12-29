@@ -1,6 +1,7 @@
 // Writing a save file without losing the old one: see replace.h.
 #include "core/save/replace.h"
 
+#include "core/log.h"
 #include "core/options/save_files.h"
 #include "core/save/file_names.h"
 
@@ -13,7 +14,15 @@ namespace core::save::replace {
 namespace {
 
 using file_names::Real;
-using file_names::Shown;
+
+// For a message: the error of the step it is about must still be the last one after it.
+std::string Shown(const std::string &path)
+{
+    const DWORD error = GetLastError();
+    std::string s = file_names::Shown(path);
+    SetLastError(error);
+    return s;
+}
 
 Step g_fail = Step::None;
 void (*g_recycleForTest)(const std::string &path) = nullptr;
@@ -65,6 +74,15 @@ bool WriteBytes(HANDLE h, const unsigned char *p, size_t n)
         n -= chunk;
     }
     return true;
+}
+
+// The step, tried again with patience when there is one. file: the one that may be in use. A read-only one, or a folder
+// of its name, gives the same error and stays so: once is enough.
+template <typename Do> bool Try(Patience *patience, const std::wstring &file, Do step, double most = Patience::kMost)
+{
+    const DWORD a = GetFileAttributesW(file.c_str());
+    const bool stays = a != INVALID_FILE_ATTRIBUTES && (a & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY));
+    return patience && !stays ? patience->Try(step, most) : step();
 }
 
 } // namespace
@@ -125,11 +143,17 @@ bool Exists(const std::string &path)
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *out, std::string *why)
+bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *out, std::string *why, Patience *patience)
 {
-    Handle h(CreateFileW(Real(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                         FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (!h.Ok()) {
+    const std::wstring file = Real(path);
+    HANDLE opened = INVALID_HANDLE_VALUE;
+    const bool open = Try(patience, file, [&] {
+        opened = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                             nullptr);
+        return opened != INVALID_HANDLE_VALUE;
+    });
+    Handle h(opened);
+    if (!open) {
         if (why) {
             *why = "cannot open " + Shown(path) + " (" + Error() + ")";
         }
@@ -206,6 +230,30 @@ bool ReadStart(const std::string &path, size_t count, std::vector<unsigned char>
     return true;
 }
 
+bool KeepCopy(const std::string &path, Patience *patience, std::string *why)
+{
+    const std::wstring file = Real(path), bak = Real(path + ".bak"), bad = Real(path + ".bad");
+    // Half of the time at most: the step after this one may have to wait, too.
+    if (Try(patience, bak, [&] { return CopyFileW(file.c_str(), bak.c_str(), FALSE) != 0; }, Patience::kMost / 2)) {
+        return true;
+    }
+    const DWORD error = GetLastError();
+    if (InUse(error) && Try(patience, bad, [&] { return CopyFileW(file.c_str(), bad.c_str(), FALSE) != 0; })) {
+        core_log("save files: %s cannot be replaced now (Windows error %lu): the file before this save is kept as .bad",
+                 Shown(path + ".bak").c_str(), error);
+        return true;
+    }
+    SetLastError(error);
+    *why = "cannot copy " + Shown(path) + " to .bak (" + Error() + ")";
+    return false;
+}
+
+void ClearAway(const std::string &path, Patience *patience)
+{
+    const std::wstring file = Real(path);
+    Try(patience, file, [&] { return DeleteFileW(file.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND; });
+}
+
 double Now()
 {
     static LARGE_INTEGER frequency{};
@@ -218,17 +266,24 @@ double Now()
 }
 
 bool Write(const std::string &path, const std::vector<unsigned char> &bytes, bool backup, std::string *why,
-           Times *times)
+           Times *times, Patience *patience)
 {
     Times local;
     Times &t = times ? *times : local;
+    Patience own;
+    Patience *const wait = patience ? patience : &own;
     const std::string tmp = path + ".tmp";
     const std::wstring file = Real(path), tmpFile = Real(tmp);
     bool ok = false;
     double at = Now();
     {
-        Handle h(CreateFileW(tmpFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-        if (Failing(Step::Create) || !h.Ok()) {
+        HANDLE created = INVALID_HANDLE_VALUE;
+        const bool made = !Failing(Step::Create) && Try(wait, tmpFile, [&] {
+            created = CreateFileW(tmpFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            return created != INVALID_HANDLE_VALUE;
+        });
+        Handle h(created);
+        if (!made) {
             ok = Fail(why, Step::Create, "cannot create " + Shown(tmp) + " (" + Error() + ")");
         }
         else if (Failing(Step::Write) || !WriteBytes(h.Get(), bytes.data(), bytes.size())) {
@@ -251,18 +306,21 @@ bool Write(const std::string &path, const std::vector<unsigned char> &bytes, boo
         at = Now();
         std::vector<unsigned char> back;
         std::string readWhy;
-        if (!ReadAll(tmp, bytes.size(), &back, &readWhy) || back != bytes || Failing(Step::ReadBack)) {
+        if (!ReadAll(tmp, bytes.size(), &back, &readWhy, wait) || back != bytes || Failing(Step::ReadBack)) {
             ok = Fail(why, Step::ReadBack, readWhy.empty() ? Shown(tmp) + " does not read back as written" : readWhy);
         }
         t.readBack = Now() - at;
     }
     at = Now();
-    if (ok && backup && Exists(path) &&
-        (Failing(Step::Backup) || !CopyFileW(file.c_str(), Real(path + ".bak").c_str(), FALSE))) {
-        ok = Fail(why, Step::Backup, "cannot copy " + Shown(path) + " to .bak (" + Error() + ")");
+    if (ok && backup && Exists(path)) {
+        std::string no = "made to fail";
+        if (Failing(Step::Backup) || !KeepCopy(path, wait, &no)) {
+            ok = Fail(why, Step::Backup, no);
+        }
     }
-    if (ok && (Failing(Step::Replace) ||
-               !MoveFileExW(tmpFile.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))) {
+    if (ok && (Failing(Step::Replace) || !Try(wait, file, [&] {
+            return MoveFileExW(tmpFile.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+        }))) {
         ok = Fail(why, Step::Replace, "cannot put " + Shown(tmp) + " in place of " + Shown(path) + " (" + Error() + ")");
     }
     if (ok) {
@@ -270,6 +328,10 @@ bool Write(const std::string &path, const std::vector<unsigned char> &bytes, boo
     }
     if (!ok) {
         DeleteFileW(tmpFile.c_str());
+    }
+    if (wait->Waited() > 0) {
+        core_log("save files: %s: another program had a file of this save open, or it cannot be written: waited %.0f ms, %s",
+                 Shown(path).c_str(), wait->Waited(), ok ? "then written" : "and not written");
     }
     return ok;
 }

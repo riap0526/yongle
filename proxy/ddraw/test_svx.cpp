@@ -3,6 +3,7 @@
 // file stays as it was, no temporary file is left); the .bak copy; removing the other file for good. Makes and removes
 // test_svx_tmp\. The Recycle Bin is not used. Also which of two files of a name is read, our files in a folder,
 // and the game's own save found inside a file of ours, with what must be refused.
+#include "core/log.h"
 #include "core/save/replace.h"
 #include "core/save/svx.h"
 #include "core/save/svx_files.h"
@@ -13,7 +14,10 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
+
+extern "C" void core_log(const char *, ...) {} // replace.cpp's
 
 namespace svx = core::save::svx;
 namespace rp = core::save::replace;
@@ -179,7 +183,8 @@ std::vector<unsigned char> Get(const std::string &path)
 {
     std::vector<unsigned char> v;
     std::string why;
-    rp::ReadAll(path, 1 << 26, &v, &why);
+    rp::Patience patience; // a virus scanner may look at a file just written
+    rp::ReadAll(path, 1 << 26, &v, &why, &patience);
     return v;
 }
 
@@ -220,6 +225,168 @@ void Files()
 
     for (const char *name : {"city.svx", "city.svx.bak"}) {
         DeleteFileA((g_dir + name).c_str());
+    }
+    RemoveDirectoryA(g_dir.c_str());
+}
+
+// Another program that has a file open for so long (share: what it lets others do with it).
+class Other {
+public:
+    Other(const std::string &path, DWORD share, int ms)
+        : h_(CreateFileA(path.c_str(), GENERIC_READ, share, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr)),
+          t_([this, ms] {
+              for (const ULONGLONG end = GetTickCount64() + ms; GetTickCount64() < end && !done_;) {
+                  Sleep(10);
+              }
+              CloseHandle(h_);
+          })
+    {
+    }
+    ~Other()
+    {
+        done_ = true;
+        t_.join();
+    }
+    HANDLE File() const { return h_; }
+
+private:
+    volatile bool done_ = false;
+    HANDLE h_;
+    std::thread t_;
+};
+
+// Files another program has open while a save is written.
+void Waits()
+{
+    g_dir = "test_svx_tmp\\";
+    CreateDirectoryA(g_dir.c_str(), nullptr);
+    const std::string path = g_dir + "w.svc", tmp = path + ".tmp", bak = path + ".bak", bad = path + ".bad";
+    const std::vector<unsigned char> old = Bytes(1000, 11), older = Bytes(500, 3), now = Sample();
+    constexpr int kMoment = 300, kLong = 4000;
+    std::string why;
+    double took = 0;
+    auto fresh = [&] {
+        for (const std::string &p : {path, tmp, bak, bad}) {
+            SetFileAttributesA(p.c_str(), FILE_ATTRIBUTE_NORMAL);
+            DeleteFileA(p.c_str());
+        }
+        Put(path, old);
+        Put(bak, older);
+        why.clear();
+    };
+    auto write = [&](rp::Patience *patience = nullptr) {
+        const double from = rp::Now();
+        const bool ok = rp::Write(path, now, true, &why, nullptr, patience);
+        took = rp::Now() - from;
+        return ok;
+    };
+    auto waited = [&] { return took >= 900 && took < 2500; }; // about a second, and no more
+    auto half = [&] { return took >= 450 && took < 900; };
+
+    fresh();
+    Check(write() && took < 200, "in use: nobody has it: not a moment is waited");
+    const struct {
+        const char *what;
+        std::string file;
+        DWORD share;
+    } kHeld[] = {{"the file itself, only reading it", path, FILE_SHARE_READ | FILE_SHARE_WRITE},
+                 {"the temporary file", tmp, 0},
+                 {"the file itself, shared for reading", path, FILE_SHARE_READ},
+                 {"the file itself, not shared", path, 0},
+                 {"the .bak", bak, 0}};
+    {
+        fresh();
+        const Other other(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, kMoment);
+        Check(write() && Get(path) == now && Get(bak) == old, "in use for a moment: the file itself, shared for all: written");
+    }
+    for (const auto &held : kHeld) {
+        fresh();
+        const Other other(held.file, held.share, kMoment);
+        const bool ok = write();
+        Check(ok && Get(path) == now && Get(bak) == old && !rp::Exists(bad) && !rp::Exists(tmp) && took >= 200,
+              (std::string("in use for a moment: ") + held.what + ": written, with its .bak").c_str());
+    }
+    for (int i = 0; i < 2; ++i) {
+        fresh();
+        const Other other(kHeld[i].file, kHeld[i].share, kLong);
+        const bool ok = write();
+        Check(!ok && Get(path) == old && waited(),
+              (std::string("in use for long: ") + kHeld[i].what + ": given up after about a second, the old file stays").c_str());
+    }
+    {
+        fresh();
+        const Other other(bak, FILE_SHARE_READ, kLong);
+        const bool ok = write();
+        Check(ok && Get(path) == now && Get(bad) == old && Get(bak) == older && !rp::Exists(tmp) && half(),
+              "in use for long: the .bak: the new file is written, the one before it is the .bad");
+        fresh();
+        const Other file(path, FILE_SHARE_READ | FILE_SHARE_WRITE, 750);
+        Check(write() && Get(path) == now && Get(bad) == old,
+              "... and the file itself for a moment longer: there is time left to wait for it");
+        fresh();
+        Put(bad, older);
+        const Other second(bak, FILE_SHARE_READ, kLong), third(bad, FILE_SHARE_READ, kLong);
+        Check(!write() && Get(path) == old && why.find("backup") == 0 && !rp::Exists(tmp),
+              "... the .bad as well: nothing is written over the only copy");
+    }
+    {
+        fresh();
+        const Other other(bak, FILE_SHARE_READ | FILE_SHARE_WRITE, kLong);
+        const HANDLE m = CreateFileMappingA(other.File(), nullptr, PAGE_READONLY, 0, 0, nullptr);
+        const void *view = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
+        Check(view && write() && Get(path) == now && Get(bad) == old && half(), "the .bak mapped by another program: as in use");
+        UnmapViewOfFile(view);
+        CloseHandle(m);
+    }
+    {
+        fresh();
+        Put(tmp, old);
+        const Other other(tmp, FILE_SHARE_READ, kMoment);
+        rp::Patience patience;
+        rp::ClearAway(tmp, &patience);
+        const bool ok = !rp::Exists(tmp) && patience.Waited() >= 200;
+        const double before = patience.Waited();
+        rp::ClearAway(tmp, &patience);
+        Check(ok && patience.Waited() == before, "what an earlier save left, in use for a moment: deleted; none there: no wait");
+    }
+    fresh();
+    SetFileAttributesA(path.c_str(), FILE_ATTRIBUTE_READONLY);
+    Check(!write() && took < 200 && Get(path) == old && !rp::Exists(tmp), "a read-only file: the same error, but not a moment is waited");
+    fresh();
+    SetFileAttributesA(bak.c_str(), FILE_ATTRIBUTE_READONLY);
+    Check(write() && took < 200 && Get(path) == now && Get(bad) == old, "a read-only .bak: the .bad at once");
+    fresh();
+    CreateDirectoryA(tmp.c_str(), nullptr);
+    Check(!write() && took < 200 && Get(path) == old, "a folder in the way: not a moment is waited");
+    RemoveDirectoryA(tmp.c_str());
+    fresh();
+    DeleteFileA(path.c_str());
+    {
+        const double from = rp::Now();
+        Check(!rp::Write(g_dir + "none\\w.svc", now, false, &why) && rp::Now() - from < 200,
+              "another error (no such folder): nothing is waited");
+    }
+    fresh();
+    {
+        const Other other(path, FILE_SHARE_READ | FILE_SHARE_WRITE, kLong);
+        rp::Patience patience;
+        const bool first = write(&patience);
+        const bool ok = !first && waited();
+        Check(ok && !write(&patience) && took < 200 && patience.Waited() >= 900,
+              "one save's steps wait about a second together, not each");
+    }
+    {
+        fresh();
+        const Other other(path, 0, kMoment);
+        std::vector<unsigned char> back;
+        rp::Patience patience;
+        const bool at_once = rp::ReadAll(path, 1 << 20, &back, &why);
+        Check(!at_once && rp::ReadAll(path, 1 << 20, &back, &why, &patience) && back == old,
+              "read while in use for a moment: with patience only");
+    }
+    fresh();
+    for (const std::string &p : {path, tmp, bak, bad}) {
+        DeleteFileA(p.c_str());
     }
     RemoveDirectoryA(g_dir.c_str());
 }
@@ -449,6 +616,7 @@ int main()
     Format();
     Damage();
     Files();
+    Waits();
     WhichFile();
     InsideOurs();
     Environment();

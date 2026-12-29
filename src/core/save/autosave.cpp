@@ -5,6 +5,7 @@
 #include "core/hook/site.h"
 #include "core/log.h"
 #include "core/save/file_names.h"
+#include "core/save/patience.h"
 #include "core/settings/settings.h"
 
 extern "C" {
@@ -681,11 +682,33 @@ template <typename Old> Rotated Copies(const std::string &base, int keep, Old ol
     return r;
 }
 
+// Before the copies move up: another program may have the newest file open for a moment. It could not be copied then,
+// and the save after it, which waits as well, would replace the only one.
+void WaitForNewest(const std::string &base)
+{
+    Patience patience;
+    for (const char *ext : kExt) {
+        const std::string file = base + ext;
+        if (Exists(file)) {
+            patience.Try([&] {
+                const HANDLE h = CreateFileA(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (h == INVALID_HANDLE_VALUE) {
+                    return false;
+                }
+                CloseHandle(h);
+                return true;
+            }, Patience::kMost / 2);
+        }
+    }
+}
+
 } // namespace
 
 Rotated Rotate(const std::string &path, int keep, std::string *why)
 {
     const std::string base = WithoutExtension(path);
+    WaitForNewest(base);
     return Copies(base, keep, [&](int k, int e) { return base + "-old" + std::to_string(k) + kExt[e]; }, why);
 }
 
@@ -699,6 +722,7 @@ Rotated RotateNumbered(const std::string &path, int keep, std::string *why)
         return Rotated::Failed;
     }
     const std::string stem = base.substr(0, base.size() - 2);
+    WaitForNewest(base);
     return Copies(base, keep, [&](int k, int e) { return stem + "_" + std::to_string(k + 1) + kExt[e]; }, why);
 }
 
