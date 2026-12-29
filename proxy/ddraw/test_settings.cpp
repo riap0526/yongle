@@ -116,6 +116,16 @@ void Translations()
     core::lang::g_lookup.store(nullptr);
     Check(cs::Label(i) == english && cs::Get(i).label == label, "texts: back to English");
     Check(cs::Label(-1).empty() && cs::Help(100000).empty(), "texts: no such setting: none");
+
+    // What the game calls its missions; a game that does not say so has missions.
+    const core_game_info *const before = core_game();
+    core_game_info game = *before;
+    core_game_set(&game);
+    game.a_mission = nullptr;
+    Check(cs::GameNames("At the start of {a_mission}.") == "At the start of a mission.", "texts: a mission");
+    game.a_mission = "an episode";
+    Check(cs::GameNames("At the start of {a_mission}.") == "At the start of an episode.", "texts: ... as the game calls it");
+    core_game_set(before);
 }
 
 } // namespace

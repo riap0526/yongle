@@ -11,10 +11,12 @@
 #include "core/options/save_host.h"
 #include "core/save/file_names.h"
 #include "core/settings/settings.h"
+#include "core/ui/notice.h"
 #include "draw_record.h"
 
 #include <windows.h>
 
+#include <process.h>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -53,6 +55,10 @@ bool g_typing = false;
 void SetTypingCapture(bool typing) { g_typing = typing; }
 void SetListedElsewhere(const int *, int) {}
 } // namespace core::ui
+std::string g_did; // OpenOr: the game's dialog and the notice, in their order
+namespace core::ui::notice {
+void PostAnywhere(const core::lang::Str &text, const core::lang::Str *) { g_did += std::string("told: ") + text.english; }
+} // namespace core::ui::notice
 namespace core::options::setting_rows {
 std::vector<int> g_none;
 void Clear() {}
@@ -185,6 +191,7 @@ std::string City() { return g_city; }
 std::string Last() { return g_last; }
 void Texts(co::SaveTexts *t)
 {
+    g_painter.Fault(); // asked for while the window opens
     t->title[0] = "Saving adventure";
     t->title[1] = "Loading adventure";
     t->title[2] = "Delete a file";
@@ -216,6 +223,14 @@ bool RefusedLoad(std::string *why)
 const sh::SaveGame kSaveR(kPause, &Folder, &City, &Last, &Texts, &Confirm, core::options::save_files::ExtraLetters{},
                          co::Font::Disabled,
                          &Frame, nullptr, nullptr, nullptr, nullptr, nullptr, &RefusedLoad);
+
+// What a detour of the game layer comes to: the game's own dialog, a word to the player.
+std::string Did(co::SaveMode mode)
+{
+    g_did.clear();
+    sh::OpenOr(mode, [] { g_did += "theirs. "; });
+    return g_did;
+}
 
 // The export (a game with files of another extension): Big.svx went past the counts, the others can be exported; the
 // bytes are the file's name; the game's question answers g_askYes.
@@ -815,9 +830,31 @@ void InputMethod()
 
 } // namespace
 
-int main()
+const char *const kTold = "theirs. told: Can't open now: please restart the game.";
+
+// The window's first error comes while it opens (a process of its own: an error switches the window off for the rest of
+// the run). 0: that same key press opened the game's own dialog and told the player.
+int FirstErrorWhileOpening()
+{
+    core::diag::InstallExceptionLog();
+    sh::RegisterSettings();
+    oh::Attach(kOptions);
+    sh::Attach(kSaveX);
+    g_fault = true;
+    const std::string first = Did(co::SaveMode::Load);
+    g_fault = false;
+    return first != kTold ? 1 : sh::IsOpen() || g_capture ? 2 : sh::Available() ? 3 : Did(co::SaveMode::Delete) != kTold ? 4 : 0;
+}
+
+int main(int argc, char **argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0); // every line out before a crash
+    if (argc > 1) {
+        return FirstErrorWhileOpening();
+    }
+    const std::string self = std::string("\"") + argv[0] + "\"";
+    Check(_spawnl(_P_WAIT, argv[0], self.c_str(), "opening", nullptr) == 0,
+          "an error while it opens: the game's own dialog, then the word, at once");
     CreateDirectoryA("test_save_host_tmp", nullptr);
     Touch("Athens.sav", 30);
     Touch("Sparta.sav", 5);
@@ -833,6 +870,7 @@ int main()
     Check(!sh::AttachWhen(false, kSave) && !sh::Available() && !sh::Open(co::SaveMode::Load) &&
               !sh::Open(co::SaveMode::Save) && !sh::Open(co::SaveMode::Delete),
           "not every function hooked: none opens our window");
+    Check(Did(co::SaveMode::Load) == "theirs. ", "... and the game's own dialogs open without a word");
     Check(sh::AttachWhen(true, kSave) && sh::Available(), "all hooked: available");
 
     // The preview's date as the games' top panels write it.
@@ -1262,7 +1300,7 @@ int main()
         DeleteFileA((std::string(kDir) + f).c_str());
     }
     sh::Attach(kSave);
-    sh::Open(co::SaveMode::Delete); // open again for the error below
+    Check(Did(co::SaveMode::Delete).empty() && sh::IsOpen(), "ours opens: not the game's own dialog, no word"); // open for the error below
 
     // An error while drawing: closed, and the game's own dialog from then on.
     g_fault = true;
@@ -1270,6 +1308,13 @@ int main()
     g_fault = false;
     Check(!sh::IsOpen() && !g_capture, "an error while drawing closes the window");
     Check(!sh::Open(co::SaveMode::Load) && !sh::Available(), "... and it is not available any more");
+    Check(Did(co::SaveMode::Load) == "theirs. ", "... no word where the game's own dialog lists every save");
+    sh::Attach(kSaveX);
+    const std::string told = kTold;
+    Check(Did(co::SaveMode::Load) == told && Did(co::SaveMode::Load) == told && Did(co::SaveMode::Delete) == told,
+          "... where it does not: told each time, once that dialog is open");
+    Check(Did(co::SaveMode::Save) == "theirs. ", "... but not for Save, which works there");
+    sh::Attach(kSave);
     Check(g_modal->text->wanted() == core::input::ime::Wanted::Never, "... nor its box for an input method");
 
     for (const char *f : {"Athens.sav", "Troy.sav"}) {

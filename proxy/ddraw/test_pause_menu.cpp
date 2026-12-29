@@ -151,9 +151,12 @@ bool LogHas(const char *text)
     return all.find(text) != std::string::npos;
 }
 
+const core::lang::Str kCant{"menu.replay_cant", "Can't replay this mission"};
+const core::lang::Str kNoCity{"menu.replay_missing_city", "Its city is missing."};
+
 void ReplayMap()
 {
-    const rm::ReplayGame game("test", &Look, &ShowBox, &Question, &Go);
+    const rm::ReplayGame game("test", kCant, &Look, &ShowBox, &Question, &Go);
     const auto ask = [&](const rm::Answer &a, bool yes, bool fromPause) {
         g_answer = a;
         g_yes = yes;
@@ -177,16 +180,15 @@ void ReplayMap()
     Check(rm::Answer::MissingFile("Caf\xe9.pak", "\xc9tapes").Text().Whole() ==
               "The file \"Caf\xc3\xa9.pak\" is missing from the \xc3\x89tapes folder.",
           "replay: a file's name with accents: UTF-8 in the sentence");
-    ask(rm::Answer::MissingCity(), true, true);
+    ask(rm::Answer::MissingCity(kNoCity), true, true);
     Check(g_order == "look box " && pm::IsOpen() &&
-              g_said == "Can't replay this mission|This mission starts with your city from an earlier mission, but its "
-                        "save is missing.",
+              g_said == "Can't replay this mission|Its city is missing.",
           "replay: the earlier city missing; from the pause menu: it is there again");
     ask(rm::Answer::Other(core::lang::Str{"t.reason", "A reason."}), true, false);
     Check(g_said == "Can't replay this mission|A reason.", "replay: a reason of the game layer's");
     pm::Close("test");
     g_order.clear();
-    rm::Ask(rm::ReplayGame("test", nullptr, &ShowBox, &Question, &Go), false);
+    rm::Ask(rm::ReplayGame("test", kCant, nullptr, &ShowBox, &Question, &Go), false);
     Check(g_order == "question replay ", "replay: a game without a check: asked at once");
     Check(rm::Answer::Yes().Text().Whole().empty() && co::NamedText::Shown("&[a]{b}^@#c_d.pak") == "abc d.pak",
           "replay: a name as the games draw it: without the signs they cannot, '_' a space");
@@ -278,7 +280,7 @@ void Names()
     // In another language: the box in it, the log in English; the language is asked for when the text is shown.
     {
         const co::NamedText named(sentence, "Caf\xe9_1"), plain(core::lang::Str{"t.plain", "Plain."});
-        const rm::Answer city = rm::Answer::MissingCity();
+        const rm::Answer city = rm::Answer::MissingCity(kNoCity);
         core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
             return std::strcmp(s.key, "t.plain") == 0 ? "Gewoon." : "Niet: {0}";
         });
@@ -288,7 +290,7 @@ void Names()
         Check(box == "Niet: Caf\xc3\xa9 1" && cut == "Niet: Caf..." && other == "Gewoon." && missing == "Niet: {0}",
               "another language: the sentence in it, also when it was chosen before");
         Check(logged == "The game can't read the file \"Caf\xc3\xa9_1.pak\". It may be damaged." && loggedPlain == "Plain." &&
-                  loggedCity == co::menu_text::kReplayMissingCity.english,
+                  loggedCity == kNoCity.english,
               "another language: ... the log in English");
     }
     Check(co::NamedText(sentence, "Caf\xe9").Whole() == "The game can't read the file \"Caf\xc3\xa9.pak\". It may be damaged.",

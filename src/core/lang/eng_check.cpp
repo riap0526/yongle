@@ -2,6 +2,7 @@
 #include "core/lang/eng_check.h"
 
 #include "core/lang/cjk/utf8.h"
+#include "core/lang/print_code.h"
 
 #include <algorithm>
 #include <cctype>
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include <string_view>
 
 namespace core::lang {
 namespace {
@@ -65,7 +67,7 @@ bool GroupFits(const std::string &file, uint32_t offset, uint32_t count)
 }
 
 // The length of the text at *at without the control characters before it; *at goes on to the next one. As the game counts: a zero
-// after a control character ends no text.
+// after a control character ends no text, also when a group starts at that zero.
 size_t LengthAt(const std::string &file, size_t *at)
 {
     const auto control = [&file](size_t i) { return static_cast<unsigned char>(file[i]) < 0x20; };
@@ -74,11 +76,51 @@ size_t LengthAt(const std::string &file, size_t *at)
         ++start;
     }
     size_t end = start;
-    while (end < file.size() && !(file[end] == '\0' && (end == *at || file[end - 1] == '\0' || !control(end - 1)))) {
+    while (end < file.size() && !(file[end] == '\0' && (end == kTextIndexEnd || file[end - 1] == '\0' || !control(end - 1)))) {
         ++end;
     }
     *at = end + 1;
     return end - start;
+}
+
+// The text at *at as sprintf reads it: up to its first zero. *at goes on as with LengthAt.
+std::string_view TextAt(const std::string &file, size_t *at)
+{
+    const size_t bytes = LengthAt(file, at);
+    const std::string_view text = std::string_view(file).substr(std::min(*at - 1 - bytes, file.size()), bytes);
+    return text.substr(0, text.find('\0'));
+}
+
+struct Values {
+    std::string kinds; // what each code takes: s a text, S a wide one, f a fraction, d anything else (a number of 4 bytes)
+    std::string codes; // as they are written, for the log
+    bool loose = false; // a '%' that is no code
+    bool wide = false;  // a code asks for more characters than kWidest
+};
+constexpr int kWidest = 20; // the game's buffers have no room for "%999d", and nobody checks
+
+Values ValuesOf(std::string_view text)
+{
+    Values v;
+    for (size_t at = text.find('%'); at != std::string_view::npos; at = text.find('%', at)) {
+        const size_t n = PrintCode(text, at);
+        const std::string_view code = text.substr(at, n);
+        if (n == 0) {
+            v.loose = true;
+        }
+        else if (code != "%%") {
+            const char last = code.back();
+            v.kinds += last == 's' && code.find('l') != std::string_view::npos ? 'S' : last == 's' || last == 'f' ? last : 'd';
+            v.codes.append(v.codes.empty() ? "" : " ").append(code);
+            int number = 0;
+            for (const char c : code) {
+                number = c >= '0' && c <= '9' ? std::min(number * 10 + (c - '0'), 1000) : 0;
+                v.wide = v.wide || number > kWidest;
+            }
+        }
+        at += std::max<size_t>(n, 1);
+    }
+    return v;
 }
 
 std::string Lower(std::string s)
@@ -120,6 +162,33 @@ Verdict CheckText(const std::string &lang, const std::string &english)
         }
     }
     return Verdict{true, {}, {}};
+}
+
+Verdict CheckCodes(const std::string &lang, const std::string &english)
+{
+    std::string first;
+    int wrong = 0;
+    for (int g = 0; g < kTextGroups; ++g) {
+        const size_t entry = kTextIndex + 8 * static_cast<size_t>(g);
+        size_t at = kTextIndexEnd + U32(lang, entry), there = kTextIndexEnd + U32(english, entry);
+        for (uint32_t i = 0, count = U32(english, entry + 4); i < count; ++i) {
+            const Values t = ValuesOf(TextAt(lang, &at)), e = ValuesOf(TextAt(english, &there));
+            const bool loose = t.loose && !e.loose, wide = t.wide && !e.wide;
+            if (e.kinds.empty() || (t.kinds == e.kinds && !loose && !wide)) {
+                continue;
+            }
+            if (wrong++ == 0) {
+                first = "the text " + std::to_string(g) + "." + std::to_string(i) + " has " +
+                        (loose  ? "a % that is no code; a percent sign is %% in it"
+                         : wide ? "a code with a number over " + std::to_string(kWidest)
+                                : (t.codes.empty() ? "no codes" : t.codes) + ", the English text " + e.codes);
+            }
+        }
+    }
+    if (wrong == 0) {
+        return Verdict{true, {}, {}};
+    }
+    return Verdict{false, first + (wrong > 1 ? " (and " + std::to_string(wrong - 1) + " more)" : ""), {}};
 }
 
 Verdict CheckRoom(const std::string &lang, const std::string &english, const text_room::Rooms &rooms, bool editor)

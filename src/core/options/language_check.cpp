@@ -333,6 +333,9 @@ check::GameFileFound GameFileIn(const std::string &folder, const core::lang::Gam
     switch (file.kind) {
     case core::lang::FileKind::Text:
         out.verdict = core::lang::CheckText(lang, english);
+        if (out.verdict.ok) {
+            out.verdict = core::lang::CheckCodes(lang, english);
+        }
         if (out.verdict.ok && g_files->rooms) {
             const char *const editor = g_files->rooms->editorFile;
             out.verdict = core::lang::CheckRoom(lang, english, *g_files->rooms, editor && _stricmp(file.name, editor) == 0);

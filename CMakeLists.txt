@@ -576,7 +576,7 @@ target_link_options(test_pause_menu PRIVATE -static)
 add_executable(test_options_host proxy/ddraw/test_options_host.cpp src/core/options/options_host.cpp
     src/core/options/window.cpp src/core/options/menu.cpp src/core/options/pause_menu.cpp src/core/options/menu_text.cpp
     ${SAVE_HOST_SOURCES}
-    src/core/ui/hotkey.cpp src/core/diag/guard.cpp src/core/log.cpp)
+    src/core/ui/notice_text.cpp src/core/ui/hotkey.cpp src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(test_options_host PRIVATE src)
 target_link_options(test_options_host PRIVATE -static)
 
@@ -585,7 +585,7 @@ target_link_options(test_options_host PRIVATE -static)
 add_executable(test_save_host proxy/ddraw/test_save_host.cpp src/core/options/options_host.cpp
     src/core/options/window.cpp src/core/options/menu.cpp src/core/options/pause_menu.cpp src/core/options/menu_text.cpp
     ${SAVE_HOST_SOURCES}
-    src/core/ui/hotkey.cpp src/core/diag/guard.cpp src/core/log.cpp)
+    src/core/ui/notice_text.cpp src/core/ui/hotkey.cpp src/core/diag/guard.cpp src/core/log.cpp)
 target_include_directories(test_save_host PRIVATE src)
 target_link_options(test_save_host PRIVATE -static)
 

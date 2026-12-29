@@ -216,7 +216,8 @@ For more information, please refer to <http://unlicense.org/>
 ## stb_image's zlib decoder (the copy of stb_image 2.30 included in SDL 3.4.18)
 
 - Source: `src/video/stb_image.h` of SDL 3.4.18 (https://github.com/libsdl-org/SDL, release-3.4.18), unchanged; only
-  its zlib decoder is compiled, used to read Emperor's saves for the save window's preview
+  its zlib decoder is compiled, used to read Emperor's saves for the save window's preview, and to check that a
+  save in the game's own format is complete
 - License: public domain (Unlicense) or MIT, at the user's choice. The MIT alternative, from the end of the file:
 
 ```
@@ -241,8 +242,9 @@ SOFTWARE.
 ## Julius
 
 Files `third_party/julius/src/core/zip.c` and `zip.h` are taken from Julius (https://github.com/bvschaik/julius,
-commit 34d1ecd54befb845c0139b371fa8a0438210dac1); used to read Zeus's saves for the save window's preview, and (with
-this project's `zip_fast.c`, which uses `zip.c`'s bit writer and tables) to write Zeus's autosaves faster.
+commit 34d1ecd54befb845c0139b371fa8a0438210dac1); used to read Zeus's saves, for the save window's preview too, and
+(with this project's `zip_fast.c`, which uses `zip.c`'s bit writer and tables) to write Zeus's autosaves faster, and
+to write and read what the `.svx` saves of both games add to the game's own data.
 Copyright (C) the Julius contributors. Licensed under the GNU Affero General Public License v3.0, the same license as
 this project (full text in `LICENSE`).
 

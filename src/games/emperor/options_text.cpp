@@ -82,6 +82,25 @@ const Str kMainMenuMultiplayerTitle{"menu.main_menu_multiplayer_title", "Multipl
 const Str kMainMenuMultiplayerText{"menu.main_menu_multiplayer_text",
     "Multiplayer games are currently not supported with Yongle."};
 
+const Str kReplayCant{"menu.replay_cant", "Can't replay this mission"};
+const Str kReplayMissingCity{"menu.replay_missing_city",
+    "This mission starts with your city from an earlier mission, but its save is missing."};
+const Str kMissionCant{"menu.mission_cant", "Can't start this mission"};
+const Str kMissionMissingCity{"menu.mission_missing_city",
+    "This mission starts with your city from an earlier mission, but its save is missing.\n"
+    "Load a save or autosave from before you won that mission, and win it again."};
+const Str kMissionDamagedCity{"menu.mission_damaged_city",
+    "This mission starts with your city from an earlier mission, but its save is damaged.\n"
+    "Load a save or autosave from before you won that mission, and win it again."};
+const Str kCityNotKeptTitle{"menu.city_not_kept_title", "Couldn't save this city for a later mission"};
+const Str kCityNotKept{"menu.city_not_kept",
+    "A later mission may start with this city. Your own saves are fine.\n"
+    "Load a save or autosave from before you won, and win this mission again."};
+const Str kCityNotKeptRestart{"menu.city_not_kept_restart",
+    "A later mission may start with this city. Your earlier saves are fine,\n"
+    "but saving won't work until you restart the game.\n"
+    "After that, load a save or autosave from before you won, and win this mission again."};
+
 void Register()
 {
     core::options::option_text::SetGameTexts(kTexts, static_cast<int>(sizeof(kTexts) / sizeof(kTexts[0])));

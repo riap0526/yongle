@@ -18,6 +18,7 @@
 #include "games/emperor/game_menu.h"
 #include "games/emperor/notice.h"
 #include "games/emperor/options_original.h"
+#include "games/emperor/options_text.h"
 #include "games/emperor/options_window.h"
 #include "games/emperor/save_svx.h"
 #include "games/emperor/site.h"
@@ -335,8 +336,8 @@ void AfterBriefing()
 {
     emperor::save_svx::RefusedSave r;
     if (emperor::save_svx::TakeNoCity(&r)) {
-        g_noCity = {!r.why                                      ? &co::menu_text::kMissionMissingCity
-                    : r.why == &core::ui::notice::kSaveDamaged ? &co::menu_text::kMissionDamagedCity
+        g_noCity = {!r.why                                      ? &options_text::kMissionMissingCity
+                    : r.why == &core::ui::notice::kSaveDamaged ? &options_text::kMissionDamagedCity
                                                                : r.why,
                     r.why, {}, false};
         g_noCity.drawn.Start();
@@ -352,7 +353,7 @@ void AfterBriefing()
     const auto now = std::exchange(g_noCity, {});
     core_log("save window: %s: %s", now.load ? "a save was not read" : "a mission did not start",
              tell ? "the reason in the game's box" : "no box");
-    if (tell && Tell(now.load ? Reason{kLoadTitle, now.text} : Reason{0, now.text, &co::menu_text::kMissionCant})) {
+    if (tell && Tell(now.load ? Reason{kLoadTitle, now.text} : Reason{0, now.text, &options_text::kMissionCant})) {
         return;
     }
     if (tell) {
@@ -401,10 +402,10 @@ void AfterWin()
     if (!g_notKept.drawn.Ready()) {
         return;
     }
-    const core::lang::Str *text = g_notKept.restart ? &co::menu_text::kCityNotKeptRestart : &co::menu_text::kCityNotKept;
+    const core::lang::Str *text = g_notKept.restart ? &options_text::kCityNotKeptRestart : &options_text::kCityNotKept;
     g_notKept = {};
     core_log("save window: the city was not kept for a later mission: the game's box over screen 0x%02x", screen);
-    if (!Tell(Reason{0, text, &co::menu_text::kCityNotKeptTitle})) {
+    if (!Tell(Reason{0, text, &options_text::kCityNotKeptTitle})) {
         *kScreen = screen;
         *kRedraw = 1;
         core_log("save window: the box could not be shown: a notice");
@@ -419,23 +420,17 @@ bool Frame(core::options::options_host::GameFrame *out)
 
 void __cdecl Load_detour()
 {
-    if (!sh::Open(co::SaveMode::Load)) {
-        Original(o_Load, kLoad)();
-    }
+    sh::OpenOr(co::SaveMode::Load, Original(o_Load, kLoad));
 }
 
 void __cdecl Save_detour()
 {
-    if (!sh::Open(co::SaveMode::Save)) {
-        Original(o_Save, kSave)();
-    }
+    sh::OpenOr(co::SaveMode::Save, Original(o_Save, kSave));
 }
 
 void __cdecl Delete_detour()
 {
-    if (!sh::Open(co::SaveMode::Delete)) {
-        Original(o_Delete, kDelete)();
-    }
+    sh::OpenOr(co::SaveMode::Delete, Original(o_Delete, kDelete));
 }
 
 

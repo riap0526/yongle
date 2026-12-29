@@ -450,6 +450,9 @@ const char *FileOf(const Prepared &p, int i)
             v = f.kind == FileKind::Text       ? CheckText(lang, english)
                 : f.kind == FileKind::Messages ? CheckMessages(lang, english)
                                                : CheckKeyed(lang, english);
+            if (v.ok && f.kind == FileKind::Text) {
+                v = CheckCodes(lang, english);
+            }
             if (v.ok && f.kind == FileKind::Text && p.rooms) {
                 v = CheckRoom(lang, english, *p.rooms, p.rooms->editorFile && SameText(f.name, p.rooms->editorFile));
             }

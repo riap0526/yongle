@@ -2,7 +2,7 @@
 
 A language pack translates *Emperor: Rise of the Middle Kingdom*, and Yongle's own windows and messages, into another language. Anyone can make one: it is a folder with text files, and you don't need to program. You can start with a few lines. Whatever a pack doesn't translate stays in English.
 
-You need the English edition of the game, Yongle and a text editor that saves UTF-8, such as Notepad. For most of the game's own text, you also need a program that can open and save the game's `.eng` files (see the table below).
+You need the English edition of the game, Yongle and a text editor that saves UTF-8, such as Notepad. For most of the game's own text, you also need [ENGConverter](#translating-the-eng-files-with-engconverter), a free program that other people made.
 
 ## What a pack can translate
 
@@ -11,15 +11,16 @@ The text in the game comes from several files. This table shows where to find th
 | What you translate | Where the English is | What to open it with | Your file in the pack |
 |---|---|---|---|
 | Yongle's own text: its Options window, Pause menu and messages | `common.txt` and `game.txt` in the `check` folder of your pack (Yongle makes them for you) | Notepad | `common.txt` and `game.txt` |
-| Menus, buttons, and the names of buildings, goods and cities | `EmperorText.eng` | another program (see below) | a translated copy of `EmperorText.eng` |
-| Messages, the help, and the text of the main campaigns | `EmperorMM.eng` | another program (see below) | a translated copy of `EmperorMM.eng` |
+| Menus, buttons, and the names of buildings, goods and cities | `EmperorText.eng` | [ENGConverter](#translating-the-eng-files-with-engconverter), then Notepad | a translated copy of `EmperorText.eng` |
+| Messages, the help, and the text of the main campaigns | `EmperorMM.eng` | [ENGConverter](#translating-the-eng-files-with-engconverter), then Notepad | a translated copy of `EmperorMM.eng` |
 | What heroes and other cities write to you | `Model\EmperorEventmsg.txt` | Notepad | a translated copy of it, also in a folder called `Model` |
 
 The files in the last column go in your language's folder, for example `languages\nl` next to `Emperor.exe`. The files of the game are in the game's folder: `EmperorText.eng` and `EmperorMM.eng` are next to `Emperor.exe`, and `Model` is a folder there. Don't change them there: work on copies in your pack.
 
 **For now, translating the game's own text is harder than translating Yongle's own text:**
 
-- Yongle can't write out the English of the `.eng` files. They are in a format of the game's own, so you can't edit them in Notepad either. You need another program that can open and save them. We can't recommend one yet.
+- Yongle can't show you the English of the `.eng` files yet, and Notepad can't open them properly. If you want to start now, use [ENGConverter](#translating-the-eng-files-with-engconverter). It turns an `.eng` file into a file that you can edit in Notepad, and back.
+- ENGConverter can't write Chinese, Japanese or Korean in the way that Yongle needs (UTF-8). For these languages, we can't recommend a program for the `.eng` files yet. You can start with Yongle's own text.
 - Only Yongle's own text can be translated line by line. For the game's own text, your pack needs a copy of the whole file, with your translations in it.
 - If there is a problem with one text, for example because it has more letters than the game has room for, the game doesn't use that copy at all. `report.txt` says why.
 
@@ -33,7 +34,7 @@ A pack can only contain text and fonts for now. It can't change the speech or th
 
 1. **Make a pack and try one translated line in the game**: [Your first line](#your-first-line). For Chinese, Japanese or Korean, the pack also needs [fonts](#fonts-for-chinese-japanese-and-korean).
 2. **Translate Yongle's own text.** Yongle writes its English lines to two files in the `check` folder of your pack. Copy them and fill in the translations: [Going on from there](#going-on-from-there).
-3. **Translate the game's own text.** Copy the game's files from the table above into your pack, and translate the text in the copies: [The game's own files](#the-games-own-files). If you prefer, do this part before you translate Yongle's own text.
+3. **Translate the game's own text.** Make translated copies of the game's files from the table above, and put them in your pack: [The game's own files](#the-games-own-files). If you prefer, do this part before you translate Yongle's own text.
 4. **Check your work.** See whether everything [fits](#making-it-fit), and read `report.txt` again. It also says whether the game uses your copies of its files.
 5. **Share the pack**: [Before you share it](#before-you-share-it).
 
@@ -100,6 +101,8 @@ Because of the line `check = on`, Yongle checks the pack each time it loads it, 
 - `common.txt` and `game.txt` have every line there is, each with its English above it. What you have translated so far is filled in.
 
 If the game is in a folder that programs can't write to, such as Program Files, Yongle puts these files in `Documents\My Games\Yongle\language_check`.
+
+Before you replace a file that you have already worked on, make Yongle read your files again, as described below. Yongle writes the files in the `check` folder when it reads yours, so anything that you translated after that is not in them, and you would lose it. Then read the new `report.txt`. If it lists lines that are not in the right form, or lines that were not read, those translations are not in the `check` folder either. Correct the lines in your own file and make Yongle read your files again. The files in the `check` folder never have the notes that you wrote yourself, on lines that start with `#`, so keep a copy of your notes.
 
 This is a good way to work:
 
@@ -169,20 +172,46 @@ Players can use a Windows input method, for example a Chinese one, when they nam
 
 ## The game's own files
 
-Copy these files from the game's folder to your language's folder, and translate the text in the copies. Keep their names. You can leave any of them out.
+Your pack can have translated copies of these files from the game's folder. Keep their names. You can leave any of them out.
 
-| Copy this file | To this place in your language's folder | Translate it with |
+| The game's file | Where your copy goes in your language's folder | Translate it with |
 |---|---|---|
-| `EmperorText.eng` | `EmperorText.eng` | a program that can open and save `.eng` files |
-| `EmperorMM.eng` | `EmperorMM.eng` | a program that can open and save `.eng` files |
-| `Model\EmperorEventmsg.txt` | `Model\EmperorEventmsg.txt` (make the folder `Model` first) | Notepad: change only the text between the quotation marks, and don't use `"` or `\` in it. Save it as ANSI (Windows-1252), or as UTF-8 if your pack has fonts |
+| `EmperorText.eng` | `EmperorText.eng` | [ENGConverter](#translating-the-eng-files-with-engconverter), then Notepad |
+| `EmperorMM.eng` | `EmperorMM.eng` | [ENGConverter](#translating-the-eng-files-with-engconverter), then Notepad |
+| `Model\EmperorEventmsg.txt` | `Model\EmperorEventmsg.txt` (make the folder `Model` first, and copy the file into it) | Notepad: change only the text between the quotation marks, and don't use `"` or `\` in it. Save it as ANSI (Windows-1252), or as UTF-8 if your pack has fonts |
 
 In the next version, we plan to let Yongle write out the English of these files for you, one line for each text, as in `common.txt`.
 
 - Start from the files of the English edition. Yongle only uses a file that has the same groups with the same number of texts. If something doesn't match, or if a text is too long for its place in the game, that whole file stays in English and the report says why.
+- **`%d` and `%s`** are places where the game puts a number or a word. If an English text has any of these, your text needs the same ones in the same order. If they don't match in one text, that whole file is not used, and `report.txt` says which text is wrong.
 - If the pack has its own fonts, save the text in these files in UTF-8. Otherwise, save it in Windows-1252, not in UTF-8. (Notepad on a Western European Windows calls it ANSI.)
-- The original game needs some of the texts in English, for example because it uses them as file names. You don't need to translate these: even if your pack changes them, Yongle uses the English ones. Players can see a few of them: the title of the game's window, the name a new player starts with, and the file names of the autosaves. In `EmperorText.eng`, the texts that stay in English are numbers 0, 5, 7 and 10 to 16 in group 9, all of groups 53 and 95, text 0 in group 96, and text 21 in group 197. Each text has two numbers: the number of its group, and its own number in that group. Both are counted from 0. The report lists the ones your pack changed.
+- The original game needs some of the texts in English, for example because it uses them as file names. You don't need to translate these: even if your pack changes them, Yongle uses the English ones. You can share the file with these texts in English. Players can see a few of them: the title of the game's window, the name a new player starts with, and the file names of the autosaves. In `EmperorText.eng`, the texts that stay in English are numbers 0, 5, 7 and 10 to 16 in group 9, all of groups 53 and 95, text 0 in group 96, and text 21 in group 197. Each text has two numbers: the number of its group (`<group id="9">` in ENGConverter's file), and its own number in that group (`<string id="0">`). The report lists the ones your pack changed.
 - When a player wins a mission, its name, its campaign and the city are saved in the list of high scores (View High Scores), in the language that the player was using. They stay in that language when the player chooses another one. If your pack has its own fonts, these names can't be read while the game is in English.
+
+### Translating the `.eng` files with ENGConverter
+
+[ENGConverter 0.5.1](https://github.com/bvschaik/citybuilding-tools/releases/tag/engconverter-v0.5.1) is a free Windows program. We didn't make it. You don't need to install it, but it has no digital signature, so Windows may warn you when you start it. We converted both `.eng` files to `.xml` and back with it, and all the texts were right, including the ones that we had changed. We haven't tried the result in the game yet. The game's own files stay as they are, because your copy is only in your pack: if something is wrong with it, change the language back to English.
+
+1. Download `engconverter-0.5.1.exe` from the page above and start it.
+2. Under **ENG to XML**, choose `EmperorText.eng` in the game's folder as the ENG file. (ENGConverter only reads it.) As the XML file, choose a new file outside the game's folder, for example `EmperorText.xml` on your desktop. Leave **Encoding** on **Windows-1252 - Default** and click **Convert**. When it is done, it says "Conversion OK".
+3. Open `EmperorText.xml` in Notepad. Each text has a line like the first one here. Only change the words between `>` and `<`, as in the second one:
+
+   ```xml
+   <string id="0">File</string>
+   <string id="0">Bestand</string>
+   ```
+
+   Don't delete any lines, and don't change the numbers. Save this `.xml` file as UTF-8. (In Notepad, use "Save as" and choose it next to "Encoding".) In the next step, ENGConverter writes the `.eng` file in Windows-1252 for you.
+4. Under **XML to ENG**, choose your `EmperorText.xml`, and leave **Encoding** as it is. As the ENG file, choose `EmperorText.eng` in your language's folder, not in the game's folder. Click **Convert**.
+5. In the game, make Yongle read your files again, as in [Going on from there](#going-on-from-there). `report.txt` says whether the game uses your file.
+
+Do the same with `EmperorMM.eng`. There, the texts are the title, the subtitle and the content of each message. For example, in `<title x="0" y="10">About Emperor</title>`, only change `About Emperor`.
+
+Some characters in these files have a special meaning. Leave them in your translation:
+
+- **`&amp;`** is the sign `&`, and **`&lt;`** is the sign `<`.
+- **`@P` and `@L`** in a message start a new paragraph and a new line. Also keep other codes with `@` and a capital letter, such as `@H` or `@G108`.
+- **`@` with a number** makes a link to another message, for example `@101tower~`. Translate the word, and keep the `@101` before it, and the `~` after it if there is one. Some links have `&amp;` in place of a space, for example `@8market&amp;square`. If your words for such a link have a space, write `&amp;` there too.
 
 ## Before you share it
 

@@ -286,7 +286,7 @@ void RegisterSettings()
     const int interval = core::settings::Register(Item{
         "gameplay", "autosave_interval", "Autosave: how often",
         "How often the game saves your city by itself, while the game's own Autosave option is on. The save at the "
-        "start of a mission is not changed.",
+        "start of {a_mission} is not changed.",
         Type::Choice, "6", Effect::Live, true, true, 0, 0, 0, nullptr, kIntervals, kIntervalLabels, 5});
     core::settings::OnChange(interval, [](int, const char *v, bool initial) {
         const int n = std::atoi(v);
@@ -301,7 +301,7 @@ void RegisterSettings()
     const int count = core::settings::Register(Item{
         "gameplay", "autosave_count", "Autosave: how many",
         "How many autosaves are kept, numbered: _1 is always the newest, _2 the one before it, and so on; the oldest "
-        "one past this number is deleted. The save at the start of a mission keeps its own name, with -old1, -old2 "
+        "one past this number is deleted. The save at the start of {a_mission} keeps its own name, with -old1, -old2 "
         "and so on.",
         Type::Int, "5", Effect::Live, true, true, kMinCount, kMaxCount, 1, nullptr, nullptr, nullptr, 0});
     core::settings::OnChange(count, [](int, const char *v, bool initial) {

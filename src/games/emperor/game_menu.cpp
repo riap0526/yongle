@@ -260,7 +260,7 @@ void Replay(bool fromPause)
 {
     // "Do you wish to leave the current game?"
     core::options::replay::Ask(
-        core::options::replay::ReplayGame("game menu", g_replayCheck, &NamedBox,
+        core::options::replay::ReplayGame("game menu", options_text::kReplayCant, g_replayCheck, &NamedBox,
                                           [] { return Confirm(Tr(ot::kMenuReplayMap), Words(5, 129)); }, &ReplayNow),
         fromPause);
 }

@@ -3,6 +3,7 @@
 // functions are fakes with the original's calling conventions that read and write as it does.
 //   test_replay [<the game's folder>]   with it, the player's own campaigns and city maps are looked at too (read only)
 #include "games/emperor/autosave.h"
+#include "games/emperor/options_text.h"
 #include "games/emperor/campaign_file.h"
 #include "games/emperor/deterministic.h"
 #include "games/emperor/game_load.h"
@@ -853,12 +854,12 @@ std::string English(const core::lang::Str &s)
 
 bool Said(const std::string &text)
 {
-    return g_messages.size() == 1 && g_messages[0] == English(mt::kReplayCant) + "|" + text;
+    return g_messages.size() == 1 && g_messages[0] == English(emperor::options_text::kReplayCant) + "|" + text;
 }
 
 const std::string &MissingCity()
 {
-    static const std::string s = English(mt::kReplayMissingCity);
+    static const std::string s = English(emperor::options_text::kReplayMissingCity);
     return s;
 }
 

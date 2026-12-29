@@ -639,6 +639,12 @@ void Job()
               ReadText(nl + "check\\common.old2.txt") == changed,
           "job: a second one is kept as well");
     WriteText(nl + "common.txt", Common());
+    WriteText(base + "Edit.eng", MakeText({{"Found %d"}}));
+    WriteText(nl + "Edit.eng", MakeText({{"%s"}}));
+    Setup(game, base, "nl", "en-US", g_letterTable);
+    lc::RunForTest(real, look);
+    Check(Has(ReadText(nl + "check\\report.txt"), "Edit.eng: NOT USED, the English one is: the text 0.0 has %s, the English text %d."),
+          "job: a whole file with a code of another kind: the report says which text");
 
     Setup(game, base, "fr", "en-US", g_letterTable);
     lc::RunForTest(real, look);

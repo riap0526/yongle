@@ -17,8 +17,8 @@
 // hotkeys; the screenshot and report keys on a function key still work (core::ui::SetTypingCapture).
 //
 // Failure: opening, input, drawing and the hand-over run under the guard "save window (core/options/save_host)";
-// when it trips the window closes, the screen is drawn again and Open returns false from then on (the game layer then
-// calls the game's own dialog). The preview has a guard of its own (core/options/save_preview_loader): when it trips,
+// when it trips the window closes, the screen is drawn again and Open returns false from then on (OpenOr then calls the
+// game's own dialog and tells the player to restart). The preview has a guard of its own (core/options/save_preview_loader): when it trips,
 // only the preview is gone. So has the export ("save window's export"): when it trips, only the export button is gone.
 //
 // Export (ExportGame): Load's button for a file of the other extension; the export runs at the next game loop pass, as
@@ -171,6 +171,11 @@ std::string DateText(const std::string &month, int year, const std::string &befo
 
 // Game thread (the game's File menu function): opens the window. false: not available (call the game's dialog).
 bool Open(SaveMode mode);
+// The same for the game layer's detours: ours, or the game's own dialog (theirs). Once ours is off after an error, Load
+// and Delete tell the player to restart the game, as the game's dialog lists no file of the other extension: the
+// player's saves look gone. Told after theirs, when that dialog's screen is up: a text posted in the city would wait
+// until the player is back there. Not for Save, which still works: nobody should leave without saving.
+void OpenOr(SaveMode mode, void (*theirs)());
 // Before the game layer's pause menu item calls the File menu function: the window it opens goes back to the pause menu
 // when it is closed (Cancel) or a save is done (a load goes to the city).
 void FromPauseMenu();

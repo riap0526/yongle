@@ -46,6 +46,9 @@ typedef struct core_game_info {
     const char *exe_label_key;
     /* The lowest city screen the game layer can lay out, at most native_height. 0: native_height. */
     int min_height;
+    /* What the game calls one of its missions, with the article: "a mission", "an episode" ({a_mission} in the
+       settings' help, core/settings/settings.h). NULL: "a mission". */
+    const char *a_mission;
 } core_game_info;
 
 /* Provided by the game layer (src/games/<game>/game.cpp); only the entry point calls it. */

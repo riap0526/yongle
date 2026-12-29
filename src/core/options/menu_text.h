@@ -15,20 +15,14 @@ extern const core::lang::Str kPauseTitle, kPauseContinue, kPauseOptions;
 // The text of the confirmation before Replay map / Exit to main menu, for a game whose texts have none (Zeus; Emperor
 // uses its own text 5, 129, which says the same).
 extern const core::lang::Str kLeaveGame;
-// Replay map when the mission cannot be started again (core/options/replay): the box's title and its one line
-// (kReplayMissingFile: {0} the file, {1} its folder).
-extern const core::lang::Str kReplayCant, kReplayMissingFile, kReplayMissingCity;
+// Replay map when a file is missing (core/options/replay; {0} the file, {1} its folder). The box's title and the other
+// reason are the game layer's: a mission in one game is an episode in the other.
+extern const core::lang::Str kReplayMissingFile;
 // An adventure's or a campaign's file is there and cannot be read ({0}: its name without ".pak").
 extern const core::lang::Str kCampaignDamaged;
 
 // The red first line of the tooltips of a setting marked "*".
 extern const core::lang::Str kRestartTip;
-// A mission of a campaign does not start: the box's title, and its text when the file of the city it starts with is not
-// there or damaged (else why it cannot be read). '\n': the box's second line (both boxes here).
-extern const core::lang::Str kMissionCant, kMissionMissingCity, kMissionDamagedCity;
-// A mission was won and its city could not be written for a later one: the box's title and text; Restart: nor would it
-// be before the game is started again.
-extern const core::lang::Str kCityNotKeptTitle, kCityNotKept, kCityNotKeptRestart;
 
 // The game's Options menu and the main menu's button that open the window; the File menu's screenshot items.
 extern const core::lang::Str kMenuGeneral, kMenuVideo, kMenuAudio, kMainMenuOptions, kMenuHotkeys;

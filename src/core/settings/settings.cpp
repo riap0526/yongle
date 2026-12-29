@@ -341,8 +341,9 @@ const char *MovedValue(const char *section, const char *key, const char *value)
 }
 
 // A label or help text with the game's names filled in: {product} (e.g. Yongle), {ini} (e.g. emperor_engine.ini)
-// {native} (the game's own size, e.g. 1024x768) and {smallest} (the smallest city screen, e.g. 1024x720). The registrations keep plain literals with these words, so the
-// shared texts read right for every game and the text check still reads them.
+// {native} (the game's own size, e.g. 1024x768), {smallest} (the smallest city screen, e.g. 1024x720) and {a_mission} (as
+// the game calls it: "a mission", "an episode"). The registrations keep plain literals with these words, so the shared
+// texts read right for every game and the text check still reads them.
 std::string GameText(const char *text)
 {
     std::string s = text ? text : "";
@@ -353,7 +354,7 @@ std::string GameText(const char *text)
     const struct {
         const char *word, *value;
     } words[] = {{"{product}", game->product}, {"{ini}", game->ini_file_utf8}, {"{native}", native},
-                 {"{smallest}", smallest}};
+                 {"{smallest}", smallest}, {"{a_mission}", game->a_mission ? game->a_mission : "a mission"}};
     for (const auto &w : words) {
         for (size_t at = s.find(w.word); at != std::string::npos; at = s.find(w.word, at + std::strlen(w.value))) {
             s.replace(at, std::strlen(w.word), w.value);

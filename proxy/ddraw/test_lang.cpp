@@ -126,6 +126,59 @@ void Texts()
     Check(!CheckText(english, std::string(10, 'x')).ok, "text: an English file too short: not used");
 }
 
+// Group 1's text 1 in English and in the language, between others: why the file is not used, "" when it is.
+std::string Codes(const char *english, const char *text)
+{
+    const auto file = [](const char *t) { return MakeText({{"Pause", "100%"}, {"First", t, "Last"}, {}, {"%d of %d"}}); };
+    const Verdict v = CheckCodes(file(text), file(english));
+    return v.ok ? "" : v.why.empty() ? "?" : v.why;
+}
+
+void FormatCodes()
+{
+    Check(Codes("Look at %s", "Kijk naar %s").empty() && Codes("%d of %s", "%d van de %s").empty() && Codes("Found %d.", "%d.").empty(),
+          "codes: the same ones in other words");
+    Check(Codes("Look at %s", "Kijk naar %d") == "the text 1.1 has %d, the English text %s", "codes: a number for a text: the file is not used, the text named");
+    Check(Codes("Found %d", "%s") == "the text 1.1 has %s, the English text %d", "codes: a text for a number");
+    Check(Codes("%d of %s", "%s van %d") == "the text 1.1 has %s %d, the English text %d %s", "codes: the other order");
+    Check(Codes("%d of %s", "%d") == "the text 1.1 has %d, the English text %d %s", "codes: one missing");
+    Check(Codes("%s", "Niets") == "the text 1.1 has no codes, the English text %s", "codes: none left");
+    Check(Codes("Found %d", "%d %d") == "the text 1.1 has %d %d, the English text %d", "codes: one too many");
+    Check(Codes("Found %d", "%d %s") == "the text 1.1 has %d %s, the English text %d", "codes: a text too many");
+    Check(Codes("At %s, %d%% left", "Bij %s, %d over").empty() && Codes("At %s, %d left", "Bij %s, %d%% over").empty(),
+          "codes: \"%%\" is free, more or fewer");
+    Check(Codes("Look at %s", "Kijk naar %%s") == "the text 1.1 has no codes, the English text %s", "codes: \"%%s\" is no code");
+    Check(Codes("Found %d", "%5d").empty() && Codes("Found %d", "%u").empty() && Codes("Found %d", "%ld").empty() && Codes("%s", "%-20.10s").empty(),
+          "codes: what takes the same is the same, however it is written");
+    const std::string wide = "the text 1.1 has a code with a number over 20";
+    Check(Codes("%d of %d", "%99d%99d") == wide && Codes("%d", "%021d") == wide && Codes("%d", "%.4294967297d") == wide &&
+              Codes("%30d", "%30d").empty() && Codes("%d", "%20d").empty(),
+          "codes: ... but not one that asks for more characters than there is room for");
+    Check(!Codes("%s", "%ls").empty() && !Codes("%d", "%f").empty() && !Codes("%f", "%d").empty(), "codes: a wide text, a fraction: not the same");
+    const std::string loose = "the text 1.1 has a % that is no code; a percent sign is %% in it";
+    Check(Codes("Found %d", "%d%") == loose && Codes("Found %d", "%d% s") == loose && Codes("Found %d", "%d %n") == loose,
+          "codes: a '%' that is no code, at the end or before other letters, where values are put in");
+    Check(Codes("Full", "100%").empty() && Codes("25%", "25 % ").empty() && Codes("A map is needed", "%s is nodig").empty(),
+          "codes: a text without codes in English: anything (the game shows it as it is)");
+    Check(Codes("\x01%d gold", "\x01%s goud") == "the text 1.1 has %s, the English text %d" && Codes("\x01%d gold", "\x01%d goud").empty(),
+          "codes: after a control character");
+    const std::string english = MakeText({{"%d", "Game"}, {}, {"%s"}, {"Go", "%s"}});
+    Check(CheckCodes(english, english).ok && CheckCodes(MakeText({{"%s", "Spel"}, {}, {"%s"}, {"Ga", "%d"}}), english).why ==
+                                                 "the text 0.0 has %s, the English text %d (and 1 more)",
+          "codes: the first text and the last one of the file, and how many");
+    // The texts of the language's file stand elsewhere: found by its own index.
+    Check(CheckCodes(MakeText({{"%d", "Een veel langere tekst"}, {}, {"%s"}, {"Ga", "%s"}}), english).ok, "codes: other places in the file");
+    // A group that starts at the zero after a control character: the game goes on past that zero.
+    std::string inside = MakeText({{"Pauze\x01"}, {"", "%s", "x"}});
+    Put32(inside, 0x1c + 8, 6); // "Pauze", 1, 0: where its zero is
+    Check(CheckCodes(inside, MakeText({{"Pause"}, {"", "%s", "x"}})).ok, "codes: a group that starts at the end of a text");
+    // The game counts a text that ends in a control character and the next one as one, but as a format it is read to its first zero.
+    Check(CheckCodes(MakeText({{"A", "%d\n", "%d"}, {"B"}}), MakeText({{"A", "%d\n", "%s"}, {"B"}})).ok &&
+              CheckCodes(MakeText({{"A", "%s\n", "%s"}, {"B"}}), MakeText({{"A", "%d\n", "%s"}, {"B"}})).why ==
+                  "the text 0.1 has %s, the English text %d",
+          "codes: a control character before the end");
+}
+
 void Messages()
 {
     const std::string english = MakeMessages({{"Fire", "", "A house burned"}, {"Riot", "In the city", "Angry people"}});
@@ -376,6 +429,10 @@ void Folder()
         Check(!use("Game_Text.eng", {{"Pauze", "Spel"}, {std::string(201, 'x')}}), "room: a text many times as long as the English: the English file");
         const Verdict v = CheckRoom(MakeText({{"Pauze", "Spel gepauzeerd"}, {std::string(300, 'x')}}), MakeText({{"Pause", "Game paused"}, {"Farm"}}), kRooms, false);
         Check(!v.ok && v.why == "the text 1.0: 300 bytes with the texts next to it, the game has room for 200 (and 1 more)", "room: what the log says");
+
+        WriteFile(base + "Game_Editor.eng", MakeText({{"Pause", "Cannot find %s"}, {"Farm"}}));
+        Check(use("Game_Editor.eng", {{"Pauze", "%s is er niet"}, {"x"}}) && !use("Game_Editor.eng", {{"Pauze", "%d is er niet"}, {"x"}}),
+              "codes: a whole file with a code of another kind: the English one");
 
         static constexpr text_room::Titles kTitles[] = {{1, 3, 2, 8}};
         static constexpr text_room::Rooms kTitled{nullptr, 0, nullptr, kTitles, 1};
@@ -813,7 +870,7 @@ void Sentences()
     Check(Format(mt::kSaveDateAfter, s, t, 117) == old("%s %s %d", s, t, 117) &&
               Format(mt::kSaveDateBefore, s, 584, t) == old("%s %d %s", s, 584, t),
           "sentence: a preview's date, before and after year 1");
-    Check(Format(mt::kSaveMission, s, 3) == old("%s, mission %d", s, 3), "sentence: a mission");
+    Check(Format(mt::kSaveMission, s, 3) == old("%s, episode %d", s, 3), "sentence: an episode");
     Check(Format(mt::kSideUnemployedValue, 206, 8) == old("%d (%d%%)", 206, 8) &&
               Format(mt::kSideMonths, 7) == old("%d months", 7) && Format(mt::kSideDiscontented, 4) == old("%d discontented", 4),
           "sentence: the side panel's");
@@ -1396,6 +1453,7 @@ int main(int argc, char **argv)
     core::diag::InstallExceptionLog(); // the guard catches the faults (as in the DLL)
     Glyphs();
     Texts();
+    FormatCodes();
     Messages();
     Keyed();
     Utf8Files();

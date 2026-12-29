@@ -10,6 +10,7 @@
 #include "core/options/pause_menu.h"
 #include "core/options/setting_rows.h"
 #include "core/settings/settings.h"
+#include "core/ui/notice.h"
 #include "core/ui/settings_view.h"
 #include "draw_record.h"
 
@@ -51,6 +52,9 @@ void SetOtherCapture(bool, unsigned) {}
 void SetTypingCapture(bool) {}
 void SetListedElsewhere(const int *, int count) { g_listed = count; }
 } // namespace core::ui
+namespace core::ui::notice {
+void PostAnywhere(const core::lang::Str &, const core::lang::Str *) {}
+} // namespace core::ui::notice
 namespace core::options::setting_rows {
 std::vector<int> g_none;
 void Clear() { ++g_clears; }

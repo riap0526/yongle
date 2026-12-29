@@ -334,6 +334,21 @@ void Made()
     }
     Check(result.used == 8 && result.left == 2 && result.first == "0.1: it was made from another English text",
           "made: how many, and the first that is not");
+    // Texts that nobody has to translate: not told as left, unless there is a line and it cannot be used.
+    static constexpr gt::SameTexts kSame[] = {{4, 0, 1}, {0, 1, 1}};
+    gt::Game same = g_game;
+    same.same = kSame;
+    same.sameCount = 2;
+    result = {};
+    Check(gt::MakeTexts(english, lines, gt::Letters{false, nullptr}, same, &made, &result) && result.used == 8 && result.left == 1 &&
+              result.first == "0.1: it was made from another English text",
+          "made: a text that is the same in every language and has no line is not told as left in English");
+    static constexpr gt::SameTexts kOther[] = {{4, 2, 3}, {4, 0, 0}, {3, 1, 1}};
+    same.same = kOther;
+    same.sameCount = 3;
+    result = {};
+    Check(gt::MakeTexts(english, lines, gt::Letters{false, nullptr}, same, &made, &result) && result.left == 2,
+          "made: ... the one before it, after it or in another group is");
     std::string bad = english;
     Put32(bad, 0x1c + 8 * 7, 1 << 20);
     Check(gt::MakeTexts(bad, lines, gt::Letters{false, nullptr}, g_game, &made, &result) && made.offsets[7] == gt::kStays &&
@@ -655,7 +670,7 @@ void InTheGame()
     // The editors' text file in the place of the game's: the old buffer is freed; what is the same text has the same line.
     LoadText(editor);
     gt::Texts("Game_Editor_Text.eng");
-    gt::Messages("");
+    gt::Messages(""); // as the game does when only the texts change
     Check(now(0, 0) == "Pauze" && now(2, 2) == "Harbor" && now(4, 0) == "A long notice" && std::string(MessageAt(0, 0)) == "Brand",
           "game: the editor's texts, by the English of that file; the messages stay");
     LoadText(text);
@@ -767,6 +782,10 @@ void InTheGame()
         const char *unread = "language: Game_Text.eng: the mistakes in the English stay (the file could not be read)";
         const int unreadBefore = CountInLog(unread);
         Check(!fresh(kEnglish, text, "Game_Text.eng") && CountInLog(unread) == unreadBefore + 1, "mistakes: a file that cannot be read: as it was, and it is told");
+        const int noName = CountInLog("the mistakes in the English stay");
+        gt::Messages("");
+        gt::Texts("");
+        Check(CountInLog("the mistakes in the English stay") == noName, "mistakes: a load without a file of that kind: nothing is told");
         Write(base + "Game_Text.eng", text);
         // The game's own folder is the current one, and it opens its files by their names alone.
         char before[MAX_PATH];

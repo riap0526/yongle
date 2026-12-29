@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "core/lang/strings.h"
 #include "core/options/named_text.h"
 
 namespace core::options::replay {
@@ -29,7 +30,10 @@ public:
     }
     // file: with its extension, as the player sees it in the folder (folder: its name alone); both in the game's bytes.
     static Answer MissingFile(std::string file, std::string folder);
-    static Answer MissingCity();
+    static Answer MissingCity(const core::lang::Str &sentence)
+    {
+        return Answer(Kind::MissingCity, NamedText(sentence));
+    }
     static Answer Other(NamedText sentence)
     {
         return Answer(Kind::Other, std::move(sentence));
@@ -62,12 +66,14 @@ struct ReplayGame {
     using Confirm_fn = bool (*)();
     using Void_fn = void (*)();
 
-    ReplayGame(const char *logPrefix, Check_fn check, Show_fn show, Confirm_fn confirm, Void_fn run)
-        : logPrefix(logPrefix), check(check), show(show), confirm(confirm), run(run)
+    ReplayGame(const char *logPrefix, const core::lang::Str &cant, Check_fn check, Show_fn show, Confirm_fn confirm,
+               Void_fn run)
+        : logPrefix(logPrefix), cant(cant), check(check), show(show), confirm(confirm), run(run)
     {
     }
 
     const char *logPrefix;
+    const core::lang::Str &cant; // the box's title when the mission cannot be replayed
     Check_fn check;     // only looks: the game's state stays as it is (nullptr: no check, the mission can be replayed)
     Show_fn show;       // the game's box with OK; returns once it is closed
     Confirm_fn confirm; // the question before leaving the city; true: Yes

@@ -3209,7 +3209,7 @@ void OurBoxes()
     // A mission that cannot be replayed: said in place of the question.
     using core::options::replay::Answer;
     At<int>(0x10de01c) = 1920;
-    emperor::game_menu::SetReplayCheck([] { return Answer::MissingCity(); });
+    emperor::game_menu::SetReplayCheck([] { return Answer::MissingCity(emperor::options_text::kReplayMissingCity); });
     emperor::game_menu::MenuReplay();
     Check(g_modal.calls == 4 && g_modal.buttons == 0, "replay, the city it starts with is missing: said, not asked");
     accents::See("the box", g_modal.text.c_str());
@@ -5047,7 +5047,7 @@ int __cdecl FontWidthX(const char *text, int font)
 // Our texts in the game's box, laid out and drawn by the game's code: no box wider than a screen of 800 has room for.
 void BoxWidths(const char *exe)
 {
-    namespace text = core::options::menu_text;
+    namespace text = emperor::options_text;
     namespace word = core::ui::notice;
     constexpr int kWidest = 780;
     const char *pack = std::getenv("TEST_RESTORE_PACK");
@@ -5539,9 +5539,32 @@ void PassesR(int frames)
     }
 }
 
+// The game presents its loading pictures before it has read the art and the fonts: nothing of ours is drawn or measured
+// then (a language's check waits for such a frame from the start of the game on).
+void FramesBeforeTheArt()
+{
+    const auto can = emperor::options_window::PauseGame().canDraw;
+    constexpr DWORD kGroups = 0x1c42130 + 0x1000 + 4, kPack = 0xcc44; // the image manager's tables of groups
+    int there = 0;
+    At<void *>(0x1156df8) = &there;
+    At<void *>(kGroups + 1 * kPack) = nullptr;
+    At<void *>(kGroups + 0xf * kPack) = nullptr;
+    Check(!can(0x401000), "neither the art nor the fonts read: nothing drawn");
+    At<void *>(kGroups + 1 * kPack) = &there;
+    Check(!can(0x401000), "... only the art read: nothing drawn");
+    At<void *>(kGroups + 0xf * kPack) = &there;
+    Check(can(0x401000), "... both read: drawn");
+    At<void *>(kGroups + 1 * kPack) = nullptr;
+    Check(!can(0x401000), "... only the fonts read: nothing drawn");
+    At<void *>(kGroups + 1 * kPack) = &there;
+    Check(!can(0x47693f), "a frame for WM_PAINT: nothing drawn");
+    At<void *>(0x1156df8) = nullptr;
+    Check(!can(0x401000), "no picture to draw in: nothing drawn");
+}
+
 void MissionNoCity()
 {
-    namespace text = core::options::menu_text;
+    namespace text = emperor::options_text;
     const char *const kDamaged = "test_restore_city.svc", *const kDat = "test_restore_city.dat";
     int &notices = core::output::g_captionNotices;
     emperor::save_svx::SetForTest(true, true, true);
@@ -5629,7 +5652,7 @@ void WinR()
 
 void CityNotKept()
 {
-    namespace text = core::options::menu_text;
+    namespace text = emperor::options_text;
     int &notices = core::output::g_captionNotices;
     emperor::save_svx::SetForTest(true, true, false); // no save is written in this run
     g_drawsR = true;
@@ -6160,7 +6183,7 @@ const Scenario kScenarios[] = {
     {"save_window_export", &SaveWindowExport}, {"save_refused", &SaveRefused},
     {"save_refused_start_box_fault", &SaveRefusedStartBoxFault},
     {"save_window_reader_off", &SaveWindowReaderOff}, {"mission_no_city", &MissionNoCity},
-    {"city_not_kept", &CityNotKept}, {"city_not_kept_mode", &CityNotKeptMode}, {"box_lines", &BoxLines}, {"box_of_the_game", &BoxOfTheGame},
+    {"city_not_kept", &CityNotKept}, {"city_not_kept_mode", &CityNotKeptMode}, {"box_lines", &BoxLines}, {"frames_before_the_art", &FramesBeforeTheArt}, {"box_of_the_game", &BoxOfTheGame},
     {"attach_gives_up", &AttachGivesUpGames}, {"attach_gives_up_ours", &AttachGivesUpOurs},
     {"smoke_actions", &SmokeActions}, {"save_at_day", &SaveAtDay}, {"deterministic_run", &DeterministicRun},
     {"deterministic_trace", &DeterministicTrace}, {"long_uptime", &LongUptime},

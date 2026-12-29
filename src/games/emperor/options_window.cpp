@@ -439,9 +439,15 @@ void ClickSound()
     Function<UiSound_fn>(kUiSound)(kClickSound);
 }
 
+// Whether the game has read the art of our windows and the fonts. At start-up it shows its loading pictures before that:
+// image_get_id 0x408170 would read through an empty address then. A pack's table of groups: the image manager + 0x1000 +
+// the pack's number * 0xcc44 + 4 (0x40819a .. 0x4081de); the numbers: China_Interface 1, China_Fonts 0xf.
+const Var<void *> kArtGroups{kImages + 0x1000 + 1 * 0xcc44 + 4};
+const Var<void *> kFontGroups{kImages + 0x1000 + (kFontNormal >> 9) * 0xcc44 + 4};
+
 bool CanDraw(unsigned long caller)
 {
-    return caller != kPresentFromPaint && *kDrawBuffer != nullptr;
+    return caller != kPresentFromPaint && *kDrawBuffer != nullptr && *kArtGroups != nullptr && *kFontGroups != nullptr;
 }
 
 // The pause menu's look: Augustus's layout; the button under the mouse drawn with the game's darker bar (button bar

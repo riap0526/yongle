@@ -12,28 +12,10 @@ const Str kPauseTitle{"menu.pause_title", "Pause"};
 const Str kPauseContinue{"menu.pause_continue", "Continue"};
 const Str kPauseOptions{"menu.pause_options", "Options"};
 const Str kLeaveGame{"dialog.leave_game", "Do you wish to leave the current game?"};
-const Str kReplayCant{"menu.replay_cant", "Can't replay this mission"};
 const Str kReplayMissingFile{"menu.replay_missing_file", "The file \"{0}\" is missing from the {1} folder."};
-const Str kReplayMissingCity{"menu.replay_missing_city",
-    "This mission starts with your city from an earlier mission, but its save is missing."};
 const Str kCampaignDamaged{"menu.adventure_damaged", "The game can't read the file \"{0}.pak\". It may be damaged."};
 
 const Str kRestartTip{"options.restart_tip", "Takes effect after the game is restarted."};
-const Str kMissionCant{"menu.mission_cant", "Can't start this mission"};
-const Str kMissionMissingCity{"menu.mission_missing_city",
-    "This mission starts with your city from an earlier mission, but its save is missing.\n"
-    "Load a save or autosave from before you won that mission, and win it again."};
-const Str kMissionDamagedCity{"menu.mission_damaged_city",
-    "This mission starts with your city from an earlier mission, but its save is damaged.\n"
-    "Load a save or autosave from before you won that mission, and win it again."};
-const Str kCityNotKeptTitle{"menu.city_not_kept_title", "Couldn't save this city for a later mission"};
-const Str kCityNotKept{"menu.city_not_kept",
-    "A later mission may start with this city. Your own saves are fine.\n"
-    "Load a save or autosave from before you won, and win this mission again."};
-const Str kCityNotKeptRestart{"menu.city_not_kept_restart",
-    "A later mission may start with this city. Your earlier saves are fine,\n"
-    "but saving won't work until you restart the game.\n"
-    "After that, load a save or autosave from before you won, and win this mission again."};
 const Str kMenuGeneral{"menu.general", "General Settings"};
 const Str kMenuVideo{"menu.video", "Video"};
 const Str kMenuAudio{"menu.audio", "Audio"};
@@ -166,7 +148,7 @@ const Str kSaveReading{"save.reading", "Reading..."};
 const Str kSaveNoPreview{"save.no_preview", "No preview for this file."};
 const Str kSavePopulation{"save.population", "Population:"};
 const Str kSaveFunds{"save.funds", "Funds:"};
-const Str kSaveMission{"save.mission", "{0}, mission {1}"};
+const Str kSaveMission{"save.mission", "{0}, episode {1}"}; // only Zeus's saves tell the number
 const Str kThousands{"save.thousands", ","};
 const Str kSaveDateBefore{"save.date_before", "{0} {1} {2}"};
 const Str kSaveDateAfter{"save.date_after", "{0} {1} {2}"};

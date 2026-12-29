@@ -112,7 +112,7 @@ macro(game_add_tests)
     # games/emperor/replay, open_play and campaign_file: every kind of game, the start looked for in both save formats, the
     # city kept for a later mission, Open Play started again, what is missing said, faults (no game, no DLL).
     add_executable(test_replay src/games/emperor/test_replay.cpp
-        src/games/emperor/replay.cpp src/games/emperor/open_play.cpp src/games/emperor/campaign_file.cpp
+        src/games/emperor/replay.cpp src/games/emperor/options_text.cpp src/core/options/option_text.cpp src/games/emperor/open_play.cpp src/games/emperor/campaign_file.cpp
         src/games/emperor/before_read.cpp src/games/emperor/autosave.cpp
         src/games/emperor/save_svx.cpp src/games/emperor/game_load.cpp src/games/emperor/save_preview.cpp
         src/core/options/save_minimap.cpp src/core/options/save_minimap_sg3.cpp src/core/assets/sg3.cpp

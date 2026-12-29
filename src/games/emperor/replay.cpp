@@ -18,6 +18,7 @@
 #include "games/emperor/campaign_file.h"
 #include "games/emperor/game_menu.h"
 #include "games/emperor/open_play.h"
+#include "games/emperor/options_text.h"
 #include "games/emperor/player_city.h"
 #include "games/emperor/save_svx.h"
 
@@ -252,7 +253,7 @@ void KeptCity(Plan *p, int k)
     save_svx::Blocks b;
     if (!path || !path[0] || !save_svx::ReadKeptCity(path, &b)) {
         core_log("replay: no city kept for this mission: \"%s\"", path ? path : "");
-        Cannot(p, Answer::MissingCity());
+        Cannot(p, Answer::MissingCity(options_text::kReplayMissingCity));
         return;
     }
     if (b.otherVersion) {
@@ -274,7 +275,7 @@ void KeptCity(Plan *p, int k)
     if (_stricmp(kept.campaign.c_str(), p->mission.campaign.c_str()) != 0 || kept.number != before + 1) {
         core_log("replay: \"%s\" is the city of \"%s\", mission %d, not of mission %d, which this one goes on from", path,
                  kept.campaign.c_str(), kept.number, before + 1);
-        Cannot(p, Answer::MissingCity());
+        Cannot(p, Answer::MissingCity(options_text::kReplayMissingCity));
         return;
     }
     if (b.refusal) {
@@ -368,7 +369,7 @@ struct Say {
 
 void SayNow(void *p)
 {
-    game_menu::ShowMessage(core::lang::Tr(core::options::menu_text::kReplayCant), static_cast<Say *>(p)->text);
+    game_menu::ShowMessage(core::lang::Tr(options_text::kReplayCant), static_cast<Say *>(p)->text);
 }
 
 // An automatic run has nobody to close the box: only the log, unless it asks for the box (to take its picture).

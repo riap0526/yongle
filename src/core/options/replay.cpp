@@ -17,11 +17,6 @@ Answer Answer::MissingFile(std::string file, std::string folder)
                   NamedText(menu_text::kReplayMissingFile, std::move(file), kExtension, std::move(folder)));
 }
 
-Answer Answer::MissingCity()
-{
-    return Answer(Kind::MissingCity, menu_text::kReplayMissingCity);
-}
-
 std::string FolderName(std::string path)
 {
     while (!path.empty() && path.back() == '\\') {
@@ -40,7 +35,7 @@ void Ask(const ReplayGame &game, bool fromPause)
     const Answer answer = game.check ? game.check() : Answer::Yes();
     if (!answer.Can()) {
         core_log("%s: replay: not possible: %s", game.logPrefix, answer.Text().ForLog().c_str());
-        game.show(core::lang::Tr(menu_text::kReplayCant), answer.Text());
+        game.show(core::lang::Tr(game.cant), answer.Text());
         if (fromPause) {
             pause_menu::Reopen();
         }

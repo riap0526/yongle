@@ -6,6 +6,7 @@
 #include "core/lang/cjk/utf8.h"
 #include "core/lang/convert.h"
 #include "core/lang/pack.h"
+#include "core/lang/print_code.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
 
@@ -49,31 +50,6 @@ bool Digit(char c)
     return c >= '0' && c <= '9';
 }
 
-// The length of the C library's format code at text[at] ('%'), 0: none.
-size_t PrintAt(std::string_view text, size_t at)
-{
-    size_t i = at + 1;
-    const auto is = [&](const char *any) { return i < text.size() && text[i] != '\0' && std::strchr(any, text[i]); };
-    if (is("%")) {
-        return 2;
-    }
-    while (is("-+0#")) {
-        ++i;
-    }
-    while (i < text.size() && Digit(text[i])) {
-        ++i;
-    }
-    if (is(".") && i + 1 < text.size() && Digit(text[i + 1])) {
-        for (++i; i < text.size() && Digit(text[i]);) {
-            ++i;
-        }
-    }
-    for (int l = 0; l < 2 && is(l == 0 ? "lh" : "l"); ++l) {
-        ++i;
-    }
-    return is("sdiuxXfcp") ? i + 1 - at : 0;
-}
-
 // The length of the [tag] at text[at], 0: none.
 size_t TagAt(std::string_view text, size_t at)
 {
@@ -104,7 +80,7 @@ Codes CodesOf(std::string_view text)
     for (size_t at = 0; at < text.size();) {
         size_t n = 0;
         if (text[at] == '%') {
-            n = PrintAt(text, at);
+            n = PrintCode(text, at);
             if (n == 2 && text[at + 1] == '%') {
                 ++c.percents;
             }
@@ -172,6 +148,7 @@ void Tell(const char *name, const Lines &lines, const Result &r)
 }
 
 constexpr const char *kNoRoom = "it is longer than the room the game has for it";
+constexpr const char *kNoTranslation = "no translation";
 
 // A translation that is not used because the game has no room for it.
 void NotedTooLong(const Lines &lines, const text_room::Text &text, const text_room::TooLong &tooLong)
@@ -244,6 +221,14 @@ struct Piece {
     std::string text = {};  // when translated
     const char *why = nullptr;
 };
+
+// Without a translation, but nobody has to translate it.
+bool NeedsNone(const Game &game, const Piece &p)
+{
+    return p.why == kNoTranslation && std::any_of(game.same, game.same + game.sameCount, [&p](const SameTexts &s) {
+               return s.group == p.group && p.index >= s.first && p.index <= s.last;
+           });
+}
 
 // Those that the game has no room for are English again.
 void KeepRoom(std::vector<Piece> *pieces, const Lines &lines, const text_room::Rooms &rooms, bool editor)
@@ -440,7 +425,7 @@ void PutRightNow(void *p)
 
 void Run(void (*what)(void *), Job job)
 {
-    if (!g_game || !job.name || !core::diag::Enabled(g_feature)) {
+    if (!g_game || !job.name || !*job.name || !core::diag::Enabled(g_feature)) { // "": the game loads no such file this time
         return;
     }
     if (!core::diag::Guarded(g_feature, what, &job)) {
@@ -541,7 +526,7 @@ const char *Prepare(std::string *text, const Letters &letters, std::string_view 
         text->pop_back();
     }
     if (text->empty()) {
-        return "no translation";
+        return kNoTranslation;
     }
     if (text->find('\0') != std::string::npos || cjk::Classify(*text) == cjk::Kind::OneByte) {
         return "not UTF-8";
@@ -617,7 +602,7 @@ bool Translate(const Lines &lines, const Letters &letters, const Asked &asked, s
     }
     const auto it = lines.entries.find(asked.key);
     if (it == lines.entries.end()) {
-        *why = "no translation";
+        *why = kNoTranslation;
         return false;
     }
     const Entry &e = it->second;
@@ -718,7 +703,7 @@ bool MakeTexts(const std::string &english, const Lines &lines, const Letters &le
                 made->texts += text;
                 result->right += right;
             }
-            if (p.why) {
+            if (p.why && !NeedsNone(game, p)) {
                 Left(result, key, p.why);
             }
         }

@@ -32,6 +32,7 @@ const core_game_info kEmperor = {
     &emperor_before_hooks, // the larger tables, before any hook (off unless the environment asks for it)
     kExeLabel.key,
     720, // the lowest city screen: the sidebar's box gives the rows (core/display/city_layout RowsShort)
+    "a mission",
 };
 
 } // namespace

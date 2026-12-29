@@ -49,6 +49,12 @@ struct Wrongs {
     int count = 0;
 };
 
+// Interface texts that are the same in every language (unused places, names inside the program): the numbers first to last of a
+// group. One without a translation is not told as left in English.
+struct SameTexts {
+    int group, first, last;
+};
+
 // What the game layer says about its files.
 struct Game {
     unsigned long text, textIndex;         // the pointer to the texts; 1000 groups of (offset, count)
@@ -67,6 +73,8 @@ struct Game {
     int editorFixedCount = 0;
     // The places without a check of the length that the interface texts go into.
     const text_room::Rooms *rooms = nullptr;
+    const SameTexts *same = nullptr;
+    int sameCount = 0;
 };
 
 // Before the languages are looked at (core/lang/hooks.h Attach). Without it a language's files in lines are not used.

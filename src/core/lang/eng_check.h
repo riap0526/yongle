@@ -27,6 +27,12 @@ struct Verdict {
 // inside the strings, and every group's strings ending inside the file.
 Verdict CheckText(const std::string &lang, const std::string &english);
 
+// A text file that passed CheckText: whether the codes for what the game puts into a text (%d, %s) take the same as the English
+// ones, in the same order. The game gives such a text to sprintf as the format, and a code of another kind reads a number as the
+// address of a text. Only texts with codes in English are looked at: no other text is used that way, and what stands in it is
+// shown as it is. "%%" is free: it takes nothing. A width is, up to 20 characters. One wrong text is enough for the whole file not to be used, as with CheckRoom.
+Verdict CheckCodes(const std::string &lang, const std::string &english);
+
 // A text file that passed CheckText: whether the game has room for its texts (core/lang/text_room.h). One that is too long is
 // enough for the whole file not to be used: the game reads it itself, no text of it can be left out. editor: it is the editors'.
 Verdict CheckRoom(const std::string &lang, const std::string &english, const text_room::Rooms &rooms, bool editor);

@@ -20,6 +20,15 @@ extern const core::lang::Str kOptionsTitle;
 extern const core::lang::Str kMainMenuMultiplayerTitle; // the main menu's Multiplayer Scenarios: its box
 extern const core::lang::Str kMainMenuMultiplayerText;
 
+// Replay map when the mission cannot be started again: the box's title, and its line when the city it starts with is missing.
+extern const core::lang::Str kReplayCant, kReplayMissingCity;
+// A mission of a campaign does not start: the box's title, and its text when the file of the city it starts with is not
+// there or damaged (else why it cannot be read). '\n': the box's second line (both boxes here).
+extern const core::lang::Str kMissionCant, kMissionMissingCity, kMissionDamagedCity;
+// A mission was won and its city could not be written for a later one: the box's title and text; Restart: nor would it
+// be before the game is started again.
+extern const core::lang::Str kCityNotKeptTitle, kCityNotKept, kCityNotKeptRestart;
+
 // The debug panel's note for a key the game itself uses, chosen for one of our key settings (core::ui::SetGameKeyNote;
 // registered by games/emperor/keys); nullptr when the game does not use it.
 const char *GameKeyNote(unsigned vk, unsigned mods);

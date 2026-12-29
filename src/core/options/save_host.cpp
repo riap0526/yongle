@@ -8,6 +8,7 @@
 #include "core/save/plain_name.h"
 #include "core/save/replace.h"
 #include "core/settings/settings.h"
+#include "core/ui/notice.h"
 #include "core/ui/settings_view.h"
 
 #include <windows.h>
@@ -985,6 +986,17 @@ bool Open(SaveMode mode)
     const bool ok = OpenWith(OpenArgs{mode, std::string(), false});
     g_nextFromPause = false; // also when the game's own dialog opens instead
     return ok;
+}
+
+void OpenOr(SaveMode mode, void (*theirs)())
+{
+    if (Open(mode)) {
+        return;
+    }
+    theirs();
+    if (g_attached && !Available() && g_game->otherExtension && mode != SaveMode::Save) {
+        core::ui::notice::PostAnywhere(core::ui::notice::kSaveRestart);
+    }
 }
 
 void FromPauseMenu()
