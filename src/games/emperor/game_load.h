@@ -16,12 +16,18 @@ bool Attach();
 // match or the hook could not be installed.
 bool HookLoading();
 
+// The game opens a save so that others may read it meanwhile (a patch of HookLoading's); false: for itself
+// alone, as the original does, which fails while anyone else has it open.
+bool SharesSaves();
+
 // The save given on the command line (/sg=, read by game_frame at 0x536d37) was refused: true once, with the reason
 // for the player. The game goes on to the city with none read; the caller brings the main menu.
 bool StartRefused(const core::lang::Str **why);
 
 // ---- The offline test ----
 using LoadGame_fn = int(__cdecl *)(const char *, int);
+void SetSharesForTest(bool shares);
+bool ShareSavesForTest(); // only the patch
 // The detour's body with the game's function; told: as after Attach.
 int LoadForTest(const char *path, int flag, LoadGame_fn game, bool told, unsigned long caller = 0);
 

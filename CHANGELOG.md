@@ -6,7 +6,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 ### Added
 
-- **Your cities are no longer limited to 4,000 buildings.** You will normally run out of land before you reach the new limit. About 8,000 people and animals can be out on the map at once, instead of about 2,000.
+- **The game's limits are raised, so cities can grow much larger.** A city can have 16,000 buildings (was 4,000), about 8,000 people and animals at once (was 2,000) and 4,000 walker routes (was 1,000). The army limit (100, including enemies) is unchanged, to keep the game balanced. You can have up to 12 armies.
 - **You can export your saves for the original game.** Select a save in the load window and click "Export for the original game". A copy that ends in `.sav` is written to the same folder. A city that has ever gone past the original game's limits can't be exported.
 - **A bigger window for loading, saving and deleting games.** It shows 20 saved games at a time, newest first or by name, with a filter box, and each file's name and save time on the right. Saving starts with your city's name, and names can be up to 50 letters. Deleted games go to the Recycle Bin.
 - **The load and save window shows the selected game's map, date, population and funds.** The map is drawn as the side panel's small map draws it, next to the city's name and the campaign. The file is read in the background, and this doesn't change it.
@@ -37,6 +37,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - A bug in the original game: the titles of help pages were a little to the right of the center of their windows. They are now centered.
 - A bug in the original game: accents on capital letters in help page titles were drawn over the window's frame. The titles are now lower, so the accents fit.
 - Starting the game with a saved game on the command line (`/sg=`) left loading text, such as "Loading the crossbows...", over the city. It now disappears when the city opens.
+- A bug in the original game: loading a `.sav` while another program was using it could empty your city. If it can't be opened, your city stays as it was.
 - A bug in the original game: over time, fewer people could be out in your city at once. Loading a city now brings the lost room back.
 - A bug in the original game: some animations could freeze if you started the game after Windows had run for about 25 days without a restart. They now play normally.
 - A bug in the original game: closing the window while a message box was open left the game running in the background. The game now closes the box and exits.
@@ -45,13 +46,13 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 ### Upgrade notes
 
 - Before you remove Yongle or go back to an older version, export the saves you want to keep. If you are in the middle of a campaign, finish it first. The original game and older versions of Yongle can't open `.svx` files.
-- Your `.sav` files still open. When you save under the name of one, the old file goes to the Recycle Bin. An automatic save deletes the old `.sav` of the same name without using the Recycle Bin.
+- Your `.sav` files still open. When you save under the name of one, the old file goes to the Recycle Bin.
 - If your display scale was set higher than your screen allowed, the game used the largest scale that fit. The largest scale that fits is now higher, so everything may look a little larger. For example, on a 2560×1440 screen, a setting of 200 % gave you 185 % before and now gives you 200 %. To keep the old size, set it to 185 %. Auto does not change. If you set a fixed resolution less than 768 pixels high, the game raised the height to 768 before. Now it only raises heights below 720, to 720. For example, 1280×720 ran at 1280×768 before and now runs at 1280×720.
 - A shortcut that starts the game with one of your saves (`Emperor.exe /sg=Save\...\name.sav`) still works. When you save under that name, the old `.sav` goes to the Recycle Bin, and the shortcut then opens the new `.svx` instead. If the shortcut names the `.sav` and both files are there, Yongle opens the newer one. A shortcut can also name the `.svx` file itself.
 - New setting: `save_window_sort` in `[ui]`. It takes its default when it is missing; no setting was renamed.
 - New setting: `language` in `[ui]`. It takes its default when it is missing; no setting was renamed.
 - New settings: `autosave_interval` and `autosave_count` in `[gameplay]`. They take their defaults when they are missing; no setting was renamed.
-- The regular autosaves now have numbered names (`autosave_history_1.svx`, `_2` and so on, the newest first) instead of one file for each half of the year. Without Yongle, the game writes its own names again.
+- The regular autosaves now have numbered names (`autosave_history_1.svx`, `_2` and so on, the newest first) instead of one file for each half of the year. Without Yongle, the game writes its own names again. If one of your own saves has a name like these, such as `autosave_history_5` (or `autosave_5`, the name outside a campaign), rename it before you play with this version. Yongle can't tell it from an autosave and will delete it, sometimes at the first autosave, without using the Recycle Bin.
 
 ## 0.3.0 (2026-12-04)
 

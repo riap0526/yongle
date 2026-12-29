@@ -1,3 +1,5 @@
+**English** | [繁體中文](zh-TW/FEATURES.md) | [简体中文](zh-CN/FEATURES.md)
+
 # Features
 
 Back to the [README](../README.md). Most settings are in the Options window (F6, or Options on the main menu). All of Yongle's settings are also in `emperor_engine.ini`. See [Settings](../README.md#settings).
@@ -18,9 +20,9 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
   ![The empire map at its normal size](../screenshots/china-map.webp)
 
-- **Windowed mode** with F5 or Alt+Enter. You can resize and maximize the window, and its size and position are remembered. You can also keep the mouse cursor inside it.
+- **Windowed mode** with F5 or Alt+Enter. You can resize and maximize the window, and its size and position are remembered. You can also keep the mouse cursor inside it (*Window: keep the cursor inside* in Options > Video).
 
-- **You can zoom the city with the mouse wheel**, from 50 to 150%. At 50%, everything looks twice as large; at 150%, you see more of the city at once. A click with the middle mouse button goes back to 100%. You can build and click at any zoom. On small maps, you can't zoom out as far. Zooming out makes the game slower, because it has more to draw. The zoom is not saved, but you can set the one the game starts with (*Starting city zoom* in Options > Video).
+- **You can zoom the city with the mouse wheel**, from 50 to 150%. At 50%, everything looks twice as large; at 150%, you see more of the city at once. A click with the middle mouse button goes back to 100%. You can build and click at any zoom. On small maps, you can't zoom out as far. When you zoom out, the FPS is lower, because the game has more to draw. The zoom is not saved, but you can set the one the game starts with (*Starting city zoom* in Options > Video).
 
   ![The city zoomed in to 50%, with the zoom message](../screenshots/city-zoom.webp)
 
@@ -67,9 +69,9 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
 - **Master volume and mute** for all music and sounds (Options > Audio). The game's own volume settings are kept.
 
-- **Music and sounds pause when you switch to another program**, and continue where they left off when you come back. The original stops them and starts a different song. You can switch back to that.
+- **Music and sounds pause when you switch to another program**, and continue where they left off when you come back. The original stops them and starts a different song. You can switch back to that (*When switched away* in Options > Audio).
 
-- **Ambient sounds at a steady rate**, about one every two seconds on any computer. In the original, the rate depends on how fast the game runs. You can switch back to that.
+- **Ambient sounds at a steady rate**, about one every two seconds on any computer. In the original, the rate depends on how fast the game runs. You can switch back to that (*Ambient sounds: how often* in Options > Audio).
 
 - **Nature sounds that the original never played.** The game comes with recordings of birds, wind, crickets, frogs and wind chimes, but it never used them. Yongle plays one about every 30 seconds. Each one fades in, moves around you and fades out, as in the game's own sound design. You can turn them off (*Nature sounds* in Options > Audio).
 
@@ -87,11 +89,17 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
 - **You can choose how often the game autosaves and how many autosaves it keeps** (Options > General > Autosave): every 1, 2, 3, 6 or 12 months of game time (every 6 in the original), and 2 to 10 autosaves (5 by default). Autosaves are numbered: `_1` is the newest, `_2` the one before it, and so on. When there are more, the oldest is deleted. *Resume Campaign* opens the newest.
 
-- **Replay map starts your mission or your Open Play city again from the beginning.** In Open Play, the original game only took you back to the Open Play options, with the default settings. Now the same city starts again with the settings you first chose. (If you chose Random City, you may get a different map when you have since added or removed maps of the city that the game picked.) Some campaign missions are set in a city you built earlier. When you replayed one of them, the original could give you the city from the end of the mission. Yongle keeps [copies of the saves](FAQ.md#where-are-yongles-files) from the start of these missions, so you get the right city. For missions you started before this version, there may be no copy. If a mission can't be replayed, a message says what is missing, and you stay where you are.
+- **Replay map starts your mission or your Open Play city again from the beginning.** In Open Play, the original game only took you back to the Open Play options, with the default settings. Now the same city starts again with the settings you first chose. (If you chose Random City, you may get a different map when you have since added or removed maps of the city that the game picked.) Some campaign missions are set in a city you built earlier. When you replayed one of them, the original could give you the city from the end of the mission. Yongle keeps [copies of the saves](FAQ.md#where-are-yongles-files) from the start of these missions, so you get the right city. For missions you started with Yongle 0.3.0 or earlier, or without Yongle, there may be no copy. If a mission can't be replayed, a message says what is missing, and you stay where you are.
 
 ## Gameplay
 
-- **Your cities are no longer limited to 4,000 buildings.** The original game stops at 4,000 buildings, and at about 2,000 people and animals out on the map at once. Each piece of a farm field or a wall counts as a building. Yongle has room for 16,000 buildings and about 8,000 people and animals, so you will normally run out of land first. Once your city has gone past the original limits, it can't be exported for the original game, even if you make it smaller again.
+- **The game's limits are raised, so your cities can grow much larger.** You will normally run out of land before you reach the new limits:
+  - Buildings: 16,000 (was 4,000). Each piece of a farm field or a wall counts as a building.
+  - People and animals out on the map at once: about 8,000 (was about 2,000).
+  - Walker routes: about 4,000 (was about 1,000). Everyone on their way to a certain place, such as people moving in or making deliveries, uses a route. In the original, once all the routes were in use, nobody else could set out.
+  - The army limit (100, including enemies) is unchanged, to keep the game balanced. You can have up to 12 armies, one for each fort.
+
+  Once your city has gone past the original limits, it can't be exported for the original game, even if you make it smaller again.
 
 - **Loading a city brings back lost room for people and animals.** In the original, part of the room for people and animals can be lost for good while you play. In the saves we checked, up to 4% of it was gone. Yongle brings it back every time you load a city or start a mission.
 
@@ -99,7 +107,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
 - **You can change the difficulty and auto defend.** The game has both, but its own menus never let you change them. While you play a city, they are in the Options window (Options > General > Difficulty) and in the Options menu at the top of the screen.
   - *Difficulty* changes at once. The mission's result is based on the lowest difficulty you played it at, even if you raise it again later.
-  - With *Auto defend*, your soldiers gather and march out by themselves when enemies come, and go back to their forts some time after the enemies have left. You can't change it while enemies are attacking. The game without Yongle has no switch for it: **turn it off and save your city before you remove Yongle**, or it stays on in that city.
+  - With *Auto defend*, your soldiers gather and march out by themselves when enemies come, and go back to their forts some time after the enemies have left. You can't change it while enemies are attacking. The original game has no switch for it. **Before you remove Yongle, turn auto defend off, save your city, and then export that save**, or auto defend stays on in that city.
 
 - **Old messages are deleted automatically when the message list is full.** The game keeps at most 1,000 messages. When the list is full, the original drops every new message, so you no longer see requests, tributes and other news. Yongle deletes the oldest message instead, but never a tutorial message, one that you have open, or one that is still waiting to be shown. You can switch back to the original (*Full message list* in Options > General > Messages).
 
@@ -121,7 +129,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
   ![A minimap saved with Shift+F10](../screenshots/minimap.webp)
 
-- **You can take a screenshot of the game** with F11. All three kinds are saved in the `shots` folder. The game's own screenshots with Alt+1 to Alt+5 are not saved, because the game can't make them above 1024×768. Calling back your companies with these keys works as usual.
+- **You can take a screenshot of the game** with F11. All three kinds are saved in the `shots` folder. The game's own screenshots with Alt+1 to Alt+5 are not saved, because the game can't make them above 1024×768. Alt+1 to Alt+5 still select your army groups.
 
 - **Tools for when something goes wrong.**
   - **F12** saves a problem report to attach to a bug report: screenshots, a mark in the log, and information about the display.

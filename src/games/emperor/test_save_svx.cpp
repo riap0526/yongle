@@ -488,6 +488,13 @@ bool NoLeftovers(const std::string &stem)
 
 // ---- The tests ----
 
+std::string g_recycled; // the last file the Recycle Bin was to take
+
+void Recycle(const std::string &path)
+{
+    g_recycled = path;
+}
+
 const std::string kSav = std::string(kDir) + "c.sav", kSvx = std::string(kDir) + "c.svx", kStem = std::string(kDir) + "c";
 
 void Writing()
@@ -507,6 +514,30 @@ void Writing()
     bool ok = r == 0 && g_saves == 1 && g_saved == kSvx + ".part" && Parsed(kSvx, &file, &f) && f.header.flags == 0 &&
               f.sections.size() == 1 && f.header.highest[0] == 0 && f.header.highest[1] == 0 && f.header.highest[2] == 0;
     g_check(ok && GameSaveIn(f) == own, "svx: a city of the game's size: a .svx whose save is the game's own, byte by byte");
+    g_check(g_recycled.empty() && Get(kSav) == own, "svx: ... the .sav of a name the game writes itself stays: no copy of it "
+                                                    "is anywhere");
+    // ... and it is not read in place of the new one, though the clock was put back after it was written.
+    {
+        HANDLE h = CreateFileA(kSav.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        FILETIME later{};
+        later.dwHighDateTime = 0x01f00000; // 2043
+        later.dwLowDateTime = 1;
+        const bool set = SetFileTime(h, nullptr, nullptr, &later) != 0;
+        CloseHandle(h);
+        const int saved = Save(kSav, kAuto);
+        g_check(set && saved == 0 && rp::Exists(kSav) && files::Pick(kSav, "", files::Pair{".sav", ".svx"}) == kSvx,
+                "svx: ... not read in place of the new one, though its time is later");
+    }
+    GameSave((kStem + "-old1.sav").c_str());
+    g_recycled.clear();
+    g_check(Save(kSav, kAuto) == 0 && !rp::Exists(kSav) && g_recycled.empty(),
+            "svx: ... for good when its newest copy is the same");
+    GameSave(kSav.c_str());
+    g_check(Save(kSav, kPlayer) == 0 && !rp::Exists(kSav) && g_recycled == kSav,
+            "svx: ... the player's own save: into the Recycle Bin all the same");
+    GameSave(kSav.c_str());
+    r = Save(kSav, kAuto);
+    DeleteFileA((kStem + "-old1.sav").c_str());
     g_check(ok && !rp::Exists(kSav) && NoLeftovers(kStem) && !save_svx::LastSaveFailed(),
             "svx: the .sav of a name the game writes itself goes; nothing left over");
     g_check(g_warningsWhile == 0 && g_shown == 1 && *kWarnings == 1,
@@ -766,7 +797,7 @@ void Refusals()
         save_svx::RefusedSave refused;
         const bool taken = save_svx::TakeRefusal(&refused);
         g_check(r == 1 && taken == held && (g_posted == nullptr) == held && NoLeftovers(kStem) &&
-                    (!held || (refused.path == kSvx && refused.why == &notice::kSaveDamaged)),
+                    (!held || (refused.path == kSvx && refused.why == &notice::kSaveDamaged && refused.emptied)),
                 held ? "svx: the game does not open its save: ... kept for who asked for the read"
                      : "svx: the game does not open its save: the player told");
     }
@@ -781,6 +812,96 @@ void Refusals()
     CloseHandle(o);
     r = Load(kSav);
     g_check(r == 0 && g_loaded == kSav, "svx: both there, the .sav newer: the .sav is read");
+    DeleteFileA(kSav.c_str());
+}
+
+// As another program has the file open for reading; share: what it lets the others do.
+struct Opened {
+    HANDLE h;
+    Opened(const std::string &path, DWORD share, DWORD access = GENERIC_READ)
+        : h(CreateFileA(path.c_str(), access, share, nullptr, OPEN_EXISTING, 0, nullptr))
+    {
+    }
+    ~Opened()
+    {
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+    }
+    bool Ok() const { return h != INVALID_HANDLE_VALUE; }
+};
+
+// save_game_load, and another program that wants the file for itself just then.
+bool g_couldTake = false;
+int __cdecl GameLoadAndOther(const char *path, int flag)
+{
+    g_couldTake = Opened(path, 0).Ok();
+    return GameLoad(path, flag);
+}
+
+// The game's own saves, which it opens itself after it has emptied the city.
+void GameOwnInUse()
+{
+    constexpr DWORD kAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    Fresh();
+    GameSave(kSav.c_str());
+    auto refused = [&](DWORD share, DWORD access = GENERIC_READ) {
+        const Opened other(kSav, share, access);
+        BuildingUse(77) = 0x5a;
+        save_svx::HoldRefusal();
+        const int r = Load(kSav);
+        save_svx::RefusedSave why;
+        return other.Ok() && r == 1 && g_loads == 0 && BuildingUse(77) == 0x5a && save_svx::TakeRefusal(&why) &&
+               why.path == kSav && why.why == &notice::kSaveInUse && !why.emptied && !g_posted;
+    };
+    game_load::SetSharesForTest(true);
+    {
+        const Opened preview(kSav, kAll);
+        g_check(preview.Ok() && Load(kSav) == 0 && g_loads == 1 && g_loaded == kSav && !g_posted,
+                "the game's own save, read by our preview meanwhile: read");
+    }
+    g_check(refused(0), "... another program has it for itself: refused before the game empties the city");
+    g_check(refused(kAll, GENERIC_READ | GENERIC_WRITE), "... another program is writing it: refused too");
+    {
+        const Opened other(kSav, 0);
+        g_check(other.Ok() && Load(kSav) == 1 && g_loads == 0 && g_posted == notice::kSaveInUse.english,
+                "... with nobody to ask why: the player told");
+    }
+    g_loads = 0;
+    const int r = game_load::LoadForTest(kSav.c_str(), 1, &GameLoadAndOther, true);
+    g_check(r == 0 && g_loads == 1 && !g_couldTake, "... nobody can take it between our look and the game's open");
+    g_check(Opened(kSav, 0).Ok(), "... and it is let go after the load");
+    const char *const begun = save_svx::BeginLoad(kSav.c_str()); // and the game faults
+    g_check(begun && !Opened(kSav, 0).Ok(), "... a load that never ends: still held");
+    save_svx::LetGo();
+    g_check(Opened(kSav, 0).Ok(), "... let go in the next pass");
+
+    game_load::SetSharesForTest(false); // the game opens it for itself alone
+    g_check(refused(kAll), "the game's open not changed, the file read by anyone: refused before the city is emptied");
+    g_check(Load(kSav) == 0 && g_loads == 1 && !g_posted, "... read by nobody: read, our own look not in the way");
+    g_check(game_load::LoadForTest(kSav.c_str(), 1, &GameLoadAndOther, true) == 0 && g_couldTake,
+            "... our own look is over when the game opens it");
+
+    // The game could not open it all the same: the city is gone.
+    for (bool shares : {true, false}) {
+        game_load::SetSharesForTest(shares);
+        for (bool held : {true, false}) {
+            g_posted = nullptr;
+            if (held) {
+                save_svx::HoldRefusal();
+            }
+            const int none = game_load::LoadForTest(kSav.c_str(), 1, +[](const char *, int) { return 1; }, true);
+            save_svx::RefusedSave why;
+            const bool taken = save_svx::TakeRefusal(&why);
+            g_check(none == 1 && taken == held &&
+                        (held ? !g_posted && why.path == kSav && why.why == &notice::kSaveInUse && why.emptied
+                              : g_posted == notice::kSaveInUse.english) &&
+                        Opened(kSav, 0).Ok(),
+                    held ? "the game could not open its own save: told as a city that is gone"
+                         : "... with nobody to ask: the player told");
+        }
+    }
+    game_load::SetSharesForTest(false);
     DeleteFileA(kSav.c_str());
 }
 
@@ -1497,7 +1618,7 @@ void OtherNames()
     Fresh();
     BuildingUse(10) = 1;
     Put(sav, {1, 2, 3});
-    int r = Save(sav, kAuto);
+    int r = Save(sav, kPlayer);
     g_check(r == 0 && there(own + L".svx") && !there(own + L".sav") && !there(fn::FromAnsi(in) + L".svx") &&
                 !there(fn::FromAnsi(in) + L".sav") && NoLeftovers(dir + in) && Get(beside) == Bytes({8, 8, 8}),
             "names: saved: the .svx has the file's own name, its .sav goes, the other file stays");
@@ -2103,6 +2224,7 @@ void SaveSvxTests(void (*check)(bool ok, const char *what))
 {
     g_check = check;
     CreateDirectoryA(kDir, nullptr);
+    rp::SetRecycleForTest(&Recycle);
     int n = 0;
     const Detour *d = save_svx::Detours(&n);
     bool sites = n > 0;
@@ -2142,6 +2264,7 @@ void SaveSvxTests(void (*check)(bool ok, const char *what))
     ContainerChecks();
     Writing();
     Refusals();
+    GameOwnInUse();
     Failures();
     Fallback();
     Linked();

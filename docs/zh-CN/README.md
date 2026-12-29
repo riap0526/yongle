@@ -1,10 +1,10 @@
-[English](../README.md) | [繁體中文](README.zh-TW.md) | **简体中文**
+[English](../../README.md) | [繁體中文](../zh-TW/README.md) | **简体中文**
 
-> 这是英文版 README 的翻译，内容以[英文版](../README.md)为准。对应的英文版：Yongle 0.3.0。
+> 这是英文版 README 的翻译，内容以[英文版](../../README.md)为准。对应的英文版：Yongle 0.3.0。
 >
 > Yongle 目前不支持任何中文版的 *Emperor: Rise of the Middle Kingdom*，只能配合英文版使用。我们正在规划自己重新翻译的汉化，目前还没有确定的发布时间。
 
-# <img src="../icon/icon.png" width="48" align="absmiddle" alt=""> Yongle
+# <img src="../../icon/icon.png" width="48" align="absmiddle" alt=""> Yongle
 
 **为 *Emperor: Rise of the Middle Kingdom*（2002）加上现代的画面显示与便利性改进。**
 
@@ -16,25 +16,27 @@
 
 Yongle 保留原版游戏，让它适合现在的电脑：游戏以你的屏幕分辨率运行，界面也按屏幕重新排列，另外加上一些便利性改进，在一个和游戏风格相同的 Options 窗口里设置。之后还会加入更多功能，包括游戏玩法的选项。名字来自明朝修建紫禁城的永乐皇帝，延续了 [Julius](https://github.com/bvschaik/julius)、[Augustus](https://github.com/Keriew/augustus) 和 [Akhenaten](https://github.com/dalerank/Akhenaten) 为其他 Impressions 城市建造游戏取名的传统。
 
+**语言：** 英文。目前还没有语言包，但你可以[自己做一个](../LANGUAGE_PACKS.md) (English)。
+
 如果你也玩 *Zeus + Poseidon*，你可能也会喜欢姊妹项目 [Pericles](https://github.com/riap0526/pericles)：它和 Yongle 用同一套引擎、同样的设计理念。
 
-![使用 Yongle 的 2560×1440 城市画面（显示缩放 100%）](../screenshots/city-1440p.webp)
+![使用 Yongle 的 2560×1440 城市画面（显示缩放 100%）](../../screenshots/city-1440p.webp)
 *使用 Yongle 的 2560×1440 城市画面，显示缩放 100%。点击任何一张截图可以查看原尺寸。*
 
 <details>
 <summary>对照：原版游戏的 1024×768</summary>
 
-![原版游戏的 1024×768](../screenshots/compare-1024.webp)
+![原版游戏的 1024×768](../../screenshots/compare-1024.webp)
 
 </details>
 
 ## 功能与 Roadmap
 
-每项功能的说明与截图见 **[docs/FEATURES.md](../docs/FEATURES.md)** (English)。
+每项功能的说明与截图见 **[docs/zh-CN/FEATURES.md](FEATURES.md)**。
 
-接下来的 Roadmap 与之后要做的事见 **[docs/ROADMAP.md](../docs/ROADMAP.md)** (English)。
+接下来的 Roadmap 与之后要做的事见 **[docs/ROADMAP.md](../ROADMAP.md)** (English)。
 
-每个版本改了什么见 **[CHANGELOG.md](../CHANGELOG.md)** (English)。
+每个版本改了什么见 **[CHANGELOG.md](../../CHANGELOG.md)** (English)。
 
 - **不切换显示模式：** 游戏在无边框的全屏窗口里以桌面分辨率运行，锐利地放大。
 - **流畅的画面**：以显示器的刷新率显示。游戏本身的计时不变。
@@ -59,25 +61,25 @@ Yongle 保留原版游戏，让它适合现在的电脑：游戏以你的屏幕�
 
 ## 工作原理
 
-Yongle 只是游戏文件夹里的一个 `ddraw.dll`。它用自己的 DirectDraw 取代游戏原本用的（通过 SDL3 使用 Direct3D 11 或 9），而且只在内存里修改原版的 `Emperor.exe`。游戏安装的文件不会被修改。存档时，Yongle 会写成自己的格式（`.svx`）。在读取窗口里，可以导出一份给原版游戏用的 `.sav`（见 [FAQ](../docs/FAQ.md) (English)）。Yongle 的某个功能遇到错误时，会自行关闭，游戏按原版的方式继续运行。想回到原版游戏时，先导出你想保留的存档，再删除 `ddraw.dll`。长期目标是完整地重新实现，不再需要 `Emperor.exe`。
+Yongle 只是游戏文件夹里的一个 `ddraw.dll`。它用自己的 DirectDraw 取代游戏原本用的（通过 SDL3 使用 Direct3D 11 或 9），而且只在内存里修改原版的 `Emperor.exe`。游戏安装的文件不会被修改。存档时，Yongle 会写成自己的格式（`.svx`）。在读取窗口里，可以导出一份给原版游戏用的 `.sav`（见 [FAQ](FAQ.md)）。Yongle 的某个功能遇到错误时，会自行关闭，游戏按原版的方式继续运行。想回到原版游戏时，先导出你想保留的存档，再删除 `ddraw.dll`。长期目标是完整地重新实现，不再需要 `Emperor.exe`。
 
 **原版的美术保持原样：** Yongle 只使用游戏自己的图像，不使用 AI 生成或 AI 放大的图像。游戏字体没有的文字（例如中文），用语言包附带的字体显示。
 
 ## 系统要求
 
 - **英文版**的 *Emperor: Rise of the Middle Kingdom*，版本 1.0.1.0。开发和测试用的是 **GOG 版**（`Emperor.exe` SHA256 `6373328bfc5c4886d9abc9544eb706e89e7d465b18176ea8205fe27aaee53c0e`）。GOG 只卖英文版。其他语言的版本只在当年的零售光盘版发售：Yongle 也许可以用，但可能有问题，或部分功能不起作用。
-- 请使用未经修改的 `Emperor.exe`：被其他工具修改过的 exe（例如宽屏补丁）可能无法使用，或导致问题。使用上面那个以外的任何 `Emperor.exe` 时，Yongle 会在启动时在屏幕上方显示“Untested Emperor.exe”20 秒（见 [FAQ](../docs/FAQ.md#which-versions-of-emperor-does-yongle-work-with) (English)）。
+- 请使用未经修改的 `Emperor.exe`：被其他工具修改过的 exe（例如宽屏补丁）可能无法使用，或导致问题。使用上面那个以外的任何 `Emperor.exe` 时，Yongle 会在启动时在屏幕上方显示“Untested Emperor.exe”20 秒（见 [FAQ](FAQ.md#yongle-支持哪些版本的-emperor)）。
 - Windows 10 或 11，以及支持 Direct3D 11 的显卡。
 
 ## 安装
 
 1. 从[最新版本](https://github.com/riap0526/yongle/releases/latest)下载 `yongle-<version>.zip`（不是“Source code (zip)”）并解压。`ddraw.dll` 没有数字签名，所以杀毒软件或 SmartScreen 可能会发出警告；你可以用发布页面上的 SHA256 核对 zip。
-2. 把 `ddraw.dll`、`ddraw.syms`（帮助 log 说明错误）和 `emperor_engine.ini`（配置）复制到游戏文件夹（有 `Emperor.exe` 的那个文件夹）。如果文件夹里已经有其他工具的 `ddraw.dll`（cnc-ddraw、dgVoodoo 等），先备份：同时只能使用一个。
+2. 把 `ddraw.dll`、`ddraw.syms`（帮助日志（.log）说明错误）和 `emperor_engine.ini`（配置）复制到游戏文件夹（有 `Emperor.exe` 的那个文件夹）。如果文件夹里已经有其他工具的 `ddraw.dll`（cnc-ddraw、dgVoodoo 等），先备份：同时只能使用一个。
 3. 按平常的方式启动游戏。
 
 **升级：** 替换 `ddraw.dll` 和 `ddraw.syms`，保留你的 `emperor_engine.ini`；Yongle 第一次启动时会把它更新到最新。
 
-**卸载：** 战役玩到一半时，先把它玩完。然后导出你想保留的存档（两件事的说明都在 [FAQ](../docs/FAQ.md#are-my-saved-games-safe-can-i-go-back-to-the-original-game) (English)），再删除 `ddraw.dll`。Yongle 还会创建哪些文件、放在哪里，也见 **[FAQ](../docs/FAQ.md)** (English)。
+**卸载：** 战役玩到一半时，先把它玩完。然后导出你想保留的存档（两件事的说明都在 [FAQ](FAQ.md#我的存档安全吗可以回到原版游戏吗)），再删除 `ddraw.dll`。Yongle 还会创建哪些文件、放在哪里，也见 **[FAQ](FAQ.md)**。
 
 ## 按键
 
@@ -104,24 +106,26 @@ Yongle 的按键（默认值）：
 
 ## 已知问题
 
-想知道 Yongle 的文件在哪里，或片头动画、渲染器的事？请先看 **[FAQ](../docs/FAQ.md)** (English)。
+想知道 Yongle 的文件在哪里，或片头动画、渲染器的事？请先看 **[FAQ](FAQ.md)**。
 
-完整列表在 **[docs/KNOWN_ISSUES.md](../docs/KNOWN_ISSUES.md)** (English)。要点：
+完整列表在 **[docs/KNOWN_ISSUES.md](../KNOWN_ISSUES.md)** (English)。要点：
 
 - 在笔记本电脑和比较慢的电脑上，**调高显示缩放**（或用 *Auto*）对性能的帮助最大，因为游戏会用比较低的分辨率来绘制。
-- 自己把游戏复制到 `C:\Program Files (x86)` 下时：Yongle 的文件在 **`Documents\My Games\Yongle`**，不在游戏文件夹里。用 GOG Galaxy 安装的游戏会把文件留在游戏文件夹（见 [FAQ](../docs/FAQ.md) (English)）。
+- 自己把游戏复制到 `C:\Program Files (x86)` 下时：Yongle 的文件在 **`Documents\My Games\Yongle`**，不在游戏文件夹里。用 GOG Galaxy 安装的游戏会把文件留在游戏文件夹（见 [FAQ](FAQ.md)）。
 - 目前只在 AMD 显卡和 Intel 集成显卡上测试过；NVIDIA、真正的 4K 显示器和多显示器还没有测试。
-- 目前不支持多人游戏（见 [FAQ](../docs/FAQ.md#does-multiplayer-work-and-the-campaign-creator) (English)）。
+- 目前不支持多人游戏（见 [FAQ](FAQ.md#多人游戏可以用吗campaign-creator-呢)）。
 
 ## 报告问题
 
-请在 GitHub 用 [**Bug report** 表单](https://github.com/riap0526/yongle/issues/new/choose)提交一个 issue。简单来说：先关闭游戏，删除 Yongle 文件夹里的 `ddraw_proxy.log`（游戏文件夹，或 `Documents\My Games\Yongle`；见 [FAQ](../docs/FAQ.md) (English)），再启动游戏、重现问题，看到问题的那一刻按 **F12**，然后附上新的 `ddraw_proxy.log`、`shots` 文件夹里文件名开头是 `report` 的图片，以及你的 `emperor_engine.ini`，并写明你做了什么、看到了什么、你的屏幕分辨率、Windows 版本和显卡。
+请在 GitHub 用 [**Bug report** 表单](https://github.com/riap0526/yongle/issues/new/choose)提交一个 issue。简单来说：先关闭游戏，删除 Yongle 文件夹里的 `ddraw_proxy.log`（游戏文件夹，或 `Documents\My Games\Yongle`；见 [FAQ](FAQ.md)），再启动游戏、重现问题，看到问题的那一刻按 **F12**，然后附上新的 `ddraw_proxy.log`、`shots` 文件夹里文件名开头是 `report` 的图片，以及你的 `emperor_engine.ini`，并写明你做了什么、看到了什么、你的屏幕分辨率、Windows 版本和显卡。
 
 ## 构建与参与贡献
 
-工具、构建步骤、离线测试和代码结构见 **[docs/BUILDING.md](../docs/BUILDING.md)** (English)。
+工具、构建步骤、离线测试和代码结构见 **[docs/BUILDING.md](../BUILDING.md)** (English)。
 
-怎样提出修改，以及贡献要遵守的规则，见 **[CONTRIBUTING.md](../CONTRIBUTING.md)** (English)。
+怎样提出修改，以及贡献要遵守的规则，见 **[CONTRIBUTING.md](../../CONTRIBUTING.md)** (English)。
+
+怎样把游戏和 Yongle 翻译成你的语言，见 **[docs/LANGUAGE_PACKS.md](../LANGUAGE_PACKS.md)** (English)。
 
 ## 致谢
 
@@ -129,7 +133,7 @@ Yongle 的按键（默认值）：
 - **[OpenRCT2](https://github.com/OpenRCT2/OpenRCT2)** 和 **[Akhenaten](https://github.com/dalerank/Akhenaten)**：从原版程序内部起步的做法，以及怎么读取游戏自己的图像。
 - *Emperor: Rise of the Middle Kingdom* 由 BreakAway Games 和 Impressions Games 制作，Sierra 发行。
 
-完整的名单在 **[docs/CREDITS.md](../docs/CREDITS.md)** (English)：其他项目和库、图标、译者，以及报告问题或提出建议的人。
+完整的名单在 **[docs/CREDITS.md](../CREDITS.md)** (English)：其他项目和库、图标、译者，以及报告问题或提出建议的人。
 
 ## 免责声明
 
@@ -139,4 +143,4 @@ Yongle 是非官方的爱好者项目，和 *Emperor: Rise of the Middle Kingdom
 
 ## 许可证
 
-Yongle 采用 **GNU Affero General Public License v3.0** 许可证，见 [LICENSE](../LICENSE) (English)。第三方组件保留各自的许可证，见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) (English)。
+Yongle 采用 **GNU Affero General Public License v3.0** 许可证，见 [LICENSE](../../LICENSE) (English)。第三方组件保留各自的许可证，见 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md) (English)。

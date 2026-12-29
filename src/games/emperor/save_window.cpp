@@ -59,6 +59,9 @@ const Site kCityName{"city_name_get", 0x4451c0, {0x8a, 0x41, 0x07, 0x3c, 0xfe, 0
 // arguments, ret: resets that object's state) and the building tool let go. Done before a load is handed over.
 const Site kLoadReset{"load_reset_session", 0x5004f0, {0x56, 0x8b, 0xf1, 0x6a, 0x00, 0xe8, 0x26, 0xbd}};
 const Var<int> kBuildTool{0x88ebdc}; // build_tool (0: none)
+// The campaign menu as the game opens it from a city: which buttons it has is worked out there. __cdecl, no arguments,
+// ret (hooked by games/emperor/save_svx, which has checked its bytes while Reading()).
+const Site kOpenCampaignMenu{"campaign_menu_open", 0x516660, {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff}};
 // "Resume Campaign" on the campaign menu 0x30 (__cdecl, no arguments, ret; ecx and edx not read; called only through
 // the menu's button table, 0x853f78): when there is a last saved game (0x10bfece) it reads it (0x516876) and goes to
 // the city whatever the read returned.
@@ -103,6 +106,7 @@ const Var<int> kFrames{0x10de418}; // frame_counter: one more at every game_fram
 using Before = emperor::BeforeRead;
 
 std::string g_why; // the reason of a load refused at a menu, for the window opened again ("": none)
+void LeaveEmptied(const core::lang::Str &why);
 bool g_box = false;               // the game's box with OK is the known one (its bytes, checked by Attach)
 
 std::string Folder()
@@ -156,7 +160,8 @@ void Texts(co::SaveTexts *t)
 // The name to the game's dialog code, as its OK would (see kConfirm). current_save_name, emptied first, says whether
 // the game finished; when it did not (No to saving over a file), it is put back. A load our reader refused is not done
 // either, though the game went on as if it was: all as before; in the city the reason is a notice, elsewhere (the
-// campaign menu: no notices there) the window opens again with it.
+// campaign menu: no notices there) the window opens again with it. When the game had emptied the city already, there is
+// no city to go back to: the campaign menu.
 bool Confirm(co::SaveMode mode, const char *name)
 {
     const Before before;
@@ -179,7 +184,10 @@ bool Confirm(co::SaveMode mode, const char *name)
     const bool refused = load && emperor::save_svx::TakeRefusal(&r);
     if (refused) {
         before.PutBack();
-        if (emperor::notice::ShownOn(before.screen)) {
+        if (r.emptied && before.screen != kMainMenu && before.screen != kCampaignMenu) {
+            LeaveEmptied(*r.why);
+        }
+        else if (emperor::notice::ShownOn(before.screen)) {
             core::ui::notice::Post(*r.why, true);
         }
         else {
@@ -230,18 +238,22 @@ bool Tell(Reason r)
 
 // Resume Campaign: a last saved game that is refused leaves the player at the campaign menu, with the reason in the
 // game's own box (its title the button's text). Without the box (not the known one, or an error in it before) the game
-// goes on as before, to the city, where the notice shows.
+// goes on as before, to the city, where the notice shows; not to one it has emptied.
 void __cdecl Resume_detour()
 {
-    if (!CanTell()) {
-        Original(o_Resume, kResume)();
-        return;
-    }
+    const bool tell = CanTell();
     const Before before;
     emperor::save_svx::HoldRefusal();
     Original(o_Resume, kResume)();
     emperor::save_svx::RefusedSave r;
     if (!emperor::save_svx::TakeRefusal(&r)) {
+        return;
+    }
+    if (!tell) {
+        if (r.emptied) {
+            before.PutBack();
+        }
+        core::ui::notice::Post(*r.why, true);
         return;
     }
     before.PutBack(); // before the box: it puts the screen it found back when it closes
@@ -303,7 +315,21 @@ struct {
     const core::lang::Str *text = nullptr; // nullptr: nothing to tell
     const core::lang::Str *notice = nullptr;
     Drawn drawn;
+    bool load = false; // not a mission's start: a save read in a city, which is gone
 } g_noCity;
+
+// A save the game could not open, after it had emptied the city: as when a mission does not start.
+void LeaveEmptied(const core::lang::Str &why)
+{
+    if (emperor::save_svx::Reading()) {
+        Function<Void_fn>(kOpenCampaignMenu)();
+    }
+    *kScreen = kCampaignMenu;
+    *kRedraw = 1;
+    g_noCity = {&why, &why, {}, true};
+    g_noCity.drawn.Start();
+    core_log("save window: the city before the load is gone: the campaign menu");
+}
 
 void AfterBriefing()
 {
@@ -312,7 +338,7 @@ void AfterBriefing()
         g_noCity = {!r.why                                      ? &co::menu_text::kMissionMissingCity
                     : r.why == &core::ui::notice::kSaveDamaged ? &co::menu_text::kMissionDamagedCity
                                                                : r.why,
-                    r.why, {}};
+                    r.why, {}, false};
         g_noCity.drawn.Start();
         return;
     }
@@ -324,8 +350,9 @@ void AfterBriefing()
         return;
     }
     const auto now = std::exchange(g_noCity, {});
-    core_log("save window: a mission did not start: %s", tell ? "the reason in the game's box" : "no box");
-    if (tell && Tell(Reason{0, now.text, &co::menu_text::kMissionCant})) {
+    core_log("save window: %s: %s", now.load ? "a save was not read" : "a mission did not start",
+             tell ? "the reason in the game's box" : "no box");
+    if (tell && Tell(now.load ? Reason{kLoadTitle, now.text} : Reason{0, now.text, &co::menu_text::kMissionCant})) {
         return;
     }
     if (tell) {
@@ -522,6 +549,7 @@ void OnLoop()
     AfterWin();
     AfterBriefing();
     sh::RunPending();
+    emperor::save_svx::LetGo();
 }
 
 } // namespace emperor::save_window

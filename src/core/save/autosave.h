@@ -27,9 +27,12 @@
 //      file it records as its last save, which "Resume" opens, is the one it wrote. The save at the start of a
 //      mission in the main kind (the replay file, which the game opens by its own name) keeps its name, and its
 //      older copies are <name>-old1, -old2, ... the same way. A copy, not a move: the newest file stays until the
-//      game itself writes it, so a failed write leaves last time's. Both .sav and .svx are looked at (a name is
-//      kept once: the other extension at a place we write is deleted). No older copies (only an automatic run) changes
-//      nothing: the game's own names.
+//      save itself replaces it, and our own format is replaced in one step, so a failed write leaves last time's. (The
+//      game's own writer, when ours is off after a fault, empties the file first.) The copies move up once for each
+//      save written: while none can be (a full disk) the newest and its copy are the same, and the older ones stay. A .sav
+//      and a .svx of one name (an exported save, or one the game wrote without us) are one place: both are copied, both
+//      move up, and both are deleted with it. No older copies (only an automatic run) changes nothing: the game's own
+//      names.
 //   4. The game's function, with "an autosave is being written" set for the block writer (FastBlocks).
 //
 // Faster compression (Pericles): the game compresses each block of a save with PKWARE DCL "implode" and a search
@@ -163,12 +166,18 @@ int Steer(int request, bool newMonth, int month, int firstMonth, int interval);
 std::string Join(const char *folder, const char *name);
 
 // Keeps keep older copies of the file at path (its extension .sav or .svx; the other one looked at too) as
-// <name>-old1 ... Returns what happened; on Failed, why says which file and the error.
-enum class Rotated { Nothing, Kept, Failed };
+// <name>-old1 ... Returns what happened; on Failed, why says which file and the error. Unwritten: the file is the same as
+// its newest copy, so no save was written since the last time, and the copies stay as they are. The two formats of a name
+// are one place and stay together.
+enum class Rotated { Nothing, Kept, Unwritten, Failed };
 Rotated Rotate(const std::string &path, int keep, std::string *why);
 
 // The same for a numbered file: path is <base>_1.<ext>, the copies <base>_2 ... <base>_<keep + 1>.
 Rotated RotateNumbered(const std::string &path, int keep, std::string *why);
+
+// Whether the file at path, one the game names by itself, may be deleted for good once a newer save stands beside it: it
+// is the same as its newest copy, or no copies are kept (only an automatic run). Else nothing else holds that city.
+bool MayGo(const std::string &path);
 
 // The numbered name of the game's file name: its extension kept, a trailing _<digits> dropped, then _1 ("autosave_2.sav"
 // -> "autosave_1.sav", "autosave_history.sav" -> "autosave_history_1.sav"). False when it does not fit in size.

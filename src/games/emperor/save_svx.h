@@ -23,7 +23,7 @@
 // - The part is walked block by block and must end where its last block does; the game does not look at its
 //   compressor's answer, and a failed block shows by its length.
 // - Then core/save/replace, and the save of the other format under the same name goes: a name the player gave into the
-//   Recycle Bin, a name the game writes by itself for good.
+//   Recycle Bin, a name the game writes by itself for good, or not at all while there is no copy of it (core/save/autosave).
 // - The city kept for the campaign's next mission ("<name>cNN.dat") is written as "<name>cNN.svc", so that the game
 //   without us finds no file instead of reading ours as a very old save. The one replaced is kept as ".svc.bak", the
 //   game's own as ".dat.bak". When it cannot be written, those of an earlier time are renamed so too: a later mission
@@ -87,6 +87,9 @@ bool StandIns();
 // The save window lists files of ours: whatever the player picks is read or refused with its reason (also while Reading()
 // is false: start the game again).
 bool Lists();
+
+// Once for every pass of the game's loop: the file a load that ended in an error left open is let go.
+void LetGo();
 
 // What save_game_save's detour runs; returns what save_game_save returns (0 written). caller: the return address.
 int Save(const char *path, DWORD caller, SaveGame_fn game);

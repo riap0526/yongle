@@ -29,6 +29,8 @@ If you would like to translate Yongle into your language, see [Making a language
 
 ## Bug reports and suggestions
 
-Thank you to everyone who has reported a problem or suggested an improvement, on GitHub, Reddit and elsewhere. Many of the features and fixes in Yongle began that way.
+Thank you to everyone who has given us feedback, suggested an idea or reported a bug. Many of the features and fixes in Yongle began that way. We would especially like to thank:
 
-We only put names here with permission. If something you reported or suggested is now in Yongle and you would like to be named, please tell us on GitHub.
+- **Reddit**: grandmapilot, Kaduu01, safetymoose7, Atharaphelun, cxnpmn, TheAccursedHamster, Zer0_1Sum, SkyeMreddit
+
+If you have also sent us feedback and would like to be on this list, or if you would like us to change or remove your name, please tell us on GitHub.

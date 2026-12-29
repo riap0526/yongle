@@ -4765,11 +4765,12 @@ constexpr DWORD aScreenR = 0x10de045, aSidebarDialogR = 0x115f5a0, aRedrawR = 0x
                 aTutorialNumberR = 0x875aa4, aTutorialGroupR = 0x1e52218;
 const char *g_loadPathR = "";
 int g_gameLoadsR = 0, g_screenAtBoxR = -1, g_boxesR = 0;
+int g_gameAnswerR = 0; // 1: the game empties the city and cannot open the file
 
 int __cdecl FakeGameLoadR(const char *, int)
 {
     ++g_gameLoadsR;
-    return 0;
+    return g_gameAnswerR;
 }
 
 int LoadR(const char *path, DWORD caller = 0)
@@ -5317,6 +5318,77 @@ void AttachGivesUpOurs()
     AttachGivesUp(true);
 }
 
+void PassesR(int frames);
+
+// The game empties the city and cannot open the file: never to that city, from wherever the read was asked for.
+int g_menusR = 0;
+
+void __cdecl FakeCampaignMenuR()
+{
+    ++g_menusR;
+    At<unsigned char>(aScreenR) = 0x30;
+}
+
+void SaveEmptied(const char *file)
+{
+    Thunk(0x516660, reinterpret_cast<void *>(&FakeCampaignMenuR));
+    namespace co = core::options;
+    const char *const kWhy = core::ui::notice::kSaveInUse.english;
+    int &notices = core::output::g_captionNotices;
+    std::string why;
+    g_loadPathR = file;
+    g_gameAnswerR = 1;
+    auto confirm = [&](unsigned char screen) {
+        AtScreenR(screen);
+        g_gameLoadsR = notices = g_boxesR = g_menusR = 0;
+        return emperor::save_window::ConfirmForTest(co::SaveMode::Load, "wanted");
+    };
+    for (unsigned char screen : {0x01, 0x07, 0x12, 0x48, 0x49}) {
+        const bool done = confirm(screen);
+        Check(g_menusR == 1, "a save read in a city, which is emptied: the game opens its campaign menu, with its buttons");
+        Check(!done && g_gameLoadsR == 1 && AsItWasR(0x30) && notices == 0 && !emperor::save_window::RefusedForTest(&why),
+              "a save read in a city, which is emptied and nothing read: the campaign menu, the last name as it was");
+        PassesR(2);
+        Check(g_boxesR == 0, "... no box before the menu is drawn");
+        PassesR(3);
+        Check(g_boxesR == 1 && g_screenAtBoxR == 0x30 && SaysR(g_modal.text, kWhy) &&
+                  SaysR(g_modal.title, "Load Saved Mission") && notices == 0,
+              "... then the reason in the game's box, once");
+        PassesR(5);
+        Check(g_boxesR == 1 && At<unsigned char>(aScreenR) == 0x30, "... and still the campaign menu");
+    }
+    for (unsigned char menu : {0x00, 0x30}) {
+        const bool done = confirm(menu);
+        Check(!done && AsItWasR(menu) && emperor::save_window::RefusedForTest(&why) && why == kWhy && notices == 0,
+              "the same at a menu: still there, the reason for the window");
+        PassesR(5);
+        Check(g_boxesR == 0, "... no box besides it");
+    }
+    AtScreenR(0x30);
+    g_boxesR = notices = 0;
+    emperor::save_window::ResumeForTest();
+    Check(AsItWasR(0x30) && g_boxesR == 1 && SaysR(g_modal.text, kWhy) && notices == 0,
+          "Resume Campaign, the same: still at the campaign menu, with the reason");
+    AtScreenR(0x0d);
+    g_boxesR = notices = 0;
+    LoadR(file, 0x536d3c);
+    GoesOnToTheCity();
+    emperor::save_window::OnLoop();
+    Check(At<unsigned char>(aScreenR) == 0 && g_boxesR == 1 && SaysR(g_modal.text, kWhy) && notices == 0,
+          "the command line's save, the same: the main menu, with the reason");
+    // Without the game's box.
+    emperor::save_window::SetBoxForTest(false);
+    AtScreenR(0x30);
+    g_boxesR = notices = 0;
+    emperor::save_window::ResumeForTest();
+    Check(AsItWasR(0x30) && g_boxesR == 0 && notices == 1, "Resume Campaign without the box: at the menu all the same");
+    confirm(0x01);
+    PassesR(5);
+    Check(AsItWasR(0x30) && g_boxesR == 0 && notices == 1, "a save read in a city without the box: the menu, a notice");
+    emperor::save_window::SetBoxForTest(true);
+    g_gameAnswerR = 0;
+}
+
 void SaveRefused()
 {
     namespace co = core::options;
@@ -5417,6 +5489,17 @@ void SaveRefused()
     GoesOnToTheCity();
     emperor::save_window::OnLoop();
     Check(At<unsigned char>(aScreenR) == 1 && g_boxesR == 1, "the command line's save read: the city, nothing told");
+    auto free = [&] {
+        const HANDLE h = CreateFileA(kGoodFile, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        return h != INVALID_HANDLE_VALUE && CloseHandle(h);
+    };
+    const bool shares = emperor::game_load::SharesSaves();
+    emperor::game_load::SetSharesForTest(true);
+    const bool begun = emperor::save_svx::BeginLoad(kGoodFile) != nullptr && !free();
+    emperor::save_window::OnLoop();
+    emperor::game_load::SetSharesForTest(shares);
+    Check(begun && free(), "a load that ended in an error: its file let go in the next pass");
+    SaveEmptied(kGoodFile);
     SaveRefusedBoxFaults(kRefusedFile, false);
     DeleteFileA(kRefusedFile);
     DeleteFileA(kGoodFile);

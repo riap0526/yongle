@@ -309,7 +309,7 @@ std::string ReadFile(const std::string &path)
     if (!f) {
         return "<none>";
     }
-    char buf[256];
+    char buf[1 << 18]; // the largest file of these tests
     const size_t n = std::fread(buf, 1, sizeof(buf), f);
     std::fclose(f);
     return std::string(buf, n);
@@ -513,6 +513,350 @@ void TestInterval()
           "not a new month or interval 6: the game's own; 12 skips month 6; 3 asks in Emperor's month 7");
     Check(as::Join("save\\Player", "a.sav") == "save\\Player\\a.sav" && as::Join("save\\Player\\", "a.sav") == "save\\Player\\a.sav",
           "the path: one '\\' between the folder and the name");
+}
+
+// The numbered copies as one word: what _1, _2, ... hold ('.' for one that is not there).
+std::string Numbered(int count, const char *ext = ".sav")
+{
+    std::string all;
+    for (int k = 1; k <= count; ++k) {
+        const std::string path = P(("autosave_" + std::to_string(k) + ext).c_str());
+        all += There(path) ? ReadFile(path) : ".";
+    }
+    return all;
+}
+
+void FiveNumbered()
+{
+    ClearFolder();
+    const char *const holds[] = {"E", "D", "C", "B", "A"};
+    for (int k = 1; k <= 5; ++k) {
+        WriteFile(P(("autosave_" + std::to_string(k) + ".sav").c_str()), holds[k - 1]);
+    }
+}
+
+// Both formats of a number: "s" and "x" with what each holds, a place without either ".".
+std::string Places(int count)
+{
+    std::string all;
+    for (int k = 1; k <= count; ++k) {
+        const std::string sav = P(("autosave_" + std::to_string(k) + ".sav").c_str());
+        const std::string svx = P(("autosave_" + std::to_string(k) + ".svx").c_str());
+        all += (k > 1 ? " " : "") + (There(sav) ? "s" + ReadFile(sav) : "") + (There(svx) ? "x" + ReadFile(svx) : "") +
+               (There(sav) || There(svx) ? "" : ".");
+    }
+    return all;
+}
+
+// An autosave of ours: the older ones first, the .svx written, then the .sav of the name goes.
+void Autosave(int keep, const char *holds, bool written = true)
+{
+    std::string why;
+    as::RotateNumbered(P("autosave_1.sav"), keep, &why);
+    if (written) {
+        WriteFile(P("autosave_1.svx"), holds);
+        if (as::MayGo(P("autosave_1.sav"))) {
+            DeleteFileA(P("autosave_1.sav").c_str());
+        }
+    }
+}
+
+// A .sav and a .svx of one name: an exported save, or one the game wrote while our DLL was away.
+void TestPairs()
+{
+    std::string why;
+    const std::string one = P("autosave_1.sav");
+    ClearFolder();
+    Autosave(4, "A");
+    WriteFile(one, "a"); // exported
+    Autosave(4, "B");
+    Check(Places(3) == "xB saxA .", "an exported .sav: kept beside its .svx when they move up, not beside the new one");
+    for (const char *next : {"C", "D", "E"}) {
+        Autosave(4, next);
+    }
+    Check(Places(6) == "xE xD xC xB saxA .", "... still there while its place is kept");
+    Autosave(4, "F");
+    Check(Places(6) == "xF xE xD xC xB .", "... and gone with it, both at once");
+
+    // Played without our DLL: the game wrote _1 and _2 (Emperor's two halves of the year), later than ours.
+    WriteFile(one, "h");
+    WriteFile(P("autosave_2.sav"), "g");
+    Autosave(4, "G");
+    Check(Places(6) == "xG shxF sgxE xD xC .", "saves the game wrote without us: all kept, each in its place");
+    Autosave(4, "H");
+    Check(Places(6) == "xH xG shxF sgxE xD .", "... and at the next one");
+
+    // Only one of the two in a place, the other format above and below.
+    ClearFolder();
+    WriteFile(one, "e");
+    WriteFile(P("autosave_2.svx"), "D");
+    WriteFile(P("autosave_3.sav"), "c");
+    WriteFile(P("autosave_4.svx"), "B");
+    Autosave(4, "F");
+    Check(Places(6) == "xF se xD sc xB .", "one format in each place: each moves up as it is");
+
+    // Not written (a full disk), with pairs: once, then they stay; an export meanwhile moves nothing.
+    ClearFolder();
+    for (const char *next : {"A", "B", "C", "D", "E"}) {
+        Autosave(4, next);
+    }
+    WriteFile(one, "e");
+    for (int i = 0; i < 4; ++i) {
+        Autosave(4, "", false);
+    }
+    Check(Places(6) == "sexE sexE xD xC xB .", "a pair, four autosaves not written: moved up once");
+    WriteFile(P("autosave_2.sav"), "x");
+    DeleteFileA(one.c_str());
+    Autosave(4, "", false);
+    Check(Places(6) == "xE sxxE xD xC xB .", "... a .sav beside the copy of a file that is kept: nothing moves");
+
+    // One of the two cannot be copied (a folder of its name stands in for the full disk): not again and again.
+    for (const char *ext : {".sav", ".svx"}) {
+        ClearFolder();
+        for (const char *next : {"A", "B", "C", "D", "E"}) {
+            Autosave(4, next);
+        }
+        WriteFile(one, "e");
+        as::RotateNumbered(one, 4, &why);
+        const std::string stuck = P((std::string("autosave_2") + ext).c_str());
+        DeleteFileA(stuck.c_str());
+        CreateDirectoryA(stuck.c_str(), nullptr);
+        bool failed = true;
+        for (int i = 0; i < 4; ++i) {
+            failed = as::RotateNumbered(one, 4, &why) == as::Rotated::Failed && failed;
+        }
+        RemoveDirectoryA(stuck.c_str());
+        Check(failed && Places(6) == (ext[2] == 'a' ? "sexE xE xD xC xB ." : "sexE se xD xC xB ."),
+              "half of a pair not copied four times: no older one lost");
+        Check(as::RotateNumbered(one, 4, &why) == as::Rotated::Kept && Places(6) == "sexE sexE xD xC xB .",
+              "... then it can: beside its other half, nothing moves");
+    }
+
+    // One of the two has its copy, the other is new: the copy moves up, so both are copied again and stay together.
+    for (const int keep : {1, 4}) {
+        ClearFolder();
+        WriteFile(P("autosave_1.svx"), "C");
+        WriteFile(P("autosave_2.svx"), "C");
+        WriteFile(P("autosave_2.sav"), "g");
+        WriteFile(one, "p"); // the game's own, written while ours is off
+        Autosave(keep, "D");
+        Check(Places(4) == (keep == 1 ? "xD spxC . ." : "xD spxC sgxC ."), "one of a pair new: the copy holds both");
+    }
+    ClearFolder();
+    WriteFile(one, "a");
+    WriteFile(P("autosave_1.svx"), "B");
+    WriteFile(P("autosave_2.sav"), "a");
+    WriteFile(P("autosave_2.svx"), "A");
+    Autosave(1, "C");
+    Check(Places(3) == "xC saxB .", "... the same the other way round");
+
+    // Its .sav cannot be read by anyone: the .svx has its copy all the same.
+    ClearFolder();
+    WriteFile(one, "a");
+    WriteFile(P("autosave_1.svx"), "A");
+    const HANDLE taken = CreateFileA(one.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    const bool half = as::RotateNumbered(one, 4, &why) == as::Rotated::Failed;
+    CloseHandle(taken);
+    Check(half && Places(3) == "saxA xA .", "the .sav cannot be copied: the .svx is, and it says Failed");
+    // The same with an older .sav in the next place, one autosave after another: no new city may go without its copy.
+    for (const bool ours : {true, false}) { // which of the two the others go on writing
+        ClearFolder();
+        const std::string stuck = ours ? one : P("autosave_1.svx"), goes = ours ? P("autosave_1.svx") : one;
+        WriteFile(stuck, "a");
+        WriteFile(ours ? P("autosave_2.sav") : P("autosave_2.svx"), "g");
+        const HANDLE held = CreateFileA(stuck.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        bool failed = true;
+        for (const char *next : {"A", "B", "C", "D"}) {
+            if (There(goes)) {
+                failed = failed && as::RotateNumbered(one, 4, &why) == as::Rotated::Failed;
+            }
+            WriteFile(goes, next);
+        }
+        const bool still = as::RotateNumbered(one, 4, &why) == as::Rotated::Failed; // D's copy
+        const bool again = as::RotateNumbered(one, 4, &why) == as::Rotated::Failed; // not written: nothing moves
+        CloseHandle(held);
+        Check(failed && still && again && Places(6) == (ours ? "saxD xD xC xB xA ." : "sDxa sD sC sB sA ."),
+              ours ? "a .sav that cannot be read and has an older one after it: every new .svx has its copy"
+                   : "... a .svx, with the game writing the .sav: the same");
+    }
+
+    // Stopped between the two renames of a pair, and on from there.
+    ClearFolder();
+    for (const char *next : {"A", "B", "C", "D"}) {
+        Autosave(4, next);
+    }
+    WriteFile(P("autosave_5.sav"), "a"); // number 4's .sav, its .svx (A) still there
+    Autosave(4, "E");
+    Autosave(4, "F");
+    Check(Places(6) == "xF xE xD xC xB .", "stopped between the two of a pair: the numbers go on, no newer one lost");
+
+    // The .svx of a pair cannot be moved: its .sav goes back to it, and the next times delete nothing more.
+    ClearFolder();
+    for (const char *next : {"A", "B", "C", "D", "E"}) {
+        Autosave(4, next);
+    }
+    WriteFile(P("autosave_3.sav"), "c");
+    const HANDLE other = CreateFileA(P("autosave_3.svx").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                     OPEN_EXISTING, 0, nullptr);
+    as::Rotated r = as::Rotated::Kept;
+    for (int i = 0; i < 3; ++i) {
+        r = as::RotateNumbered(one, 4, &why);
+    }
+    CloseHandle(other);
+    Check(r == as::Rotated::Failed && why.find("autosave_3.svx") != std::string::npos &&
+              Places(6) == "xE xD scxC . xB .",
+          "half of a pair cannot be moved: the two stay together, only the oldest is gone");
+
+    // Fewer to keep: both of a place go.
+    ClearFolder();
+    for (const char *next : {"A", "B", "C", "D", "E"}) {
+        Autosave(4, next);
+        WriteFile(one, next);
+    }
+    Autosave(2, "F");
+    Check(Places(6) == "xF sExE sDxD . . .", "keep lowered: both formats past it deleted");
+
+    // What may be deleted for good beside the new save: only what has a copy.
+    ClearFolder();
+    WriteFile(one, "A");
+    Check(!as::MayGo(one), "a .sav without a copy: not to be deleted for good");
+    WriteFile(P("autosave_2.svx"), "A");
+    Check(!as::MayGo(one), "... nor with one in the other format only");
+    WriteFile(P("autosave_2.sav"), "B");
+    Check(!as::MayGo(one), "... nor with another city there");
+    WriteFile(P("autosave_2.sav"), "A");
+    Check(as::MayGo(one), "... with its copy: it may go");
+    const HANDLE reader = CreateFileA(P("autosave_2.sav").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    Check(!as::MayGo(one), "... a copy that cannot be read: not");
+    CloseHandle(reader);
+    WriteFile(P("autosave_1.svx"), "C");
+    Check(!as::MayGo(P("autosave_1.svx")), "a .svx (the .sav is the new one): not with another .svx there");
+    WriteFile(P("autosave_2.svx"), "C");
+    Check(as::MayGo(P("autosave_1.svx")), "... with its copy: it may go");
+    const std::string replay = P("autosave_replay.sav");
+    WriteFile(replay, "R");
+    Check(!as::MayGo(replay), "the start of a mission without a copy: not");
+    WriteFile(P("autosave_replay-old1.sav"), "R");
+    Check(as::MayGo(replay), "... with one: it may go");
+}
+
+// Autosaves that cannot be written (a full disk): the older ones make room once, for the save that is due, and then
+// stay until a save has been written.
+void TestRotateUnwritten()
+{
+    std::string why;
+    const std::string one = P("autosave_1.sav");
+    FiveNumbered();
+    for (int i = 0; i < 4; ++i) {
+        as::RotateNumbered(one, 4, &why);
+    }
+    Check(Numbered(6) == "EEDCB.", "four autosaves in a row not written: only the oldest is gone, as after one");
+    WriteFile(one, "F");
+    Check(Numbered(6) == "FEDCB.", "... the next one written: the newest five, none twice");
+    as::RotateNumbered(one, 4, &why);
+    WriteFile(one, "G");
+    Check(Numbered(6) == "GFEDC.", "... and on as before");
+
+    // The copy of the newest cannot be made either (a folder of its name stands in for the full disk).
+    FiveNumbered();
+    DeleteFileA(P("autosave_2.sav").c_str());
+    CreateDirectoryA(P("autosave_2.sav").c_str(), nullptr);
+    bool failed = true;
+    for (int i = 0; i < 4; ++i) {
+        failed = as::RotateNumbered(one, 4, &why) == as::Rotated::Failed && failed;
+    }
+    RemoveDirectoryA(P("autosave_2.sav").c_str());
+    Check(failed && Numbered(6) == "E.CBA.", "the copy fails four times: said each time, no older one lost");
+    as::RotateNumbered(one, 4, &why);
+    WriteFile(one, "F");
+    Check(Numbered(6) == "FECBA.", "... then it can: into the free place, the others stay where they are");
+
+    // A free place further up (stopped between two renames): only what is before it moves.
+    FiveNumbered();
+    DeleteFileA(P("autosave_4.sav").c_str());
+    as::RotateNumbered(one, 4, &why);
+    Check(Numbered(6) == "EEDCA.", "a place free in the middle: those before it move up, the oldest stays");
+    FiveNumbered();
+    DeleteFileA(P("autosave_3.sav").c_str());
+    Check(as::RotateNumbered(one, 4, &why) == as::Rotated::Kept && Numbered(6) == "EEDBA.",
+          "... with two above it: both stay");
+
+    // The start of a mission, and our own format.
+    ClearFolder();
+    const std::string replay = P("autosave_replay.sav");
+    WriteFile(P("autosave_replay.svx"), "C");
+    WriteFile(P("autosave_replay-old1.svx"), "B");
+    WriteFile(P("autosave_replay-old2.sav"), "A");
+    for (int i = 0; i < 4; ++i) {
+        as::Rotate(replay, 3, &why);
+    }
+    Check(ReadFile(P("autosave_replay.svx")) == "C" && ReadFile(P("autosave_replay-old1.svx")) == "C" &&
+              ReadFile(P("autosave_replay-old2.svx")) == "B" && ReadFile(P("autosave_replay-old3.sav")) == "A" &&
+              CountFiles() == 4,
+          "the start of a mission, .svx and an older .sav: moved up once in four");
+
+    // Alike in length only, or in one format only: a save was written since.
+    ClearFolder();
+    WriteFile(one, "AB");
+    WriteFile(P("autosave_2.sav"), "AC");
+    as::RotateNumbered(one, 4, &why);
+    Check(ReadFile(P("autosave_3.sav")) == "AC" && ReadFile(P("autosave_2.sav")) == "AB",
+          "the same length, other bytes: a new save, moved up");
+    for (const std::string &copy : {std::string("ABC"), std::string("A")}) { // longer, shorter
+        ClearFolder();
+        WriteFile(one, "AB");
+        WriteFile(P("autosave_2.sav"), copy);
+        as::RotateNumbered(one, 4, &why);
+        Check(ReadFile(P("autosave_3.sav")) == copy && ReadFile(P("autosave_2.sav")) == "AB",
+              "another length, the same as far as they go: a new save, moved up");
+    }
+    ClearFolder();
+    const std::string large(200000, 'x');
+    WriteFile(one, large + "A");
+    WriteFile(P("autosave_2.sav"), large + "B");
+    as::RotateNumbered(one, 4, &why);
+    Check(ReadFile(P("autosave_3.sav")) == large + "B" && ReadFile(P("autosave_2.sav")) == large + "A",
+          "large files, only the last byte differs: a new save, moved up");
+    as::RotateNumbered(one, 4, &why);
+    Check(!There(P("autosave_4.sav")) && ReadFile(P("autosave_3.sav")) == large + "B", "... large files alike: they stay");
+
+    // Another program has one of the two for itself. The newest: nothing is moved or deleted before it is known whether a
+    // save was written. Its copy: it may still be moved; when it cannot be, that costs the oldest once.
+    FiveNumbered();
+    HANDLE other = CreateFileA(one.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    why.clear();
+    as::Rotated r = as::RotateNumbered(one, 4, &why);
+    CloseHandle(other);
+    Check(r == as::Rotated::Failed && why.find("autosave_1.sav") != std::string::npos && Numbered(6) == "EDCBA.",
+          "the newest cannot be read: Failed with its name, nothing changed");
+    FiveNumbered();
+    other = CreateFileA(P("autosave_2.sav").c_str(), GENERIC_READ, FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    r = as::RotateNumbered(one, 4, &why);
+    CloseHandle(other);
+    Check(r == as::Rotated::Kept && Numbered(6) == "EEDCB.", "the copy cannot be read but moved: moved up like the others");
+    FiveNumbered();
+    other = CreateFileA(P("autosave_2.sav").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    why.clear();
+    for (int i = 0; i < 3; ++i) {
+        r = as::RotateNumbered(one, 4, &why);
+    }
+    CloseHandle(other);
+    Check(r == as::Rotated::Failed && why.find("autosave_2.sav") != std::string::npos && Numbered(6) == "ED.CB.",
+          "... nor moved, three times: Failed with its name, only the oldest is gone");
+    ClearFolder();
+    WriteFile(P("autosave_1.svx"), "A");
+    WriteFile(P("autosave_2.sav"), "A");
+    as::RotateNumbered(one, 4, &why);
+    Check(ReadFile(P("autosave_2.svx")) == "A" && ReadFile(P("autosave_3.sav")) == "A" && !There(P("autosave_2.sav")),
+          "the same bytes in the other format: moved up");
+
+    TestPairs();
+
+    // Fewer to keep, while the saves are not written: the ones past the number still go, the kept ones stay.
+    FiveNumbered();
+    as::RotateNumbered(one, 4, &why);
+    as::RotateNumbered(one, 2, &why);
+    Check(Numbered(6) == "EED...", "keep lowered while no save is written: only those past it deleted");
 }
 
 void TestRotate()
@@ -900,6 +1244,9 @@ void TestAutomatic()
     Check(LogContains("zeus: autosave: interval 6, keep 0, compression original (an automatic run: always original "
                       "unless the run asks)"),
           "log: an automatic run's state");
+    ClearFolder();
+    WriteFile(P("autosave_1.sav"), "A");
+    Check(as::MayGo(P("autosave_1.sav")), "... no copies are kept in it: a .sav of the name may go, as in the original");
     // Padded as the test runner pads it: the whole "NAME=value" string 400 characters long.
     std::wstring padded = L"1,2,fast";
     padded.resize(400 - std::wcslen(as::kRunVariable) - 1, L' ');
@@ -1020,6 +1367,7 @@ int main(int argc, char **argv)
         TestPredict();
         TestInterval();
         TestRotate();
+        TestRotateUnwritten();
         TestCompressor();
         TestBlocks();
         TestZeusEndToEnd();

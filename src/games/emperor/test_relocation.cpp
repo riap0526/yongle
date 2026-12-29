@@ -19,6 +19,7 @@
 #include "core/log.h"
 #include "core/platform/exe_identity.h"
 #include "core/ui/notice.h"
+#include "games/emperor/game_load.h"
 #include "games/emperor/larger_tables.h"
 #include "games/emperor/relocation.h"
 #include "games/emperor/save_svx.h"
@@ -1026,6 +1027,16 @@ void SaveSvx(const char *path)
         Check(false, "svx: the exe read and the larger tables set");
         return;
     }
+    // save_game_load's call that opens the file: push 0 (exception), push the mode, push the path.
+    constexpr DWORD kLoad = 0x534a30, kMode = 0x534a9e;
+    const BYTE *const code = reinterpret_cast<const BYTE *>(kLoad + cs::g_imageShift);
+    std::vector<BYTE> want(code, code + 0x1b8);
+    const bool alone = want[kMode - kLoad] == 0 && want[kMode - kLoad - 1] == 0x6a;
+    want[kMode - kLoad] = 0x20; // CFile::shareDenyWrite
+    Check(alone && emperor::game_load::ShareSavesForTest() && std::memcmp(code, want.data(), want.size()) == 0,
+          "the game's open of a save: others may read it; nothing else of the function changed");
+    Check(!emperor::game_load::ShareSavesForTest() && std::memcmp(code, want.data(), want.size()) == 0,
+          "... not the known code any more: refused, nothing changed");
     SaveSvxTests(&Check);
 }
 

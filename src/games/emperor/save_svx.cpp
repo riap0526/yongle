@@ -453,7 +453,18 @@ bool WriteSteps(WriteArgs *a)
     at = rp::Now();
     std::string other = "none";
     if (!linked) {
-        other = rp::RemoveOther(a->path, a->caller == kPlayerSave);
+        const bool player = a->caller == kPlayerSave;
+        if (player || core::save::autosave::MayGo(a->path)) {
+            other = rp::RemoveOther(a->path, player);
+        }
+        else if (rp::Exists(a->path)) {
+            // Nothing else holds that city: it stays, the older of the two, until the next autosave has made its copy.
+            // (Not into the Recycle Bin: Windows may handle messages meanwhile, in the middle of a save the player did not ask for.)
+            other = "kept (there is no copy of it)";
+        }
+        if (rp::Exists(a->path) && !files::MakeNewer(target, a->path)) {
+            other += "; it is the later of the two and may be read instead";
+        }
     }
     else if (rp::Exists(a->path)) { // the game's own, from before ours: kept beside it, never read again
         SetAside(a->path, &other);
@@ -735,6 +746,7 @@ struct Pending {
 };
 Pending g_pending;
 std::string g_loadPath;
+rp::Held g_held; // the game's own save, while the game reads it
 
 struct LoadArgs {
     std::string path; // the file read (after the choice of the two)
@@ -1440,12 +1452,33 @@ const char *BeginLoad(const char *path)
         g_holding = false;
         return nullptr;
     }
+    if (!g_pending.active && !g_pending.copy) { // the game's own save, as it is
+        std::string why;
+        if (g_held.Open(g_loadPath, !game_load::SharesSaves(), &why) == rp::Held::State::InUse) {
+            core_log("larger saves: \"%s\" not read: %s; the city is as it was", g_loadPath.c_str(), why.c_str());
+            TellRefusal(g_loadPath, notice::kSaveInUse, false);
+            g_holding = false;
+            return nullptr;
+        }
+    }
     return g_loadPath.c_str();
+}
+
+void LetGo()
+{
+    g_held.Close();
 }
 
 void EndLoad(int r)
 {
+    g_held.Close();
+    const bool ours = g_pending.active; // Finish tells of one of ours
+    const std::string path = g_pending.copy ? g_pending.path : g_loadPath;
     Finish(r != 0 ? "it could not open its save" : "it returned without reading the city");
+    if (g_on && r != 0 && !ours && rp::Exists(path)) {
+        core_log("larger saves: \"%s\": the game could not open it, and has emptied the city already", path.c_str());
+        TellRefusal(path, notice::kSaveInUse, true);
+    }
     g_holding = false;
 }
 

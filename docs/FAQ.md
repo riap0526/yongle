@@ -1,3 +1,5 @@
+**English** | [繁體中文](zh-TW/FAQ.md) | [简体中文](zh-CN/FAQ.md)
+
 # FAQ
 
 Back to the [README](../README.md).
@@ -10,6 +12,7 @@ Back to the [README](../README.md).
 - [Can I play on an older version of Windows?](#can-i-play-on-an-older-version-of-windows)
 - [Are my saved games safe? Can I go back to the original game?](#are-my-saved-games-safe-can-i-go-back-to-the-original-game)
 - [The game says it can't open a save. What can I do?](#the-game-says-it-cant-open-a-save-what-can-i-do)
+- [The original game looks zoomed in without Yongle. What can I do?](#the-original-game-looks-zoomed-in-without-yongle-what-can-i-do)
 - [Does Yongle change how the game plays?](#does-yongle-change-how-the-game-plays)
 - [Does multiplayer work? And the Campaign Creator?](#does-multiplayer-work-and-the-campaign-creator)
 - [Can I use Yongle together with cnc-ddraw, dgVoodoo or another ddraw.dll?](#can-i-use-yongle-together-with-cnc-ddraw-dgvoodoo-or-another-ddrawdll)
@@ -18,6 +21,7 @@ Back to the [README](../README.md).
 **[Display and settings](#display-and-settings)**
 
 - [The text is too small on my screen. Can it be larger?](#the-text-is-too-small-on-my-screen-can-it-be-larger)
+- [Why don't the menus have a full-screen background?](#why-dont-the-menus-have-a-full-screen-background)
 - [The screen looks wrong after I changed a setting. How do I undo it?](#the-screen-looks-wrong-after-i-changed-a-setting-how-do-i-undo-it)
 - [How do I skip the intro movie?](#how-do-i-skip-the-intro-movie)
 - [Why Direct3D 11 by default?](#why-direct3d-11-by-default)
@@ -42,7 +46,7 @@ Not for now. Yongle works inside the original Windows `Emperor.exe`, so it runs 
 
 Yongle is made and tested with the **English GOG release**, version 1.0.1.0 (the `Emperor.exe` SHA256 is in the [README](../README.md#requirements)). GOG only sells the English edition. Other languages were only sold on the original retail CDs; those editions, and other releases, have not been tested: Yongle may work with them, but it may have problems, or some of its features may not work.
 
-To play the English edition in another language, you need a language pack. None is included yet, but you can [make one yourself](LANGUAGE_PACKS.md).
+To play the English edition in another language, you need a language pack. None is included yet, but you can [make one yourself](LANGUAGE_PACKS.md). A language pack doesn't change the speech or the videos. If you also own the game in another language, we plan to let you use the speech and the videos from your own copy in the next version.
 
 With any `Emperor.exe` other than the tested one, Yongle shows "Untested Emperor.exe" at the top of the screen for 20 seconds at the start, and the log says which exe it is. Before changing the game, Yongle also checks that it knows the parts of `Emperor.exe` it is about to change. If it doesn't, it makes none of its game changes: you get the original game at its own 1024×768, shown in Yongle's window, and the log says so at the start. If you have another version, please tell us how it went, with the log.
 
@@ -54,7 +58,7 @@ Yes, for the names of your saves. When you save a game, type the name with your 
 
 You can't type Chinese yet when you name a new player: that name can only have English letters, numbers and some accented letters.
 
-To see the Chinese characters, you need a language pack with a Chinese font in your `languages` folder, even if you play in English. Without one, you see an empty box for each character, but the file still gets the name you typed, and you can load the save.
+To see the Chinese characters, you need a language pack with a Chinese font in your `languages` folder, even if you play in English. So far, Yongle doesn't come with one. Without one, you see an empty box for each character, but the file still gets the name you typed, and you can load the save.
 
 We have tried this with Microsoft's input methods for Traditional Chinese (Bopomofo), Simplified Chinese (Pinyin) and Japanese. Others, such as Korean ones, use the same code in the game, but we haven't tried them, so please tell us if yours doesn't work. To see Japanese or Korean characters, you need a language pack with a font that has them.
 
@@ -74,16 +78,18 @@ Yes. The original game can't open the files Yongle writes, and they don't appear
 
 Yongle opens the original game's saves, maps and campaigns, and opening one does not change it. When you save, Yongle writes its own kind of file, and its name ends in `.svx`. If you save under the name of an original save (`.sav`), the old file goes to the Recycle Bin.
 
+If you turned on *Auto defend* in a city, turn it off there and save the city before you export it. The original game has no switch for it.
+
 To go back to the original game:
 
 1. In Yongle, open the load window, select a save you want to keep and click **Export for the original game**. Yongle writes a copy that ends in `.sav` to the same folder, and the original game can open it. Do this for each save you want to keep.
-2. Close the game and delete `ddraw.dll`.
+2. Close the game and delete `ddraw.dll`. If the original game then looks zoomed in, see [what you can do](#the-original-game-looks-zoomed-in-without-yongle-what-can-i-do).
 
 If you are in the middle of a campaign, finish it before you remove Yongle. Some missions go back to a city you built in an earlier mission. If you won that earlier mission with Yongle, its city can't be exported, and the original game returns to the campaign menu instead of starting the new mission.
 
 Some saves can't be exported. For those, the text on the button is red. Point at the button to see why. A city that has ever gone past the original game's limits can't be exported, even if you make it smaller again.
 
-The exported file is a copy of the city at that moment. If you save under the same name in Yongle again, that copy goes to the Recycle Bin, so export the save again when you need it.
+The exported file is a copy of the city at that moment. If you save under the same name in Yongle again, that copy goes to the Recycle Bin, so export the save again when you need it. If you export an autosave, give the `.sav` copy a name of your own in Windows. Otherwise, Yongle renumbers it together with that autosave and later deletes both, without using the Recycle Bin.
 
 The exported copy has the same name as the save. If the name has characters your Windows isn't set up for, such as Chinese ones on an English Windows, the original game may not be able to open the copy. In that case, rename the copy in Windows and use only English letters.
 
@@ -100,9 +106,20 @@ The message gives the likely reason. Nothing in the save file is changed.
 - **"This city is too large":** the city is larger than the original game allows, and Yongle's larger limits aren't working. Restart the game and try again. If that doesn't help, please [report it](../README.md#reporting-problems), with the log.
 - **"Please restart the game":** something went wrong in Yongle. Restart the game and load the save again. Please report this too.
 
+### The original game looks zoomed in without Yongle. What can I do?
+
+When the display scale in Windows is above 100% (Settings > System > Display), Windows enlarges old programs. Part of the original game's picture can then be cut off. This doesn't happen with Yongle. For the original game, you can change it in Windows:
+
+1. In the game's folder, right-click `Emperor.exe` and choose **Properties**.
+2. Open the **Compatibility** tab and click **Change high DPI settings**.
+3. Tick **Override high DPI scaling behavior**, and choose **Application** in the list below it.
+4. Click **OK** in both windows, and start the game again.
+
+You don't need to undo this if you use Yongle again later.
+
 ### Does Yongle change how the game plays?
 
-Very little so far: Yongle fixes some of the original game's bugs, and cities can have more buildings and people than the original game allows. Until a city goes past the original limits, the higher ones change nothing. Once a city has gone past the original limits, you can't export it for the original game anymore, even if you make it smaller again (see [Are my saved games safe?](#are-my-saved-games-safe-can-i-go-back-to-the-original-game)). Options also lets you change the game's own difficulty and auto defend, which the game has but never lets you change (see [FEATURES](FEATURES.md)). The other changes are about the display, the sound and the controls. Later, guided by what players ask for, Yongle may add gameplay improvements, closer to what Augustus does for Caesar 3 than to a strictly faithful remake. They would be options you choose.
+Very little so far: Yongle fixes some of the original game's bugs, and cities can have more buildings, and more people and animals on the map at once, than the original game allows. Until a city goes past the original limits, the higher ones change nothing. Once a city has gone past the original limits, you can't export it for the original game anymore, even if you make it smaller again (see [Are my saved games safe?](#are-my-saved-games-safe-can-i-go-back-to-the-original-game)). Options also lets you change the game's own difficulty and auto defend, which the game has but never lets you change (see [FEATURES](FEATURES.md)). The other changes are about the display, the sound and the controls. Later, guided by what players ask for, Yongle may add gameplay improvements, closer to what Augustus does for *Caesar III* than to a strictly faithful remake. They would be options you choose.
 
 ### Does multiplayer work? And the Campaign Creator?
 
@@ -124,6 +141,18 @@ Yes, for *Zeus + Poseidon*: [Pericles](https://github.com/riap0526/pericles) is 
 ### The text is too small on my screen. Can it be larger?
 
 Yes: raise the **Display scale** (Options > Video), or choose *Auto*. On a screen more than 1080 pixels high, *Auto* enlarges the game as if the screen were 1080 pixels high. Everything in the game is drawn larger, text included, on every screen of the game. Sharper, scalable fonts may be looked at later.
+
+### Why don't the menus have a full-screen background?
+
+The game's menu pictures are 1024×768 pixels and its loading screens 800×600, a 4:3 shape. Most screens today are wider (16:9) and have many more pixels. In the main menu, the panel is part of the picture, and the game draws its buttons at fixed places on top. So Yongle can only enlarge the whole picture, buttons included. To fill a 16:9 screen, the menus would have to be stretched by a third, or lose a quarter of their height at the top and bottom. On a 21:9 screen, it would be even more. Doing it well would take newly drawn pictures, and changes to how the menus are drawn.
+
+This is easier in *Caesar III* and *Pharaoh*. The pictures of their main menus have no panels in them, and projects such as Augustus and Akhenaten draw the panels and buttons themselves, so they can enlarge just the picture.
+
+We don't include upscaled versions of the original pictures. They are still the publisher's pictures, and we don't share the game's files. We also don't use images that were made or upscaled by AI.
+
+You can choose what is shown around the menus. By default, it's a blurred picture of the last city you played. You can [use a picture of your own](MENU_BACKGROUND.md) instead. It is also shown around the menus and not behind the buttons, and it is blurred and darkened too, but you can change how much. For three other looks, see *Menu screens* in Options > Video.
+
+If you would like to draw new pictures for Yongle that fit the style of the original game, without using AI, please contact us on GitHub.
 
 ### The screen looks wrong after I changed a setting. How do I undo it?
 
@@ -168,12 +197,12 @@ The files:
 
 Yongle also makes some files in the places where the game keeps its own:
 
-- In the folder with your saved games: your saves (`.svx`), and files whose names begin with `start_` and end in `.svc`. Replay map uses the `start_` files to go back to the start of a mission. If you delete them, you may not be able to replay those missions. When you delete a player in the game, these files are deleted too.
-- Also in that folder: the autosaves. `autosave_history_1.svx` (or `autosave_1.svx` outside a campaign) is the newest, `_2` the one before it, and so on. `autosave_replay.svx` is the save from the start of the mission, and its older copies end in `-old1`, `-old2` and so on.
+- In the folder with your saved games: your saves (`.svx`), and files whose names begin with `start_` and end in `.svc`. Some missions go on in a city that you built in an earlier one. For each of these, Yongle keeps a save from its start in a `start_` file, so that Replay map can start it again. If you delete these files, you may not be able to replay those missions. When you delete a player in the game, that player's saves and the `start_` files are deleted too. They don't go to the Recycle Bin.
+- Also in that folder: the autosaves. `autosave_history_1.svx` (or `autosave_1.svx` outside a campaign) is the newest, `_2` the one before it, and so on. `autosave_replay.svx` is the save from the start of the mission that you began last, and its older copies end in `-old1`, `-old2` and so on.
 - Also in that folder: cities from earlier missions of a campaign. These files end in `.svc` too, but their names don't begin with `start_`. Some later missions start with one of these cities, so please don't delete them before you have finished the campaign. Files that end in `.svc.bak` or `.svc.bad` are older copies that Yongle doesn't use.
 - The `languages` folder in the game folder has your language packs. Without it, you can only play in English.
 
-Before you uninstall, export the saves you want to play in the original game (see [Are my saved games safe?](#are-my-saved-games-safe-can-i-go-back-to-the-original-game)). Then delete `ddraw.dll`. You can also delete `ddraw.syms` (it only helps the log describe errors), the `languages` folder (if there is one) and Yongle's own files (the first list above), or the whole `Documents\My Games\Yongle` or `%LOCALAPPDATA%\Yongle` folder if they are there. Your saves stay in the game's own save folder. Yongle does not change the game's installed files.
+Before you uninstall, export the saves you want to play in the original game (see [Are my saved games safe?](#are-my-saved-games-safe-can-i-go-back-to-the-original-game)). If you are in the middle of a campaign, finish it first. Then delete `ddraw.dll`. You can also delete `ddraw.syms` (it only helps the log describe errors), the `languages` folder (if there is one) and Yongle's own files (the first list above), or the whole `Documents\My Games\Yongle` or `%LOCALAPPDATA%\Yongle` folder if they are there. Your saves stay in the game's own save folder. Yongle does not change the game's installed files.
 
 ### What is the log for, and what is in it?
 

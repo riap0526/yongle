@@ -104,6 +104,23 @@ std::string Pick(const std::string &path, const std::string &chosen, const Pair 
     return path;
 }
 
+bool MakeNewer(const std::string &ours, const std::string &games)
+{
+    if (WriteTime(ours) >= WriteTime(games)) {
+        return true;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    const HANDLE h = CreateFileW(file_names::Real(ours).c_str(), FILE_WRITE_ATTRIBUTES,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    const bool set = GetFileAttributesExW(file_names::Real(games).c_str(), GetFileExInfoStandard, &a) &&
+                     SetFileTime(h, nullptr, nullptr, &a.ftLastWriteTime);
+    CloseHandle(h);
+    return set;
+}
+
 int ExistsEither(const char *path, Exists_fn exists, const Pair &ext)
 {
     if (exists(path)) {

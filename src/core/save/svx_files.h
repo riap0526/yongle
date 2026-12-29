@@ -56,6 +56,9 @@ bool MayBeOurs(const std::string &path, const char (&mark)[svx::kMarkSize + 1], 
 // Also while our reader is off: the game layer then refuses ours, and never gives the game the other file of the name in
 // its place, which is another city, nor a name with no file, for which the game would give up its city.
 std::string Pick(const std::string &path, const std::string &chosen, const Pair &ext);
+// After ours was written and the game's own of the name is still there: Pick must give ours. It has the later time, unless
+// the clock was put back since the other was written: then ours gets the other's time. False: that could not be done.
+bool MakeNewer(const std::string &ours, const std::string &games);
 
 // The game's own look for a file: its answer, and when there is none, ours of the same name, or the file a name of ours
 // stands for (core/save/file_names). exists and open are the game's own functions (a file it opens, it closes itself

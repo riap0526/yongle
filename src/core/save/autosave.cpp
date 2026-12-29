@@ -150,6 +150,16 @@ bool Remove(const std::string &path, std::string *why)
 
 const char *const kExt[2] = {".sav", ".svx"};
 
+const char *RotatedName(as::Rotated r)
+{
+    switch (r) {
+    case as::Rotated::Kept: return "kept";
+    case as::Rotated::Unwritten: return "as they were, the newest is the same file";
+    case as::Rotated::Failed: return "failed";
+    default: return "none";
+    }
+}
+
 // ---- sim_after_tick ----
 
 struct Prepare {
@@ -399,13 +409,13 @@ void AfterTick(const Layout &l, void(__cdecl *original)())
         core_log("%s: autosave: %s written in %.1f ms (%d blocks compressed fast in %.1f ms, %d stored; older copies: "
                  "%s in %.1f ms; request %d -> %d)",
                  l.log, c.path.c_str(), ms, g_stats.packed, Ms(g_stats.packTicks), g_stats.stored,
-                 c.rotated == Rotated::Kept ? "kept" : c.rotated == Rotated::Failed ? "failed" : "none", c.rotateMs,
+                 RotatedName(c.rotated), c.rotateMs,
                  c.steered, after);
     }
     else {
         core_log("%s: autosave: %s written in %.1f ms (older copies: %s in %.1f ms; request %d -> %d)", l.log,
                  c.path.c_str(), ms,
-                 c.rotated == Rotated::Kept ? "kept" : c.rotated == Rotated::Failed ? "failed" : "none", c.rotateMs,
+                 RotatedName(c.rotated), c.rotateMs,
                  c.steered, after);
     }
 }
@@ -526,7 +536,56 @@ std::string WithoutExtension(const std::string &path)
     return path;
 }
 
-// The copies of the file <base><kExt[e]> are old(k, e), k = 1 (the newest) .. keep.
+enum class Alike { Yes, No, Unread, CopyUnread };
+
+// Whether two files that are there hold the same bytes. Unread: the first cannot be read now (*which); CopyUnread: the
+// second.
+Alike SameBytes(const std::string &a, const std::string &b, std::string *which)
+{
+    const std::string *const paths[2] = {&a, &b};
+    HANDLE f[2] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
+    LARGE_INTEGER size[2]{};
+    Alike r = Alike::Yes;
+    for (int i = 0; i < 2 && r == Alike::Yes; ++i) {
+        f[i] = CreateFileA(paths[i]->c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f[i] == INVALID_HANDLE_VALUE || !GetFileSizeEx(f[i], &size[i])) {
+            *which = Error("could not read", *paths[i]);
+            r = i ? Alike::CopyUnread : Alike::Unread;
+        }
+    }
+    if (r == Alike::Yes && size[0].QuadPart != size[1].QuadPart) {
+        r = Alike::No;
+    }
+    constexpr DWORD kPart = 1u << 16;
+    std::vector<char> part[2] = {std::vector<char>(kPart), std::vector<char>(kPart)};
+    for (LONGLONG left = size[0].QuadPart; r == Alike::Yes && left > 0;) {
+        const DWORD want = left > kPart ? kPart : static_cast<DWORD>(left);
+        for (int i = 0; i < 2 && r == Alike::Yes; ++i) {
+            DWORD got = 0;
+            if (!::ReadFile(f[i], part[i].data(), want, &got, nullptr) || got != want) {
+                *which = Error("could not read", *paths[i]);
+                r = i ? Alike::CopyUnread : Alike::Unread;
+            }
+        }
+        if (r == Alike::Yes && std::memcmp(part[0].data(), part[1].data(), want) != 0) {
+            r = Alike::No;
+        }
+        left -= want;
+    }
+    for (HANDLE h : f) {
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+    }
+    return r;
+}
+
+// The copies of the file <base><kExt[e]> are old(k, e), k = 1 (the newest) .. keep. The two formats of a name are one
+// place: they move up and are deleted together, for either may hold the later city (an exported save, or one the game
+// wrote without us). The places move up only for a file that has no copy yet: while saves cannot be written (a full disk)
+// the file and its newest copy stay the same, and moving up every time would replace every older city by the same one.
+// For the same reason they move no further than the first place that is free: a copy that could not be made leaves one.
 template <typename Old> Rotated Copies(const std::string &base, int keep, Old old, std::string *why)
 {
     if (keep <= 0) {
@@ -535,54 +594,91 @@ template <typename Old> Rotated Copies(const std::string &base, int keep, Old ol
     if (keep > kMaxKeep) {
         keep = kMaxKeep;
     }
-    bool current[2];
+    bool wanted[2]; // the files without a copy
     for (int e = 0; e < 2; ++e) {
-        current[e] = Exists(base + kExt[e]);
+        wanted[e] = Exists(base + kExt[e]);
     }
-    if (!current[0] && !current[1]) {
+    if (!wanted[0] && !wanted[1]) {
         return Rotated::Nothing; // nothing to keep yet
     }
-    // The oldest one kept is about to be replaced; and those past the number (it was larger before) go too.
-    for (int k = kMaxKeep; k >= keep; --k) {
+    bool others = false; // the first place holds a copy of something else: it has to move
+    bool unread = false; // one of the two cannot be read now, so whether it has its copy is not known
+    for (int e = 0; e < 2; ++e) {
+        const std::string file = base + kExt[e], copy = old(1, e);
+        if (!Exists(copy)) {
+            continue;
+        }
+        if (!wanted[e]) {
+            others = true;
+            continue;
+        }
+        std::string which;
+        const Alike a = SameBytes(file, copy, &which);
+        if (a == Alike::Unread) {
+            if (why) {
+                *why = which;
+            }
+            unread = true;
+            wanted[e] = false;
+            continue;
+        }
+        // A copy that cannot be read is taken for another city: it can still be moved, and must not stop the rest for good.
+        wanted[e] = a != Alike::Yes;
+        others = others || a != Alike::Yes;
+    }
+    const bool copies = wanted[0] || wanted[1];
+    if (unread && !copies) {
+        return Rotated::Failed;
+    }
+    const bool move = copies && (others || unread); // else what is missing goes beside its other half, or into the free place
+    if (move) { // with a copy of one of the two, which moves up as well: both are copied again, and stay together
+        for (int e = 0; e < 2; ++e) {
+            wanted[e] = Exists(base + kExt[e]);
+        }
+    }
+    int free = 1; // the first place without a copy; keep: none, or the last, whose copies go
+    while (free < keep && (Exists(old(free, 0)) || Exists(old(free, 1)))) {
+        ++free;
+    }
+    // Those past the number (it was larger before) go, and the oldest one kept when its place is needed.
+    for (int k = kMaxKeep; k > keep || (k == keep && move && free == keep); --k) {
         for (int e = 0; e < 2; ++e) {
             if (!Remove(old(k, e), why)) {
                 return Rotated::Failed;
             }
         }
     }
-    for (int k = keep - 1; k >= 1; --k) {
+    if (!copies) {
+        return Rotated::Unwritten;
+    }
+    for (int k = move ? free - 1 : 0; k >= 1; --k) {
+        bool moved = false; // the .sav of this place
         for (int e = 0; e < 2; ++e) {
             if (!Exists(old(k, e))) {
                 continue;
             }
-            if (!Remove(old(k + 1, 1 - e), why)) {
-                return Rotated::Failed;
-            }
-            if (!MoveFileExA(old(k, e).c_str(), old(k + 1, e).c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            if (!MoveFileExA(old(k, e).c_str(), old(k + 1, e).c_str(), 0)) {
                 if (why) {
                     *why = Error("could not rename", old(k, e));
                 }
+                if (moved) { // the two stay together, and the place above free
+                    MoveFileExA(old(k + 1, 0).c_str(), old(k, 0).c_str(), 0);
+                }
                 return Rotated::Failed;
             }
+            moved = true;
         }
     }
-    for (int e = 0; e < 2; ++e) {
-        if (!current[e]) {
-            if (!current[1 - e] || Remove(old(1, e), why)) {
-                continue;
-            }
-            return Rotated::Failed;
-        }
-    }
-    for (int e = 0; e < 2; ++e) {
-        if (current[e] && !CopyFileA((base + kExt[e]).c_str(), old(1, e).c_str(), FALSE)) {
+    Rotated r = Rotated::Kept; // (one that could not be read is copied when it can be by now)
+    for (int e = 0; e < 2; ++e) { // both tried, whatever comes of the first
+        if (wanted[e] && !CopyFileA((base + kExt[e]).c_str(), old(1, e).c_str(), TRUE)) {
             if (why) {
                 *why = Error("could not copy", base + kExt[e]);
             }
-            return Rotated::Failed;
+            r = Rotated::Failed;
         }
     }
-    return Rotated::Kept;
+    return r;
 }
 
 } // namespace
@@ -604,6 +700,25 @@ Rotated RotateNumbered(const std::string &path, int keep, std::string *why)
     }
     const std::string stem = base.substr(0, base.size() - 2);
     return Copies(base, keep, [&](int k, int e) { return stem + "_" + std::to_string(k + 1) + kExt[e]; }, why);
+}
+
+bool MayGo(const std::string &path)
+{
+    if (Now().keep <= 0) {
+        return true;
+    }
+    const std::string base = WithoutExtension(path), ext = path.substr(base.size());
+    std::string copies[2] = {base + "-old1" + ext};
+    if (base.size() >= 2 && base.compare(base.size() - 2, 2, "_1") == 0) {
+        copies[1] = base.substr(0, base.size() - 1) + "2" + ext;
+    }
+    for (const std::string &copy : copies) {
+        std::string unread;
+        if (!copy.empty() && Exists(copy) && SameBytes(path, copy, &unread) == Alike::Yes) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool NumberedName(const char *name, char *out, std::size_t size)

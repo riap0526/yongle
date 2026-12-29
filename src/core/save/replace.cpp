@@ -16,6 +16,7 @@ using file_names::Real;
 using file_names::Shown;
 
 Step g_fail = Step::None;
+void (*g_recycleForTest)(const std::string &path) = nullptr;
 
 bool Fail(std::string *why, Step s, const std::string &text)
 {
@@ -158,6 +159,37 @@ bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *o
     return true;
 }
 
+Held::State Held::Open(const std::string &path, bool alone, std::string *why)
+{
+    Close();
+    const HANDLE h = CreateFileW(Real(path).c_str(), GENERIC_READ, alone ? 0 : FILE_SHARE_READ, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        if (why) {
+            *why = "cannot open " + Shown(path) + " (error " + std::to_string(error) + ")";
+        }
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_INVALID_NAME
+                   ? State::NotThere
+                   : State::InUse;
+    }
+    if (alone) {
+        CloseHandle(h);
+    }
+    else {
+        handle_ = h;
+    }
+    return State::Open;
+}
+
+void Held::Close()
+{
+    if (handle_) {
+        CloseHandle(handle_);
+        handle_ = nullptr;
+    }
+}
+
 bool ReadStart(const std::string &path, size_t count, std::vector<unsigned char> *out)
 {
     Handle h(CreateFileW(Real(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
@@ -249,6 +281,11 @@ bool Copy(const std::string &from, const std::string &to, size_t most, bool *rea
     return *read && Write(to, bytes, false, why);
 }
 
+void SetRecycleForTest(void (*recycle)(const std::string &path))
+{
+    g_recycleForTest = recycle;
+}
+
 std::string RemoveOther(const std::string &path, bool recycle)
 {
     if (!Exists(path)) {
@@ -256,6 +293,11 @@ std::string RemoveOther(const std::string &path, bool recycle)
     }
     if (!recycle) {
         return DeleteFileW(Real(path).c_str()) ? "deleted" : "not deleted (" + Error() + ")";
+    }
+    if (g_recycleForTest) {
+        g_recycleForTest(path);
+        DeleteFileW(Real(path).c_str());
+        return "moved to the Recycle Bin";
     }
     switch (core::options::save_files::ToRecycleBin(Real(path))) {
     case core::options::save_files::Removed::Recycled: return "moved to the Recycle Bin";

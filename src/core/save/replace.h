@@ -34,6 +34,25 @@ bool ReadAll(const std::string &path, size_t most, std::vector<unsigned char> *o
 bool ReadStart(const std::string &path, size_t count, std::vector<unsigned char> *out);
 bool Exists(const std::string &path);
 
+// A save kept open while the game reads it. Both games empty the city before they open the file, and go on without one
+// when they cannot: so the file is opened here first, as the game opens it (for reading, the others may read too),
+// and stays open until the game is done, and no other program can take it for itself in between.
+class Held {
+public:
+    enum class State { Open, NotThere, InUse };
+    Held() = default;
+    ~Held() { Close(); }
+    Held(const Held &) = delete;
+    Held &operator=(const Held &) = delete;
+    // InUse: it is there and cannot be opened (why). alone: the game opens it for itself alone, which our own handle
+    // would stop: only tried that way, and closed again.
+    State Open(const std::string &path, bool alone, std::string *why);
+    void Close();
+
+private:
+    void *handle_ = nullptr;
+};
+
 // How long each step of a Write took, in milliseconds (for the log: what a save costs on top of the game's own).
 struct Times {
     double write = 0;    // creating the temporary file and writing it
@@ -54,9 +73,11 @@ bool Write(const std::string &path, const std::vector<unsigned char> &bytes, boo
 // The file at from again as to, for the game to read (through Write). False: why says why, nothing is left of it.
 bool Copy(const std::string &from, const std::string &to, size_t most, bool *read, std::string *why);
 
-// The other file of the same name (the save in the other format), after a save: removed for good (a name the game
-// writes by itself, so that it never reads an older one), or into the Recycle Bin (a name the player gave). Returns
+// The other file of the same name (the save in the other format), after a save: removed for good (a file that
+// is among the older copies: core/save/autosave MayGo), or into the Recycle Bin (one the player saved over). Returns
 // what happened, for the log; a drive without a Recycle Bin keeps the file.
 std::string RemoveOther(const std::string &path, bool recycle);
+// A test: told of the path, and the file deleted, instead of the Recycle Bin (nullptr: the real one).
+void SetRecycleForTest(void (*recycle)(const std::string &path));
 
 } // namespace core::save::replace

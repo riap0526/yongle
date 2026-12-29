@@ -12,6 +12,7 @@ Back to the [README](../README.md). If you run into something not listed here, p
 
 - **Stutters or a picture that looks wrong:** try Direct3D 9: set **Renderer** to *Direct3D 9* in Options > Video > Display, and restart the game (the change takes effect at the next start). If you cannot change it in the game, set `renderer = direct3d` (not `direct3d9`) in the `[video]` section of `emperor_engine.ini` instead (see [Where are Yongle's files?](FAQ.md#where-are-yongles-files)). Please also report it, with the log.
 - **Crashes or sound problems since 0.1.3:** since 0.1.3, Yongle's own work (showing the picture, saving screenshots) and the graphics driver run on the other processor cores, while the game itself stays on the single core the GOG release gives it. To check whether this is the cause, set `cpu_affinity = original` in the `[compat]` section of `emperor_engine.ini` and restart the game. Please also report it, with the log.
+- **The empire map shows another city as yours:** the original game could mix up the cities when it loaded a save. The goals, trade and Replay map then used the wrong city too. Yongle no longer mixes them up, but a save that was made after this happened has the wrong city in it, and we can't repair it. Load an older save, from before it happened.
 
 ## Multiplayer
 
