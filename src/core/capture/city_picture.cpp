@@ -513,8 +513,8 @@ void RegisterSettings()
         Type::Hotkey, "Shift+F10", Effect::Live, true, true, 0, 0, 0, nullptr, nullptr, nullptr, 0});
     core::settings::OnChange(i, &ApplyMinimapKey);
     i = core::settings::Register(Item{"ui", "minimap_picture_scale", "Minimap screenshot: size",
-                                      "How large the minimap screenshot saved with its key is, in times the minimap "
-                                      "in the game (not the minimap beside the city).",
+                                      "How large the saved minimap screenshot is, compared with the minimap in the "
+                                      "game (not the minimap beside the city).",
                                       Type::Choice, "2",
                                       Effect::Live, true, true, 0, 0, 0, nullptr, kScale, kScaleLabels, 3});
     core::settings::OnChange(i, &ApplyScale);

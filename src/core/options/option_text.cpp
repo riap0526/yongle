@@ -20,8 +20,8 @@ CHOICES(kLanguage,
         {"english", "The original English texts.", "English"});
 
 CHOICES(kInfoWindow,
-        {"original", "Above or below the building, moved with the middle of the city area, as the game does it.",
-         "Original"},
+        {"original", "The window opens at the bottom when the cursor is in the upper half of the screen, and at the top when "
+                     "it is in the lower half, as in the original game.", "Original"},
         {"centered", "In the middle of the city area.", "Centered"},
         {"cursor", "Beside the cursor, never past the edges of the screen.", "Beside the cursor"});
 
@@ -41,7 +41,7 @@ CHOICES(kResolution,
 
 CHOICES(kScaling,
         {"nearest", "Plain pixels. Some are a screen pixel wider than others.", "Nearest"},
-        {"linear", "Smooth, but softer.", "Linear"},
+        {"linear", "Smooth, but less sharp.", "Linear"},
         {"sharp_bilinear", "Sharp: only the edge of each pixel is blended.", "Sharp bilinear"});
 
 CHOICES(kPresent,
@@ -70,9 +70,8 @@ CHOICES(kBackgroundSound,
          "Stop"});
 
 CHOICES(kAmbient,
-        {"original", "Once in about 300 passes of the game's main loop, as the game does it: so it depends on the "
-                     "resolution and the computer (about one a second at 1024 x 768 on a fast computer, far fewer at "
-                     "a large resolution).", "Original"},
+        {"original", "As the original game does it: how often depends on the resolution and the computer (about one a "
+                     "second at 1024 x 768 on a fast computer, far fewer at a high resolution).", "Original"},
         {"0.25", "About one every 4 seconds."},
         {"0.5", "About one every 2 seconds: what the game gave on the computers of its time."},
         {"0.75", "About three every 4 seconds."},
@@ -103,8 +102,9 @@ const Text kShared[] = {
     {"ui", "language", "The language of the game's texts. It changes when you close this window.", kLanguage, N(kLanguage)},
     {"ui", "info_window", "Where the window opens when you right-click a building. Applies to the next window you open.",
      kInfoWindow, N(kInfoWindow)},
-    {"ui", "minimap_picture_scale", "How large the minimap screenshot saved with its key is (see Hotkeys), in times "
-                                    "the minimap in the game. It does not change the minimap beside the city.",
+    {"ui", "minimap_picture_scale", "How large the saved minimap screenshot is, compared with the minimap in the "
+                                    "game: 2x is twice as wide and twice as high. It does not change the minimap "
+                                    "beside the city.",
      kMinimapScale, N(kMinimapScale), false, "Minimap screenshot: size"},
     {"ui", "side_extras", "Adds game speed controls and info below the side panel, such as unemployment, invasions "
                           "and the status of heroes or gods. Needs a game drawn taller than about 820 pixels.",
@@ -142,8 +142,9 @@ const Text kShared[] = {
     {"video", "resolution", "The size the game is drawn at. Menus and loading screens are shown as large as the "
                               "city.",
      kResolution, N(kResolution)},
-    {"video", "scale", "How large everything is, menus and loading screens too. Larger is bigger but softer.\nAuto: "
-                       "1080 pixels high on a taller screen. Never less than 1024 x 720.",
+    {"video", "scale", "How large everything is, menus and loading screens too. A higher value makes everything "
+                       "bigger, but less sharp.\nAuto: the game is drawn 1080 pixels high on a taller screen, "
+                       "never below 1024 x 720.",
      nullptr, 0},
     {"video", "scaling", "How the picture is enlarged when the game's pixels are not the screen's: a display scale "
                            "above 100%, 1024 x 768, the menus, a window. In full screen at 100% all three look the "

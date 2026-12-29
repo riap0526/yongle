@@ -34,7 +34,7 @@ const char *const kBackendLabels[] = {"emulated (our own DirectDraw)", "system (
 const char *const kRendererLabels[] = {"auto (Direct3D 11; Direct3D 9 if it cannot start)", "direct3d (Direct3D 9)",
                                        "direct3d11 (Direct3D 11, flip model)"};
 const char *const kScaling[] = {"nearest", "linear", "sharp_bilinear"}; // in the order of core_scaling
-const char *const kScalingLabels[] = {"nearest (plain pixels, some wider than others)", "linear (smooth, softer)",
+const char *const kScalingLabels[] = {"nearest (plain pixels, some wider than others)", "linear (smooth, less sharp)",
                                       "sharp_bilinear (sharp, edges blended)"};
 const char *const kCpuAffinity[] = {"auto", "original"};
 const char *const kCpuAffinityLabels[] = {"auto (the game on its one processor, the rest on the others)",
@@ -159,7 +159,7 @@ void RegisterCoreItems()
                          "How the picture is enlarged when the game's pixels are not the screen's: a display scale "
                          "other than 100%, {native}, scaled menus, a window. sharp_bilinear (default): sharp, each "
                          "pixel's edge blended over one screen pixel; nearest: plain pixels, some a screen pixel wider "
-                         "than others; linear: smooth but softer. At 100% in full screen every pixel of the game is one "
+                         "than others; linear: smooth but less sharp. At 100% in full screen every pixel of the game is one "
                          "pixel of the screen: the three look the same.",
                          Type::Choice, "sharp_bilinear", Effect::Live, true, true, 0, 0, 0, nullptr, kScaling,
                          kScalingLabels, 3});
@@ -184,7 +184,7 @@ void RegisterCoreItems()
     g_scale = Add(Item{"video", "scale", "Display scale",
                        "For Resolution = Scaled. 100 % (default): the sharpest picture, everything at its own size "
                        "(small on a large, high-resolution screen). A larger scale makes everything bigger, menus and "
-                       "loading screens too, but softer, because the picture is enlarged. Auto: 1080 pixels high on a taller screen (2560x1440: "
+                       "loading screens too, but less sharp, because the picture is enlarged. Auto: 1080 pixels high on a taller screen (2560x1440: "
                        "1920x1080, 133 %; 4K: 1920x1080), the screen's own size otherwise. Always limited so that the "
                        "result stays at least {smallest}.",
                        Type::Int, "100", Effect::Relayout, true, true, 100, 300, 5, "auto", nullptr, nullptr, 0, "%"});
