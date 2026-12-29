@@ -289,6 +289,29 @@ bool FolderNameUsable(const std::string &name)
     return true;
 }
 
+namespace {
+
+enum class Chinese { None, Traditional, Simplified };
+
+// Which Chinese a code in lower case stands for: by its script ("zh-hant-hk"), else by the place.
+Chinese ChineseOf(const std::string &code)
+{
+    const auto starts = [&code](const std::string &with) { return code == with || code.starts_with(with + "-"); };
+    for (const char *one : {"zh-hant", "zh-tw", "zh-hk", "zh-mo"}) {
+        if (starts(one)) {
+            return Chinese::Traditional;
+        }
+    }
+    for (const char *one : {"zh-hans", "zh-cn", "zh-sg"}) {
+        if (starts(one)) {
+            return Chinese::Simplified;
+        }
+    }
+    return Chinese::None;
+}
+
+} // namespace
+
 int ChooseFolder(const std::vector<std::string> &usable, const std::string &uiLanguage)
 {
     const std::string ui = LowerAscii(uiLanguage);
@@ -303,7 +326,23 @@ int ChooseFolder(const std::vector<std::string> &usable, const std::string &uiLa
             }
         }
     }
-    return -1;
+    // No folder has that name. Chinese is written in two ways, in more places than there are packs: one for the same way.
+    const Chinese chinese = ChineseOf(ui);
+    if (chinese == Chinese::None) {
+        return -1;
+    }
+    const std::string usual = chinese == Chinese::Traditional ? "zh-tw" : "zh-cn";
+    int same = -1;
+    for (size_t i = 0; i < usable.size(); ++i) {
+        const std::string folder = LowerAscii(usable[i]);
+        if (folder == usual) {
+            return static_cast<int>(i);
+        }
+        if (same < 0 && ChineseOf(folder) == chinese) {
+            same = static_cast<int>(i);
+        }
+    }
+    return same;
 }
 
 std::vector<Language> Languages(const GameFiles &files, const std::string &base, bool log)

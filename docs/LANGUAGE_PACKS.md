@@ -61,7 +61,7 @@ Start with a pack that has a single word in it: the name of the first tab in the
    options.page.general - = Algemeen
    ```
 
-4. Start the game, open the Options window and choose your language at the top of General. If the game was already running when you made the pack, restart it first: it only looks for new packs when it starts. If the setting is on *Auto* and the folder's name matches the language of your Windows, Yongle already uses the pack.
+4. Start the game, open the Options window and choose your language at the top of General. If the game was already running when you made the pack, restart it first: it only looks for new packs when it starts. If the setting is on *Auto* and the folder's name matches the language of your Windows, Yongle already uses the pack. If there is no folder for Chinese (Hong Kong) or Chinese (Macao), *Auto* uses `zh-TW` for them, and `zh-CN` for Chinese (Singapore).
 5. Close the window and open it again. The first tab now has your word on it.
 
 If the language is not in the list, look for `check\report.txt` in the pack's folder, or in `Documents\My Games\Yongle\language_check` if there is no `check` folder. It says what is wrong with the pack.

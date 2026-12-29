@@ -83,7 +83,9 @@ constexpr const char *kEnglish = "english";
 constexpr unsigned long kLargestPack = 64 * 1024;
 
 // Which of the usable folders "auto" takes (-1: none, the game's English files): the one named as Windows' display
-// language (e.g. "nl-NL"), else the one named as its first part ("nl"); case does not matter.
+// language (e.g. "nl-NL"), else the one named as its first part ("nl"); case does not matter. For Chinese, when neither
+// is there, one that is written the same way: Hong Kong and Macao take "zh-TW", Singapore "zh-CN", else the first folder
+// that is ("zh-Hant", "zh-Hans" and what starts with them are known too).
 int ChooseFolder(const std::vector<std::string> &usable, const std::string &uiLanguage);
 
 // A usable language.

@@ -173,7 +173,7 @@ Yongle also makes some files in the places where the game keeps its own:
 - Also in that folder: cities from earlier missions of a campaign. These files end in `.svc` too, but their names don't begin with `start_`. Some later missions start with one of these cities, so please don't delete them before you have finished the campaign. Files that end in `.svc.bak` or `.svc.bad` are older copies that Yongle doesn't use.
 - The `languages` folder in the game folder has your language packs. Without it, you can only play in English.
 
-Before you uninstall, export the saves you want to play in the original game (see [Are my saved games safe?](#are-my-saved-games-safe-can-i-go-back-to-the-original-game)). Then delete `ddraw.dll`. You can also delete `ddraw.syms` (it only helps the log describe errors) and Yongle's own files (the first list above), or the whole `Documents\My Games\Yongle` or `%LOCALAPPDATA%\Yongle` folder if they are there. Your saves stay in the game's own save folder. Yongle does not change the game's installed files.
+Before you uninstall, export the saves you want to play in the original game (see [Are my saved games safe?](#are-my-saved-games-safe-can-i-go-back-to-the-original-game)). Then delete `ddraw.dll`. You can also delete `ddraw.syms` (it only helps the log describe errors), the `languages` folder (if there is one) and Yongle's own files (the first list above), or the whole `Documents\My Games\Yongle` or `%LOCALAPPDATA%\Yongle` folder if they are there. Your saves stay in the game's own save folder. Yongle does not change the game's installed files.
 
 ### What is the log for, and what is in it?
 

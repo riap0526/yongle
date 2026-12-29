@@ -250,6 +250,29 @@ void Packs()
     Check(ChooseFolder({"nl", "NL-be"}, "nl-BE") == 1, "choice: several: Windows' whole language first (any case)");
     Check(ChooseFolder({"de", "fr"}, "nl-NL") == -1, "choice: several, none Windows': none");
     Check(ChooseFolder({}, "nl-NL") == -1, "choice: none usable: none");
+    const std::vector<std::string> both = {"zh-CN", "zh-TW"};
+    for (const char *ui : {"zh-TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-HK", "zh-hant-tw"}) {
+        Check(ChooseFolder(both, ui) == 1, (std::string("choice: Traditional Chinese: ") + ui).c_str());
+        Check(ChooseFolder({"en", "zh-CN"}, ui) == -1, (std::string("choice: never the Simplified one: ") + ui).c_str());
+    }
+    for (const char *ui : {"zh-CN", "zh-SG", "zh-Hans", "zh-Hans-SG", "ZH-HANS-CN"}) {
+        Check(ChooseFolder(both, ui) == 0, (std::string("choice: Simplified Chinese: ") + ui).c_str());
+        Check(ChooseFolder({"en", "zh-TW"}, ui) == -1, (std::string("choice: never the Traditional one: ") + ui).c_str());
+    }
+    Check(ChooseFolder({"zh-CN", "zh-HK", "zh-TW"}, "zh-HK") == 1, "choice: Hong Kong: its own folder first");
+    Check(ChooseFolder({"zh-TW", "zh-hk"}, "zh-HK") == 1, "choice: ... after the other one too, in any case");
+    Check(ChooseFolder({"zh", "zh-TW"}, "zh-HK") == 0, "choice: ... then the one named zh, as for every language");
+    Check(ChooseFolder({"zh-Hans-SG", "zh-CN"}, "zh-SG") == 1, "choice: zh-CN before others that are Simplified");
+    Check(ChooseFolder({"zh-HK", "zh-TW", "zh-Hant"}, "zh-MO") == 1, "choice: zh-TW before others that are Traditional");
+    Check(ChooseFolder({"zh-CN", "zh-Hant", "zh-HK"}, "zh-TW") == 1, "choice: no zh-TW: the first that is Traditional");
+    Check(ChooseFolder({"zh-CN", "zh-HK"}, "zh-CN-x") == 0, "choice: more after the place");
+    Check(ChooseFolder(both, "zh") == -1 && ChooseFolder(both, "zh-XX") == -1 && ChooseFolder(both, "zh-TWN") == -1 &&
+              ChooseFolder(both, "zh-Hanta") == -1,
+          "choice: Chinese that does not say which: none");
+    Check(ChooseFolder({"zha-TW", "zh-TWx", "xzh-TW"}, "zh-HK") == -1, "choice: names that only look like it: none");
+    Check(ChooseFolder({"nl-NL", "pt-BR"}, "nl-BE") == -1 && ChooseFolder({"pt-BR"}, "pt-PT") == -1 &&
+              ChooseFolder(both, "ja-JP") == -1 && ChooseFolder(both, "") == -1,
+          "choice: other languages: no other place's");
 }
 
 const char kTmp[] = "test_lang_tmp\\";
