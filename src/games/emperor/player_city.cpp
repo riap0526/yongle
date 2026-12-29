@@ -21,12 +21,14 @@ namespace {
 const Site kMark{"campaign_player_city_mark", 0x43ab50, {0x57, 0x8b, 0xf9, 0x83, 0xbf, 0x58, 0x02, 0x00}};
 Mark_fn o_Mark;
 
-// The calls that matter (return addresses): save_load_rebuild's call of the marking (0x534c10), and the two loads of a
-// player's save: the load dialog (0x401aa3) and the command line's /sg= (game_frame 0x536d37). Every other load (a
-// mission started from the campaign map, the next one, replaying a map, multiplayer) is left to the game.
+// The calls that matter (return addresses): save_load_rebuild's call of the marking (0x534c10), and the three loads of a
+// player's save: the load dialog (0x401aa3), the command line's /sg= (game_frame 0x536d37) and the campaign menu's
+// Resume Campaign (0x516876, the last save). Every other load (a tutorial's own save, a multiplayer game) is left to the
+// game.
 constexpr DWORD kRebuildMarkReturn = 0x534c15;
 constexpr DWORD kDialogLoadReturn = 0x401aa8;
 constexpr DWORD kCommandLineLoadReturn = 0x536d3c;
+constexpr DWORD kResumeLoadReturn = 0x51687b;
 
 const Var<int> kPlayerCityIndex{0x1312498}; // player_city_index (0x130f960 + 0x2b38): city_is_player 0x443fc0 reads it
 const Var<int> kMultiplayer{0x10bc348 + 0x10}; // not 0 in a multiplayer game (0x4fae50)
@@ -193,7 +195,9 @@ void OurLoad(bool on)
 void BeforeLoad(DWORD caller)
 {
     const bool ours = std::exchange(g_ourLoad, false);
-    g_playerLoad = (caller == kDialogLoadReturn || caller == kCommandLineLoadReturn || ours) && *kMultiplayer == 0;
+    g_playerLoad = (caller == kDialogLoadReturn || caller == kCommandLineLoadReturn || caller == kResumeLoadReturn ||
+                    ours) &&
+                   *kMultiplayer == 0;
 }
 
 void AfterLoad()

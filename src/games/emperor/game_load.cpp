@@ -12,7 +12,7 @@ namespace emperor::game_load {
 namespace {
 
 // save_game_load(path, 1): __cdecl, 2 arguments (the callers push 2 and pop 8), ret; game_frame 0x536d37 (/sg=), the
-// file dialog 0x401aa3, starting a mission 0x516876 and two more call it (Zeus's save_game_load 0x50e610).
+// file dialog 0x401aa3, Resume Campaign 0x516876 and two more call it (Zeus's save_game_load 0x50e610).
 const Site kSaveGameLoad{"save_game_load", 0x534a30, {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff}};
 
 // save_game_load opens the file (0x447c90, a CFile) with mode 0, for itself alone (0x77c239): while anyone else reads it,

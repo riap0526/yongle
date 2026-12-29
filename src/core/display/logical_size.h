@@ -28,6 +28,15 @@ LogicalSize ChooseLogicalSize(int native_w, int native_h, core_resolution_kind k
 // without asking for a low window.
 int WindowSide(int asked, int work, int own, int smallest);
 
+// Whether a window whose title bar is title can be taken hold of on one of the monitors (their work areas): at least
+// half of the bar's height and six times its height of its width are on one of them (the width in the bar's own size,
+// so that it follows the display scale: the three buttons at its end take about four). A remembered place can be on
+// a monitor that is no longer there, or off one that is smaller now.
+struct Area {
+    long left, top, right, bottom;
+};
+bool TitleReachable(const Area &title, const Area *monitors, int count);
+
 // The game's minimum logical size, set by the game layer (for previews, e.g. in our panel). 0 x 0 until set.
 void SetGameMinimum(int min_w, int min_h);
 void GameMinimum(int *min_w, int *min_h);

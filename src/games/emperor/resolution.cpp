@@ -138,6 +138,7 @@ const Var<int> kMapRowMin{0x115f6e0};
 const Var<int> kMapRowMax{0x115f6dc};
 const Var<char> kGameScreen{0x10de045};
 const Var<int> kScreenMode{0x10de0d8};
+const Var<int> kScreenFullscreen{0x10de0cc}; // 1 full screen, 0 the original's own window
 const Var<int> kSmallTiles{0x13f8e20};  // city_view_small_tiles
 const Var<int> kCityClipRight{0xadf898}; // viewport_init's clip (exclusive), on the tile grid
 const Var<int> kCityClipBottom{0xadf890};
@@ -1241,6 +1242,14 @@ int __cdecl InitialMode_detour()
                  *kScreenMode, *kScreenMode == 1 ? "640x480" : *kScreenMode == 2 ? "800x600" : "unknown");
         *kScreenMode = 3;
     }
+    // The original's own window (its F5) needs a clipper, which our DirectDraw does not have: the game then falls back to
+    // its full screen, but with a mode it never set (0), and the opening movie left the whole run at 640x480. [video]
+    // window has our own window. The game writes the 1 to the file when it ends, one of its own two values.
+    if (*kScreenFullscreen == 0) {
+        core_log("resolution: Emperor.inf has the original's own window; the game starts in its full screen mode instead "
+                 "([video] window decides)");
+        *kScreenFullscreen = 1;
+    }
     if (g_afterInitialMode) {
         g_afterInitialMode();
     }
@@ -1347,6 +1356,7 @@ const Detour *Detours(int *count)
         {&kMessagePanel, reinterpret_cast<void *>(&MessagePanel_detour)},
         {&kFillRect, reinterpret_cast<void *>(&FillRect_detour)},
         {&kBmpShot, reinterpret_cast<void *>(&BmpShot_detour)},
+        {&kInitialMode, reinterpret_cast<void *>(&InitialMode_detour)},
     };
     *count = static_cast<int>(sizeof(kDetours) / sizeof(kDetours[0]));
     return kDetours;

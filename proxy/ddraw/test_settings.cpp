@@ -228,6 +228,32 @@ int main()
         Check(ReadAll() == before, "back to the earlier values: same file as before");
     }
 
+    // A window's place on a monitor left of or above the main one is negative; other numbers never are.
+    {
+        const std::string before = ReadAll();
+        const int x = cs::Find("video", "window_x"), y = cs::Find("video", "window_y");
+        cs::Request(x, "-1500", true);
+        cs::Request(y, "-8", true);
+        cs::RunPending();
+        Check(cfg->window_x == -1500 && cfg->window_y == -8 && Value("video", "window_x") == "-1500" &&
+                  ReadAll().find("window_x = -1500") != std::string::npos,
+              "a window's place left of and above the main monitor: taken and saved");
+        char out[16];
+        Check(cs::Normalize(x, "-32000", out, sizeof(out)) && !cs::Normalize(x, "-32001", out, sizeof(out)) &&
+                  !cs::Normalize(x, "-", out, sizeof(out)) && !cs::Normalize(x, "--8", out, sizeof(out)) &&
+                  !cs::Normalize(x, "- 8", out, sizeof(out)) && cs::Normalize(x, "-0", out, sizeof(out)) &&
+                  std::strcmp(out, "0") == 0,
+              "negative numbers: the limit; a sign alone, two of them or a space after it is no number");
+        Check(!cs::Normalize(cs::Find("video", "window_width"), "-1200", out, sizeof(out)) &&
+                  !cs::Normalize(panelScale, "-100", out, sizeof(out)),
+              "... and not where the smallest value is not negative");
+        cs::Request(x, "center", true);
+        cs::Request(y, "center", true);
+        cs::RunPending();
+        Check(cfg->window_x == CORE_WINDOW_CENTER && cfg->window_y == CORE_WINDOW_CENTER, "back to the center");
+        WriteAll(before);
+    }
+
     // Edited by hand while the game runs: a save keeps the user's newer lines and only writes what differs.
     std::string edited = ReadAll() + "; added by hand\r\n";
     WriteAll(edited);

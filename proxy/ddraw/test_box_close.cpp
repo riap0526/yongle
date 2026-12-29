@@ -154,7 +154,9 @@ int __cdecl GameBox(const char *, const char *, int)
     return answer;
 }
 
-const bc::Game kGame{[] { s.quit = 1; }};
+int g_buttons = 1; // the game's number of the open box's buttons, written when it draws one
+
+const bc::Game kGame{[] { s.quit = 1; }, [] { g_buttons = 0; }};
 
 int OpenBox()
 {
@@ -318,6 +320,13 @@ int main()
     Check(MainLoop() && NormalEnd(0), "the usual end is as before");
     s = State{};
     bc::ResetForTest();
+    // Esc presses the last of the open box's buttons, of which the game keeps the number of the last box drawn: none until
+    // this one is.
+    g_buttons = 1;
+    int seen = -1;
+    static int *const at = &seen;
+    bc::Run(kGame, [](const char *, const char *, int) { *at = g_buttons; g_buttons = 2; return 7; }, "t", "x", 4);
+    Check(seen == 0 && g_buttons == 2, "a question after a box with one button: no buttons until it is drawn");
     const int plain = bc::Run(kGame, [](const char *, const char *, int) { return 6; }, "t", "x", 4);
     Check(plain == 6 && s.quit == 0 && !bc::OnClose(), "a box answered Yes: Yes, the quit flag untouched, none open after it");
 

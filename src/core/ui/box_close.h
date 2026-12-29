@@ -23,13 +23,17 @@ using Box_fn = int(__cdecl *)(const char *title, const char *text, int buttons);
 
 struct Game {
     void (*quit)(); // sets the game's quit flag, which makes its main loop send WM_CLOSE
+    // Sets the number of buttons the open box has to 0, which our Esc reads (it presses the last one). The game writes it
+    // only when it draws a box, so until then it is the last box's: Esc before a question was drawn, after a box with
+    // one OK button, pressed the question's first button, Yes.
+    void (*noButtons)();
 };
 
 // The answer that changes nothing: Cancel where the box has one, No for Yes / No, Abort for Abort / Retry / Ignore, OK
 // for a box with one button. buttons: the low four bits, as the games read them.
 int SafeAnswer(int buttons);
 
-// The hook on the game's box: runs it, and answers for it when the window was closed meanwhile.
+// The hook on the game's box: runs it (with no buttons until it is drawn), and answers for it when the window was closed meanwhile.
 int Run(const Game &game, Box_fn original, const char *title, const char *text, int buttons);
 
 // WM_CLOSE of the game's window, before the game sees it: true when a box is open and the message is held (the caller

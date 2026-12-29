@@ -83,7 +83,7 @@ If you turned on *Auto defend* in a city, turn it off there and save the city be
 To go back to the original game:
 
 1. In Yongle, open the load window, select a save you want to keep and click **Export for the original game**. Yongle writes a copy that ends in `.sav` to the same folder, and the original game can open it. Do this for each save you want to keep.
-2. Close the game and delete `ddraw.dll`. If the original game then looks zoomed in, see [what you can do](#the-original-game-looks-zoomed-in-without-yongle-what-can-i-do).
+2. Close the game and delete `ddraw.dll`. If the original game then looks zoomed in, see [what you can do](#the-original-game-looks-zoomed-in-without-yongle-what-can-i-do). If you played the original game in a window before you installed Yongle, it now starts in full screen, because Yongle sets it that way. To go back to a window, press F5, then close the game and start it again. Until you restart the original game, most of its window may stay black.
 
 If you are in the middle of a campaign, finish it before you remove Yongle. Some missions go back to a city you built in an earlier mission. If you won that earlier mission with Yongle, its city can't be exported, and the original game returns to the campaign menu instead of starting the new mission.
 

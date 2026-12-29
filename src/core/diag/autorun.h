@@ -26,6 +26,9 @@
 //   rclick <x> <y>       a right click at that point of the display mode
 //                        A click is the button pressed, then released some frames and at least 100 ms later (the
 //                        games see a click by comparing frames), then some more frames before the next step.
+//   drag <x1> <y1> <x2> <y2>
+//                        the left button pressed at the first point, the mouse moved to the second and released there
+//                        (mode pixels; each at least as long as a click's press)
 //   quit                 ask the game to end through its own exit
 //   timeout <seconds>    the whole script's limit (default 120; anywhere in the script), counted from the game's first
 //                        frame (an intro movie before it does not count): past it the game is ended
@@ -91,7 +94,7 @@ struct Game {
     bool (*messageClick)(long *x, long *y) = nullptr;
 };
 
-enum class Op { WaitScreen, WaitFrames, WaitMs, WaitTicks, Shot, Report, Quit, Action, Click, RClick, WaitTrace, ReimplScan,
+enum class Op { WaitScreen, WaitFrames, WaitMs, WaitTicks, Shot, Report, Quit, Action, Click, RClick, Drag, WaitTrace, ReimplScan,
                 WaitScan, WaitGame };
 
 struct Step {
@@ -99,7 +102,8 @@ struct Step {
     long value; // the screen number, or how many frames or ticks; 0 otherwise
     std::string text; // the line as written, for the log
     std::string name = {}; // Action: its name; ReimplScan: the words after "reimpl scan"
-    long x = 0, y = 0;     // Click: the point
+    long x = 0, y = 0;     // Click: the point; Drag: where it starts
+    long toX = 0, toY = 0; // Drag: where it ends
     bool dialog = false;   // Click: x, y are in the dialog area
 };
 

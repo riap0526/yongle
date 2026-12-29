@@ -3,6 +3,7 @@
 #include "core/display/logical_size.h"
 
 #include <cstdio>
+#include <vector>
 
 namespace {
 
@@ -63,6 +64,33 @@ int main()
                        WindowSide(900, 1392, 768, 720) == 900;
     std::printf("%-52s %s\n", "the window's height: automatic at least 768, asked at least 720", sides ? "ok" : "FAILED");
     g_failures += sides ? 0 : 1;
+    // A remembered place of the window: its title bar (31 px high, 1040 wide) must be reachable on a monitor.
+    using core::display::Area;
+    using core::display::TitleReachable;
+    const Area main{0, 0, 2560, 1392}, left{-1920, 200, 0, 1240}, above{300, -1080, 2220, -40}, large{0, 0, 3840, 2092};
+    const auto bar = [](long x, long y, long h) { return Area{x, y, x + 1040, y + h}; };
+    const auto Reach = [](const char *what, const Area &title, const std::vector<Area> &on, bool want) {
+        const bool ok = TitleReachable(title, on.data(), static_cast<int>(on.size())) == want;
+        std::printf("%-60s %s\n", what, ok ? "ok" : "FAILED");
+        g_failures += ok ? 0 : 1;
+    };
+    Reach("window: on the main monitor", bar(400, 100, 31), {main}, true);
+    Reach("window: at its left edge (-8, the invisible border)", bar(-8, 0, 31), {main}, true);
+    Reach("window: on a monitor to the left", bar(-1500, 300, 31), {main, left}, true);
+    Reach("window: ... which is gone", bar(-1500, 300, 31), {main}, false);
+    Reach("window: on a monitor above", bar(500, -900, 31), {main, above}, true);
+    Reach("window: ... which is gone", bar(500, -900, 31), {main}, false);
+    Reach("window: on a second monitor to the right, gone", bar(3000, 100, 31), {main}, false);
+    Reach("window: 20 px of it left on the screen", bar(2540, 100, 31), {main}, false);
+    Reach("window: 186 px of it left on the screen", bar(2374, 100, 31), {main}, true);
+    Reach("window: ... 185", bar(2375, 100, 31), {main}, false);
+    Reach("window: 186 px left on the screen at 200%, a bar of 62", bar(3654, 100, 62), {large}, false);
+    Reach("window: the bar above the screen", bar(400, -31, 31), {main}, false);
+    Reach("window: half of the bar above the screen", bar(400, -15, 31), {main}, true);
+    Reach("window: more than half of the bar above it", bar(400, -16, 31), {main}, false);
+    Reach("window: the bar behind the taskbar", bar(400, 1395, 31), {main}, false);
+    Reach("window: below a screen that is lower now", bar(400, 1100, 31), {{0, 0, 1920, 1032}}, false);
+    Reach("window: across two monitors", bar(-500, 300, 31), {main, left}, true);
     Low("1024x720: 200% on 2560x1440", 2560, 1440, S, 0, 0, 200, 1280, 720, 200, false);
     Low("1024x720: 205% on 2560x1440 lowered to 200%", 2560, 1440, S, 0, 0, 205, 1280, 720, 200, true);
     Low("1024x720: 300% on 3840x2160", 3840, 2160, S, 0, 0, 300, 1280, 720, 300, false);

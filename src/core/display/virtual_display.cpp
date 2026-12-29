@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace core::display {
 
@@ -617,6 +618,29 @@ UINT ShowFlags()
     return bg::Mode() == bg::How::Hidden ? SWP_NOACTIVATE : bg::On() ? SWP_SHOWWINDOW | SWP_NOACTIVATE : SWP_SHOWWINDOW;
 }
 
+BOOL CALLBACK AddWorkArea(HMONITOR monitor, HDC, LPRECT, LPARAM out)
+{
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(monitor, &mi)) {
+        reinterpret_cast<std::vector<Area> *>(out)->push_back(
+            {mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom});
+    }
+    return TRUE;
+}
+
+// The title bar of our window at (x, y), ow wide, can be reached with the mouse on some monitor.
+bool ReachableAt(int x, int y, int ow)
+{
+    RECT frame{0, 0, 0, 0};
+    AdjustWindowRectEx(&frame, static_cast<DWORD>(GetWindowLongA(g_hwnd, GWL_STYLE)), FALSE,
+                       static_cast<DWORD>(GetWindowLongA(g_hwnd, GWL_EXSTYLE)));
+    std::vector<Area> monitors;
+    EnumDisplayMonitors(nullptr, nullptr, &AddWorkArea, reinterpret_cast<LPARAM>(&monitors));
+    return monitors.empty() ||
+           TitleReachable({x, y, x + ow, y - frame.top}, monitors.data(), static_cast<int>(monitors.size()));
+}
+
 void PlaceWindowed()
 {
     const core_config *cfg = core_config_get();
@@ -627,11 +651,15 @@ void PlaceWindowed()
     own_SetWindowLongA(g_hwnd, GWL_STYLE, (GetWindowLongA(g_hwnd, GWL_STYLE) & ~WS_POPUP) | kFrameStyles | ShownStyle());
     RECT r = OuterFor(0, 0, cw, ch);
     const int ow = r.right - r.left, oh = r.bottom - r.top;
-    int x = cfg->window_x != CORE_WINDOW_CENTER ? cfg->window_x : work.left + (ww - ow) / 2;
-    int y = cfg->window_y != CORE_WINDOW_CENTER ? cfg->window_y : work.top + (wh - oh) / 2;
-    if (cfg->window_x == CORE_WINDOW_CENTER || cfg->window_y == CORE_WINDOW_CENTER) {
-        x = x < work.left ? work.left : x; // a window larger than the work area starts at its top left
-        y = y < work.top ? work.top : y;
+    // Centered on its monitor; a window larger than the work area starts at its top left.
+    const int centerX = work.left + (ww > ow ? (ww - ow) / 2 : 0), centerY = work.top + (wh > oh ? (wh - oh) / 2 : 0);
+    int x = cfg->window_x != CORE_WINDOW_CENTER ? cfg->window_x : centerX;
+    int y = cfg->window_y != CORE_WINDOW_CENTER ? cfg->window_y : centerY;
+    if (!ReachableAt(x, y, ow)) {
+        core_log("display: a window at (%d,%d) could not be reached on any monitor: centered (the place in the settings "
+                 "stays until the window is moved)", x, y);
+        x = centerX;
+        y = centerY;
     }
     own_SetWindowPos(g_hwnd, HWND_NOTOPMOST, x, y, ow, oh, SWP_FRAMECHANGED | ShowFlags());
     Settle(false);
@@ -1715,6 +1743,18 @@ bool SendMouse(UINT message, WPARAM keys, POINT mode)
     const POINT c = ToRealClient(mode);
     g_autoSending = true;
     SendMessageA(g_hwnd, message, keys, MAKELPARAM(static_cast<WORD>(c.x), static_cast<WORD>(c.y)));
+    g_autoSending = false;
+    return true;
+}
+
+bool SendKey(WPARAM key)
+{
+    if (!g_active || !g_hwnd) {
+        return false;
+    }
+    g_autoSending = true;
+    SendMessageA(g_hwnd, WM_KEYDOWN, key, 1);
+    SendMessageA(g_hwnd, WM_KEYUP, key, static_cast<LPARAM>(0xc0000001));
     g_autoSending = false;
     return true;
 }

@@ -29,6 +29,11 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 ### Fixed
 
+- With the city zoomed out, a selection frame that reached the right or bottom part of the view selected no soldiers; those selected before walked there instead. Now it works.
+- In windowed mode, the game could open where you couldn't see it, for example after you unplugged a monitor. The window now opens in the center of the screen instead.
+- In windowed mode, the window's position wasn't remembered on a monitor to the left of or above your main one. Now it is.
+- If you last played the original game in its own window mode, the game ran at 640×480 the first time you used Yongle. It now uses your resolution setting.
+- If the environment variable SDL_VIDEODRIVER was set in Windows, the game could start without a picture. Yongle now ignores that variable.
 - A bug in the original game: loading a saved game could make the empire map, goals, trade and Replay map use another city as yours. Now your city stays yours.
 - A bug in the original game: replaying a mission set in an earlier mission's city could bring back the city from the end of the mission, not the start.
 - A bug in the original game: when your city for a later mission was missing or couldn't be saved, no message appeared. A message now explains what to do.

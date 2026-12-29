@@ -1,8 +1,10 @@
 #include "games/emperor/smoke.h"
 
+#include "core/display/virtual_display.h"
 #include "core/lang/setting.h"
 #include "core/log.h"
 #include "core/options/options_host.h"
+#include "core/scroll/zoom.h"
 #include "core/ui/side_extras.h"
 #include "core/settings/settings.h"
 #include "games/emperor/display_options.h"
@@ -36,6 +38,14 @@ const Var<char> kCheatTableChoice{0x82ab50};
 constexpr DWORD kCheatTableHandler1 = 0x7abe10;
 constexpr DWORD kCheatIWinAgain = 0x43cdf0;
 constexpr BYTE kIWinAgainCode[8] = {0xb0, 0x01, 0xa2, 0x43, 0xe0, 0x0d, 0x01, 0xa2};
+
+// box_ok_esc, box_early_esc: Esc, once, from a timer that the box's own loop runs.
+void CALLBACK EscTimer(HWND, UINT, UINT_PTR id, DWORD)
+{
+    KillTimer(nullptr, id);
+    core_log("smoke: Esc");
+    core::display::SendKey(VK_ESCAPE);
+}
 
 bool Same(DWORD address, const BYTE (&expect)[8])
 {
@@ -223,10 +233,10 @@ bool NextWindow(char *why, int size)
 } // namespace
 
 const char kActions[] =
-    "win lose side_pause message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
+    "win lose side_pause companies message_list preview_small preview_large preview_bronzeware preview_monument preview_kiln preview_none "
     "preview_laborers preview_masons preview_palace preview_farmhouse preview_crop "
     "colorblind_on colorblind_off save_load save_save save_delete save_export_check save_export_check_once "
-    "leave_city box_ok box_yes_no replay replay_menu display_options options_next pause_menu language_next "
+    "leave_city box_ok box_yes_no box_ok_esc box_early_esc replay replay_menu display_options options_next pause_menu language_next "
     "message_next window_next";
 
 bool Action(const char *name, char *why, int size)
@@ -240,6 +250,15 @@ bool Action(const char *name, char *why, int size)
             std::snprintf(why, size, "side_pause: side_extras is not attached, or no city in progress");
             return false;
         }
+        return true;
+    }
+    // The companies (or ships) the last drag selection chose: drag_select's list 0xa59a9c (+0x34) and its count 0xa5aa3c
+    // (+0xfd4), which only drag_select_finish writes for a frame; a release without a frame leaves them.
+    if (std::strcmp(name, "companies") == 0) {
+        const int n = *core::site::At<int>(0xa5aa3c);
+        const int *const list = core::site::At<int>(0xa59a9c);
+        core_log("emperor: smoke: companies: %d chosen (first %d, %d, %d); zoom %d%%", n, n > 0 ? list[0] : 0,
+                 n > 1 ? list[1] : 0, n > 2 ? list[2] : 0, core::scroll::zoom::Percent());
         return true;
     }
     if (std::strcmp(name, "message_next") == 0) {
@@ -274,8 +293,19 @@ bool Action(const char *name, char *why, int size)
         return true;
     }
     // The game's message box as the game opens it, in its own loop (the script goes on when it is answered or left).
-    if (std::strcmp(name, "box_ok") == 0 || std::strcmp(name, "box_yes_no") == 0) {
-        const int buttons = std::strcmp(name, "box_ok") == 0 ? 0 : 4;
+    // box_ok_esc, box_early_esc: answered by Esc from a timer the box's own loop runs; the first Esc of box_early_esc is due
+    // before the box opens, so it comes before the box is drawn, and a second one follows.
+    if (std::strcmp(name, "box_ok_esc") == 0 || std::strcmp(name, "box_early_esc") == 0) {
+        const bool early = std::strcmp(name, "box_early_esc") == 0;
+        SetTimer(nullptr, 0, 1500, &EscTimer);
+        if (early) {
+            SetTimer(nullptr, 0, USER_TIMER_MINIMUM, &EscTimer);
+            Sleep(100);
+        }
+    }
+    if (std::strcmp(name, "box_ok") == 0 || std::strcmp(name, "box_yes_no") == 0 ||
+        std::strcmp(name, "box_ok_esc") == 0 || std::strcmp(name, "box_early_esc") == 0) {
+        const int buttons = std::strncmp(name, "box_ok", 6) == 0 ? 0 : 4;
         const int answer = reinterpret_cast<int(__cdecl *)(const char *, const char *, int)>(0x5bfe60 + g_imageShift)(
             "A message box", "Opened by the smoke test.", buttons);
         core_log("emperor: smoke: %s: answer %d", name, answer);

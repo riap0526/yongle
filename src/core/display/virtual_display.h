@@ -169,6 +169,8 @@ void HoldMouse(bool on, POINT mode);
 // Sends (SendMessage, so the game's window procedure has it on return) a client mouse message for the mode point p to
 // the game window, through the same mapping as a real one (client -> mode). false before a mode is set.
 bool SendMouse(UINT message, WPARAM keys, POINT mode);
+// The same for a key, pressed and released.
+bool SendKey(WPARAM key);
 
 // The memory of a presented frame is about to be freed (core/ddraw: a primary surface is released), so a screenshot
 // must not read it any more.

@@ -467,7 +467,12 @@ bool Normalize(int index, const char *text, char *out, size_t size)
             return true;
         }
         int n;
-        if (!Digits(v, &n) || n < it.min || n > it.max || (it.step > 1 && (n - it.min) % it.step != 0)) {
+        const bool negative = *v == '-' && it.min < 0; // e.g. a window on a monitor left of the main one
+        if (!Digits(negative ? v + 1 : v, &n)) {
+            return false;
+        }
+        n = negative ? -n : n;
+        if (n < it.min || n > it.max || (it.step > 1 && (n - it.min) % it.step != 0)) {
             return false;
         }
         std::snprintf(out, size, "%d", n);

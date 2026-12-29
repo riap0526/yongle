@@ -674,6 +674,36 @@ void DragDrawZoom(core::diag::Restore &r)
     }
 }
 
+bool DragBoxValid(int *drag, bool (*original)(int *))
+{
+    picture::ZoomMap m;
+    if (g_dragLines || !Installed() || !picture::ZoomNow(*g_game->picture, &m)) {
+        return original(drag); // drawing the frame (the limits are buffer pixels already), or not zoomed
+    }
+    struct Call {
+        int *drag;
+        bool (*original)(int *);
+        picture::ZoomMap m;
+        bool valid;
+        core::diag::Restore r;
+    } c{drag, original, m, false, {}};
+    if (core::diag::Guarded(
+            g_feature,
+            [](void *p) {
+                Call &c = *static_cast<Call *>(p);
+                const picture::PictureVars &v = g_game->picture->vars;
+                c.r.Set(g_game->sidebarX.ptr(), core::display::ZoomToBuffer(*g_game->sidebarX, c.m.left, c.m.fx));
+                c.r.Set(v.ddHeight.ptr(), core::display::ZoomToBuffer(*v.ddHeight, c.m.top, c.m.fy));
+                c.valid = c.original(c.drag);
+                c.r.Undo();
+            },
+            &c, &c.r)) {
+        return c.valid;
+    }
+    Off("a drag selection could not be checked");
+    return original(drag);
+}
+
 // While drag_select_draw draws zoomed (dd_height is the buffer's then): the drag's own map, taken before (with the
 // city as shown the corner stopped at the buffer's height below 100% in testing).
 bool DragLinesMap(picture::ZoomMap *m)

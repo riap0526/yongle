@@ -131,6 +131,7 @@ using MouseFilter = bool (*)(UINT, WPARAM, int, int);
 void SetMouseFilter(MouseFilter) {}
 void HideCursor(bool) {} // drag scrolling: no game window here (its own offline test is test_drag)
 HWND GameWindow() { return nullptr; }
+bool SendKey(WPARAM) { return false; }
 struct Placement;
 bool ModePlacement(Placement *) { return false; }
 bool Windowed() { return false; }
@@ -1135,6 +1136,81 @@ void ZoomConversions()
     At<int>(aMouseY) = 140;
 }
 
+// drag_select_box_valid as the game has it (0x44c120, compared instruction by instruction): the frame's four sides inside
+// the city, wider and taller than its smallest size less 2.
+bool g_boxFaults = false;
+int g_boxInDraw = -1; // its answer from inside drag_select_draw (-1: not asked)
+
+unsigned char __fastcall FakeDragBoxValid(int *drag)
+{
+    if (g_boxFaults) {
+        g_boxFaults = false;
+        Fault();
+    }
+    return drag[8] >= 40 && drag[9] <= At<int>(aSidebarX) && drag[10] <= At<int>(aDdH) && drag[7] >= 0 &&
+           drag[11] + drag[7] - 2 < drag[9] && drag[12] + drag[8] - 2 < drag[10];
+}
+
+using BoxValid_fn = unsigned char(__fastcall *)(int *);
+
+void __fastcall FakeDrawAsksBox(int *drag)
+{
+    g_boxInDraw = Scroll<BoxValid_fn>("drag_select_box_valid")(drag);
+}
+
+// The release of a drag selection asks the same question as its drawing: a frame drawn on the screen is a frame then too,
+// at every zoom.
+void DragBoxZoomed()
+{
+    emperor::scroll::SetCityExtent(1678, 1080);
+    emperor::zoom::InstallForTest();
+    Thunk(0x44c120, reinterpret_cast<void *>(&FakeDragBoxValid));
+    namespace cd = core::display;
+    const auto valid = [](int l, int t, int r, int b) {
+        int drag[16] = {};
+        drag[7] = l, drag[8] = t, drag[9] = r, drag[10] = b;
+        drag[11] = drag[12] = 4;
+        return Scroll<BoxValid_fn>("drag_select_box_valid")(drag) != 0;
+    };
+    for (const int percent : {50, 75, 100, 125, 150}) {
+        const int bufW = 1678 * percent / 100, bufH = 1040 * percent / 100;
+        core::scroll::zoom::SetForTest(percent, bufW, bufH);
+        const double fx = percent == 100 ? 1 : static_cast<double>(bufW) / 1678;
+        const double fy = percent == 100 ? 1 : static_cast<double>(bufH) / 1040;
+        const auto bx = [&](int x) { return cd::ZoomToBuffer(x, 0, fx); };
+        const auto by = [&](int y) { return cd::ZoomToBuffer(y, 40, fy); };
+        const int l = 2, t = 40 + 2, r = 1678 - 1, b = 40 + 1040 - 1; // the city's corners on the screen
+        const int mx = 1678 / 2, my = 40 + 1040 / 2;
+        const bool corners = valid(bx(l), by(t), bx(mx), by(my)) && valid(bx(mx), by(t), bx(r), by(my)) &&
+                             valid(bx(l), by(my), bx(mx), by(b)) && valid(bx(mx), by(my), bx(r), by(b)) &&
+                             valid(bx(l), by(t), bx(r), by(b));
+        const bool outside = !valid(bx(mx), by(my), bx(1678) + 1, by(b)) && !valid(bx(mx), by(my), bx(r), by(b + 1) + 1) &&
+                             !valid(-1, by(t), bx(mx), by(my)) && !valid(bx(l), 40 - 1, bx(mx), by(my)) &&
+                             !valid(bx(l) + 4 * bufW, by(t), bx(r) + 4 * bufW, by(b)) &&
+                             !valid(bx(mx), by(my), bx(mx) + 1, by(my) + 1);
+        char what[120];
+        std::snprintf(what, sizeof(what), "%d%%: a frame in any corner of the city as shown, or all of it, is a frame", percent);
+        Check(corners, what);
+        std::snprintf(what, sizeof(what), "%d%%: past any side of it, wholly outside or too small: none (a click)", percent);
+        Check(outside, what);
+    }
+    Check(At<int>(aSidebarX) == 1678 && At<int>(aDdH) == 40 + 1040, "sidebar_x and dd_height are the game's afterwards");
+    // Drawing the frame changes the limits itself: they are not scaled twice.
+    Thunk(0x44bb90, reinterpret_cast<void *>(&FakeDrawAsksBox));
+    int drag[16] = {};
+    drag[7] = 2, drag[8] = 40 + 2, drag[9] = 1678 * 3 / 2 + 40, drag[10] = 40 + 200, drag[11] = drag[12] = 4;
+    Scroll<BoxValid_fn>("drag_select_draw")(drag);
+    Check(g_boxInDraw == 0, "asked while the frame is drawn, at 150%: past the city as shown is no frame");
+    drag[9] = 1678 * 3 / 2 - 2;
+    Scroll<BoxValid_fn>("drag_select_draw")(drag);
+    Check(g_boxInDraw == 1, "... and inside it is one");
+    g_boxFaults = true;
+    const bool after = valid(2, 40 + 2, 1678 / 2, 40 + 200);
+    Check(after && At<int>(aSidebarX) == 1678 && At<int>(aDdH) == 40 + 1040 && core::scroll::zoom::Percent() == 100,
+          "a fault: the limits put back, the zoom off, the game's own answer");
+    Check(emperor::scroll::Working(), "smooth scrolling still on");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The logical resolution
 
@@ -1173,6 +1249,25 @@ void ModeFault()
           "log: the guard reports what it put back");
     Res<Fn>("screen_mode_get_size")(3);
     Check(At<int>(aScreenW) == 1024, "from then on mode 3 is the game's own 1024x768");
+}
+
+// The original's settings file with its own window (F5 there) or another mode: the game starts in its full screen mode 3.
+int __cdecl FakeInitialMode()
+{
+    At<int>(aScreenMode) = 2;
+    At<int>(0x10de0cc) = 0;
+    return 1;
+}
+
+void InitialModeSet()
+{
+    core_config c = Config1920();
+    emperor::resolution::InstalledForTest(&c);
+    Thunk(0x4761a0, reinterpret_cast<void *>(&FakeInitialMode));
+    Check(Res<int(__cdecl *)()>("screen_select_initial_mode")() == 1 && At<int>(aScreenMode) == 3,
+          "Emperor.inf's mode 2: the game starts in 3");
+    Check(At<int>(0x10de0cc) == 1 && LogContains("has the original's own window"),
+          "Emperor.inf left by the original's own window: the game starts in its full screen mode");
 }
 
 // The game's own BMP screenshot (Alt+1..5): not run while our resolutions are used; a required site, so without it
@@ -4039,6 +4134,7 @@ void SidePanelFrame()
 
 constexpr DWORD aCities = 0xc07b80, aPlayerIndex = 0x1312498, aMultiplayer = 0x10bc348 + 0x10;
 constexpr DWORD kRebuildReturn = 0x534c15, kDialogReturn = 0x401aa8, kSgReturn = 0x536d3c;
+constexpr DWORD kResumeReturn = 0x51687b, kTutorialReturn = 0x5edea7; // Resume Campaign; a tutorial's own save
 BYTE g_record[0x7dc10]; // the campaign record (its slots at +0x7dbf6)
 bool g_markFaults = false;
 
@@ -4117,13 +4213,17 @@ void PlayerCityKept()
     SaveWithCity(1, 0);
     Load(kSgReturn, kRebuildReturn);
     Check(Marked() == 1 && PlayerIndex() == 1 && CityByte(0, 6) == 2, "command line /sg=: the save's own city 1 kept");
+    SaveWithCity(1, 0);
+    Load(kResumeReturn, kRebuildReturn);
+    Check(Marked() == 1 && PlayerIndex() == 1 && CityByte(0, 6) == 2 && g_record[0x7dbf6] == 1,
+          "Resume Campaign: the save's own city 1 kept, the slot names it");
     // Replay map reads the save of a mission's start itself.
     SaveWithCity(1, 0);
     emperor::player_city::OurLoad(true);
-    Load(0x51687b, kRebuildReturn);
+    Load(kTutorialReturn, kRebuildReturn);
     Check(Marked() == 1 && PlayerIndex() == 1, "a load of our own: the save's own city 1 kept");
     SaveWithCity(0, 10);
-    Load(0x51687b, kRebuildReturn);
+    Load(kTutorialReturn, kRebuildReturn);
     Check(Marked() == 10, "... only that one: the next is the game's");
     SaveWithCity(9, 9);
     Load(kDialogReturn, kRebuildReturn);
@@ -4147,9 +4247,9 @@ void PlayerCityKept()
 void PlayerCityGameMarks()
 {
     SaveWithCity(0, 10);
-    Load(0x51687b, kRebuildReturn); // a mission's or a replayed map's load
+    Load(kTutorialReturn, kRebuildReturn);
     Check(Marked() == 10 && PlayerIndex() == 10 && g_record[0x7dbf6] == 10,
-          "another load (not the dialog, not /sg=): the game's marking and the record's slot stay");
+          "another load (none of the player's three): the game's marking and the record's slot stay");
     SaveWithCity(0, 10);
     Load(kDialogReturn, 0x42ed72); // the marking called by a mission start, not by save_load_rebuild
     Check(Marked() == 10, "the marking from elsewhere during a load: the game's");
@@ -6208,6 +6308,7 @@ const Scenario kScenarios[] = {
     {"low_city_screen", &LowCityScreen},
     {"low_city_screen_fault", &LowCityScreenFault},
     {"falling_behind", &FallingBehind}, {"zoom_conversions", &ZoomConversions},
+    {"drag_box_zoomed", &DragBoxZoomed}, {"initial_mode", &InitialModeSet},
     {"key_bindings", &KeyBindings},
     {"notice_boxes", &NoticeBoxes},
     {"difficulty_options", &DifficultyOptions},

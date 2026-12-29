@@ -115,6 +115,12 @@ bool RenderZoomed(picture::RenderCall &c);
 void DragDrawZoom(core::diag::Restore &r);
 bool DragLinesMap(picture::ZoomMap *m);
 
+// From the game layer's detour of drag_select_box_valid (the drag structure; true: a frame, false: a click): the game
+// also asks it when the button is released, and the frame's sides are buffer pixels while the city is zoomed. The
+// limits it compares them with (sidebar_x, dd_height) are then buffer pixels for the call too, as while the frame is
+// drawn. Zoomed out, a frame past the screen's own limits was a click otherwise: the selected company marched there.
+bool DragBoxValid(int *drag, bool (*original)(int *));
+
 // From the game layer's detour of the game's build cost text (drawn after the city, clipped to the city clip): while
 // zoomed the city clip is our buffer's (smaller than the screen below 100%: the text was cut off), so for the call
 // the clip's right and bottom are the city as shown on the screen. Not zoomed: the game's own. Guarded: a fault

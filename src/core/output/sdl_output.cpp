@@ -927,6 +927,9 @@ bool Rebuild()
 bool StartSdl()
 {
     SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, "0");
+    // Windows' own driver, whatever SDL_VIDEODRIVER or SDL_VIDEO_DRIVER says (some set it for good for an old game or an
+    // emulator): with another one there is no picture. Only this priority goes before an environment variable.
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "windows", SDL_HINT_OVERRIDE);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         Fail("SDL_Init(VIDEO)");
         return false;

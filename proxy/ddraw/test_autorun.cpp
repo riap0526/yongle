@@ -482,6 +482,27 @@ int main()
         Check(g_quits == 1 && std::string(ar::State()) == "done" && !g_held, "done: quit, the mouse let go");
     }
 
+    // --- A drag: pressed at the first point, moved to the second, released there
+    {
+        ar::Script s;
+        std::string e;
+        Check(ar::Parse("drag 10 20 300 400\nquit\n", 0, 1, &s, &e) && s.steps[0].op == ar::Op::Drag && s.steps[0].x == 10 &&
+                  s.steps[0].y == 20 && s.steps[0].toX == 300 && s.steps[0].toY == 400 &&
+                  !ar::Parse("drag 10 20 300\nquit\n", 0, 1, &s, &e),
+              "drag <x1> <y1> <x2> <y2>; not with three numbers");
+        Reset();
+        ar::StartWith(kGameWithActions, "drag 10 20 300 400\nquit\n", kMouseHooks);
+        Frames(80);
+        const bool four = g_mouse.size() == 4;
+        Check(four && g_mouse[0].message == WM_MOUSEMOVE && g_mouse[1].message == WM_LBUTTONDOWN && g_mouse[1].x == 10 &&
+                  g_mouse[1].y == 20 && g_mouse[2].message == WM_MOUSEMOVE && g_mouse[2].keys == MK_LBUTTON &&
+                  g_mouse[2].x == 300 && g_mouse[2].y == 400 && g_mouse[3].message == WM_LBUTTONUP && g_mouse[3].x == 300 &&
+                  g_mouse[3].y == 400,
+              "a drag: pressed, moved with the button down, released at the second point");
+        Check(four && g_mouse[2].at - g_mouse[1].at >= 100 && g_mouse[3].at - g_mouse[2].at >= 100,
+              "  at least 100 ms before the move and before the release");
+    }
+
     // --- An action that opens a loop with frames of its own
     {
         Reset();

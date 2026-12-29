@@ -53,6 +53,7 @@ int SafeAnswer(int buttons)
 
 int Run(const Game &game, Box_fn original, const char *title, const char *text, int buttons)
 {
+    game.noButtons();
     if (!core::diag::Enabled(g_feature)) {
         return original(title, text, buttons);
     }

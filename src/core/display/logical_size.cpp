@@ -91,6 +91,20 @@ int WindowSide(int asked, int work, int own, int smallest)
     return automatic < own ? own : automatic;
 }
 
+bool TitleReachable(const Area &title, const Area *monitors, int count)
+{
+    const long height = title.bottom - title.top;
+    for (int i = 0; i < count; ++i) {
+        const Area &m = monitors[i];
+        const long w = (title.right < m.right ? title.right : m.right) - (title.left > m.left ? title.left : m.left);
+        const long h = (title.bottom < m.bottom ? title.bottom : m.bottom) - (title.top > m.top ? title.top : m.top);
+        if (w >= 6 * height && 2 * h >= height) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void SetGameMinimum(int min_w, int min_h)
 {
     g_minW = min_w;

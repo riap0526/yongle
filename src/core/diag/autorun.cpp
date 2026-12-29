@@ -42,7 +42,7 @@ constexpr long kClickFrames = 3;            // frames between press and release,
 constexpr unsigned long kClickMs = 100;     // and at least this long each
 bool g_mouseHeld = false;
 long g_mouseX = 0, g_mouseY = 0;
-int g_clickPhase = 0; // 0 press, 1 release, 2 settle
+int g_clickPhase = 0; // 0 press, 1 release, 2 settle, 3 (a drag) the move before the release
 long g_clickFrames = 0;
 unsigned long g_clickMs = 0;
 
@@ -212,7 +212,8 @@ void Finish(const char *state, const char *why)
 }
 
 // A click over several frames: press (with a move there first), release kClickFrames frames and kClickMs later, then
-// as long again before the next step. A right click without a point (s.x < 0) stays where the mouse is.
+// as long again before the next step. A right click without a point (s.x < 0) stays where the mouse is. A drag is a left
+// click whose mouse moves to the second point between the two, held there as long again.
 bool RunClick(const Step &s, unsigned long now)
 {
     const bool right = s.op == Op::RClick;
@@ -242,13 +243,22 @@ bool RunClick(const Step &s, unsigned long now)
             return false;
         }
         LogGameState(right ? "right button down" : "left button down");
-        g_clickPhase = 1;
+        g_clickPhase = s.op == Op::Drag ? 3 : 1;
         g_clickFrames = 0;
         g_clickMs = now;
         return false;
     }
     ++g_clickFrames;
     if (g_clickFrames < kClickFrames || now - g_clickMs < kClickMs) {
+        return false;
+    }
+    if (g_clickPhase == 3) {
+        g_mouseX = s.toX;
+        g_mouseY = s.toY;
+        g_hooks.sendMouse(WM_MOUSEMOVE, MK_LBUTTON, g_mouseX, g_mouseY);
+        g_clickPhase = 1;
+        g_clickFrames = 0;
+        g_clickMs = now;
         return false;
     }
     if (g_clickPhase == 1) {
@@ -325,6 +335,7 @@ bool RunStep(const Step &s)
     }
     case Op::Click:
     case Op::RClick:
+    case Op::Drag:
         return RunClick(s, now);
     case Op::ReimplScan: {
         std::vector<std::string> words;
@@ -668,6 +679,10 @@ bool Parse(const char *text, int mainMenuScreen, int cityScreen, Script *out, st
         }
         else if (w[0] == "click" && w.size() == 4 && w[1] == "dialog" && Number(w[2], &s.x) && Number(w[3], &s.y)) {
             s.op = Op::Click, s.dialog = true;
+        }
+        else if (w[0] == "drag" && w.size() == 5 && Number(w[1], &s.x) && Number(w[2], &s.y) && Number(w[3], &s.toX) &&
+                 Number(w[4], &s.toY)) {
+            s.op = Op::Drag;
         }
         else if (w[0] == "rclick" && w.size() == 1) {
             s.op = Op::RClick, s.x = -1;
