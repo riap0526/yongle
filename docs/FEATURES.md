@@ -113,7 +113,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
 ## Languages
 
-- **You can play in another language and switch without restarting the game.** No language pack is included yet. To add a pack, put it in the `languages` folder next to `Emperor.exe` (make the folder if there is none), and keep the game's own English files. The game finds a new pack the next time you start it. Then choose the language at the top of Options > General. You can also switch in the middle of a city. Without a language pack, there is no language setting. *Auto*, the default, uses the language of Windows if there is a pack for it, and English if not. Text without a translation stays in English. *Credits*, also in Options > General, shows who translated your packs.
+- **You can play in another language and switch without restarting the game.** No language pack is included yet. To add a pack, put it in the `languages` folder next to `Emperor.exe` (make the folder if there is none), and keep the game's own English files. The game finds a new pack the next time you start it. Then choose the language at the top of Options > General. You can also switch in the middle of a city. Without a language pack, there is no language setting. *Auto*, the default, uses the language of Windows if there is a pack for it, and English if not. Text without a translation stays in English. *Credits*, also in Options > General, shows who translated your packs and who reported bugs or suggested improvements.
 
 - **You can make a language pack yourself.** [Making a language pack](LANGUAGE_PACKS.md) explains how, and which languages can be shown. Yongle can also check your pack and list the lines that are missing, wrong, out of date or too long.
 

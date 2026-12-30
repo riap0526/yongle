@@ -17,7 +17,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - **You can now set a larger display scale.** The most is 150 % on a 1920×1080 screen (was 140 %), 200 % on 2560×1440 (was 185 %) and 300 % on 3840×2160 (was 250 %). The game can also run at 1280×720. From 720 to 767 pixels high, the sidebar's box with the minimap and the messages is a little shorter.
 - **Language packs: play in another language and switch without restarting the game.** Put a pack in the `languages` folder next to the game and choose the language in Options > General > General. When you close the window, all text changes, including Yongle's own. Text that a pack doesn't translate stays in English. No language pack is included yet.
 - **You can make your own language pack: there is a guide, and Yongle checks the pack for you.** Its report lists the lines that are missing, wrong, out of date or too long. It also gives you files with every line and the English text, for you to fill in. See [Making a language pack](docs/LANGUAGE_PACKS.md).
-- **A Credits button shows who translated your language packs.** It is in Options > General when at least one of your packs names its translators.
+- **A Credits button shows who translated your language packs, reported bugs or suggested improvements.** It is in Options > General.
 - **You can close the empire map with a right-click.** Right-click the background around the map to go back to your city, even if a city is selected. On the map itself, a right-click first deselects the selected city, as before; if no city is selected, it closes the map.
 
 ### Changed
@@ -36,7 +36,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - If you last played the original game in its own window mode, the game ran at 640×480 the first time you used Yongle. It now uses your resolution setting.
 - If the environment variable SDL_VIDEODRIVER was set in Windows, the game could start without a picture. Yongle now ignores that variable.
 - Your settings could be lost if another program had the settings file open when the game started. Yongle now leaves the file alone, uses the default settings and tells you.
-- A bug in the original game: loading a saved game could make the empire map, goals, trade and Replay map use another city as yours. Now your city stays yours.
+- A bug in the original game: loading a save could make the game use another city as yours. This is fixed, but saves made after it happened stay wrong.
 - A bug in the original game: replaying a mission set in an earlier mission's city could bring back the city from the end of the mission, not the start.
 - A bug in the original game: when your city for a later mission was missing or couldn't be saved, no message appeared. A message now explains what to do.
 - A bug in the original game: curly quotation marks and accented letters such as à, ä and Ç showed as other letters or not at all. They now show correctly.

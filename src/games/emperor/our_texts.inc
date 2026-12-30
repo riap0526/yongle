@@ -5,7 +5,7 @@ const core::lang::check::OurText kOurs[] = {
 {"banner.paused_one_key", "Game paused ('{0}' key continues)", true},
 {"banner.paused_two_keys", "Game paused ('{0}' or '{1}' key continues)", true},
 {"credits.checked", "The translation was checked by {0}.", true},
-{"credits.helpers", "Others who helped", true},
+{"credits.helpers", "Bug reports and suggestions", true},
 {"credits.label", "Translators and helpers", true},
 {"credits.not_shown", "Some of the names have letters that the game can't show. They are in languages\\{0}\\pack.ini.", true},
 {"credits.tip", "Shows who translated the languages you have installed, and who else helped with {product}.", true},

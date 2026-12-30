@@ -66,7 +66,7 @@ inline std::string Shown()
 inline void RunCredits(void (*check)(bool ok, const char *what))
 {
     const char *const kNobody[] = {nullptr};
-    const char *const kTwo[] = {"Ann Example", "Bob Example", nullptr};
+    const char *const kTwo[] = {"Here: Ann Example, Bob Example", "There: Cal Example", nullptr};
     const char *const kOther = "\xe4\xb8\xad\xe6\x96\x87"; // the game's fonts do not have these letters
     const auto same = [check](const std::string &want, const char *what) {
         const std::string got = Shown();
@@ -83,7 +83,15 @@ inline void RunCredits(void (*check)(bool ok, const char *what))
     co::credits::Rows(rows, kTwo);
     check(rows.size() == 1 && rows[0].kind == co::Kind::Button && rows[0].press && !rows[0].note && !rows[0].button.empty(),
           "credits: helpers: a button");
-    same("[Others who helped]Ann Example, Bob Example|", "credits: a language without names is not in the list");
+    same("[Bug reports and suggestions]Here: Ann Example, Bob Example|There: Cal Example|",
+         "credits: a language without names is not in the list; the helpers a line for each place");
+
+    rows.clear();
+    languages.clear();
+    co::credits::Rows(rows, kTwo);
+    check(rows.size() == 1, "credits: no language at all, only helpers: a button");
+    same("[Bug reports and suggestions]Here: Ann Example, Bob Example|There: Cal Example|",
+         "credits: no language at all: only the helpers");
 
     rows.clear();
     languages = {Made("aa", "Dansk", "Danish", "Zo\xc3\xab Example", "", "")};
@@ -99,7 +107,7 @@ inline void RunCredits(void (*check)(bool ok, const char *what))
          "[Other]The translation is by Wang Example.|The translation was checked by Cleo Example.|"
          "[cc]Some of the names have letters that the game can't show. They are in|languages\\cc\\pack.ini.|"
          "[Svenska]The translation was checked by Dee Example.|"
-         "[Others who helped]Ann Example, Bob Example|",
+         "[Bug reports and suggestions]Here: Ann Example, Bob Example|There: Cal Example|",
          "credits: each language; names that cannot be drawn: the English ones, or where to read them");
 
     // Many names: broken into lines that fit; not without end.

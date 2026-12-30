@@ -120,7 +120,7 @@ const Str kCreditsTitle{"credits.title", "Credits"};
 const Str kCreditsTip{"credits.tip",
     "Shows who translated the languages you have installed, and who else helped with {product}."};
 const Str kCreditsChecked{"credits.checked", "The translation was checked by {0}."};
-const Str kCreditsHelpers{"credits.helpers", "Others who helped"};
+const Str kCreditsHelpers{"credits.helpers", "Bug reports and suggestions"};
 const Str kCreditsNotShown{"credits.not_shown",
     "Some of the names have letters that the game can't show. They are in languages\\{0}\\pack.ini."};
 

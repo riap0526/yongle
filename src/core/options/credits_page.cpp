@@ -118,11 +118,9 @@ std::vector<Page> Pages(Painter &p)
     }
     if (g_helpers && *g_helpers) {
         Title(all.rows, Tr(mt::kCreditsHelpers));
-        std::string names;
-        for (const char *const *name = g_helpers; *name; ++name) {
-            names += (names.empty() ? "" : ", ") + std::string(*name);
+        for (const char *const *line = g_helpers; *line; ++line) {
+            Lines(all.rows, p, *line);
         }
-        Lines(all.rows, p, names);
     }
     Page page;
     page.categories.push_back(std::move(all));
