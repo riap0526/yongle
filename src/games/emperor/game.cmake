@@ -48,6 +48,7 @@ set(GAME_SOURCES
     src/games/emperor/intro.cpp
     src/games/emperor/zoom.cpp
     src/games/emperor/player_city.cpp
+    src/games/emperor/player_file.cpp
     src/games/emperor/game_load.cpp
     src/games/emperor/city_picture.cpp
     src/games/emperor/notice.cpp
@@ -92,8 +93,9 @@ macro(game_add_tests)
     target_link_options(test_loading_status PRIVATE -static -Wl,--image-base=0x400000 -Wl,--disable-dynamicbase)
     # games/emperor/relocation and larger_tables: the larger tables' list and hooks on a copy of your own Emperor.exe's
     # image (--exe; no game, no DLL). games/emperor/save_svx and game_load on the same copy, with a model of the game's
-    # saving and loading and the game's own file functions.
+    # saving and loading and the game's own file functions. games/emperor/player_file: the player's record in use.
     add_executable(test_relocation src/games/emperor/test_relocation.cpp src/games/emperor/test_save_svx.cpp
+        src/games/emperor/player_file.cpp src/games/emperor/test_player_file.cpp
         src/games/emperor/relocation.cpp src/games/emperor/larger_tables.cpp src/core/ui/notice_text.cpp
         src/games/emperor/save_svx.cpp src/games/emperor/campaign_file.cpp src/games/emperor/game_load.cpp
         src/games/emperor/save_preview.cpp src/games/emperor/save_walk.cpp
@@ -176,7 +178,8 @@ macro(game_add_tests)
         src/games/emperor/larger_tables.cpp src/games/emperor/save_svx.cpp src/core/save/svx.cpp src/core/save/svx_files.cpp
         src/core/save/autosave.cpp
         src/games/emperor/preview_colors.cpp src/core/display/preview_colors.cpp
-        src/games/emperor/zoom.cpp src/games/emperor/player_city.cpp src/games/emperor/game_load.cpp src/core/display/city_zoom.cpp
+        src/games/emperor/zoom.cpp src/games/emperor/player_city.cpp src/games/emperor/game_load.cpp
+        src/games/emperor/player_file.cpp src/core/display/city_zoom.cpp
         src/games/emperor/city_picture.cpp src/games/emperor/notice.cpp src/games/emperor/keys.cpp src/core/input/keys.cpp
         src/games/emperor/language.cpp src/games/emperor/language_change.cpp src/games/emperor/language_texts.cpp src/core/options/language_check.cpp src/core/lang/check.cpp src/core/lang/change.cpp src/core/lang/originals.cpp src/core/lang/hooks.cpp src/core/lang/setting.cpp src/core/options/language_row.cpp src/core/options/credits_page.cpp src/core/lang/pack.cpp src/core/lang/game_texts.cpp src/core/lang/eng_check.cpp src/core/lang/text_room.cpp src/core/lang/glyphs.cpp src/core/lang/made_letters.cpp
         src/core/ui/notice.cpp src/core/ui/notice_text.cpp src/core/diag/state_line.cpp

@@ -322,6 +322,48 @@ int main()
     Present();
     Check(g_painter.Find("Go on") && !g_painter.Find("One"), "pause menu: the texts of another menu: not taken");
 
+    // The one job of the check of a language: also over the pause menu, where languages are changed; not with a window open.
+    {
+        static bool s_due;
+        static int s_ran;
+        static size_t s_drawn;
+        oh::WhenIdle([] { return s_due; }, [](co::Painter &p, const co::MenuLook &) {
+            ++s_ran;
+            s_due = false;
+            s_drawn = g_painter.ops.size();
+            oh::EachWindow([](void *painter, co::Window &w, std::vector<co::Page> pages, const std::string &) {
+                w.SetPages(std::move(pages));
+                w.Open(0, 0);
+                (void)painter;
+            }, &p);
+        });
+        const auto presented = [](bool due) {
+            s_due = due;
+            s_ran = 0;
+            Present();
+            return s_ran;
+        };
+        Check(pm::IsOpen() && presented(true) == 1 && s_drawn == 0 && g_painter.Find("Go on"),
+              "a job for later: done with the pause menu open, before the menu is drawn; the menu stays");
+        Check(presented(false) == 0, "... once");
+        g_canDraw = false;
+        Check(presented(true) == 0, "... not where nothing can be drawn");
+        g_canDraw = true;
+        Send(WM_KEYDOWN, VK_F6);
+        Check(oh::WindowOpen() && presented(true) == 0 && g_painter.Find("Smooth scrolling"),
+              "... not while the options window is open over the menu");
+        Send(WM_KEYDOWN, VK_ESCAPE);
+        Check(!oh::WindowOpen() && pm::IsOpen() && presented(true) == 1, "... but once it is closed, the menu still there");
+        Send(WM_KEYDOWN, VK_F6);
+        Present();
+        Check(oh::WindowOpen() && g_painter.Find("Smooth scrolling"), "... after which the options window opens as before");
+        Send(WM_KEYDOWN, VK_ESCAPE);
+        pm::Close("test");
+        Check(presented(true) == 1, "... and with neither open");
+        oh::WhenIdle(nullptr, nullptr);
+        pm::Reopen();
+    }
+
     // The picture under the window: kept at its first drawing, put back when it closes (the game draws only its
     // dialog again on some screens), only into the same picture; the bytes beyond a row's pixels are not touched.
     pm::Close("test");

@@ -12,7 +12,8 @@
 #               a city, through the main menu, while loading), with a fake framing (no DLL)
 #   test_relocation games/emperor/relocation and larger_tables: the larger tables' list and hooks on a copy of the
 #               player's own Emperor.exe's image (no DLL; the exe is only read); the saves in our own format
-#               (save_svx): written, read, refused, every failure (no DLL)
+#               (save_svx): written, read, refused, every failure; the player's record while another program has it
+#               (player_file) (no DLL)
 #   test_text_layout games/emperor/text_layout: the numbers of the windows' texts for a language with fonts of its own,
 #               on the player's own Emperor.exe's image (--exe; no DLL; the exe is only read)
 #   test_game_text games/emperor/language and core/lang: messages, paragraphs, notices and names in a language's own font

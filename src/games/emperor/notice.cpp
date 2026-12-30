@@ -230,6 +230,7 @@ bool ShownOn(unsigned char s)
 
 void InstallForTest()
 {
+    core::ui::notice::ResetForTest(); // no first frames to wait for
     core::ui::notice::Install(core::ui::notice::Game{"notice", core::ui::notice::Game::Red::kGameFont,
                                                      &NewBoxForCore, &ShowZoom, &ShowsBoxes});
 }

@@ -10,7 +10,9 @@
 
 On the release page, download **`yongle-<version>.zip`**, not "Source code (zip)": the source code has no `ddraw.dll`. Then see [Installation](#installation).
 
-Yongle keeps the original game and makes it fit today's computers: it runs at your screen's resolution with the interface laid out for it, and adds quality-of-life improvements, set in an Options window in the game's own style. More is on the way, gameplay options included. It is named after the Yongle Emperor of the Ming dynasty, who built the Forbidden City — in the tradition of [Julius](https://github.com/bvschaik/julius), [Augustus](https://github.com/Keriew/augustus) and [Akhenaten](https://github.com/dalerank/Akhenaten) for the other Impressions city builders.
+Yongle adapts the original game to modern computers without changing its installed files. It works at any resolution, with features such as larger text and menus, city zoom, and much larger cities. You can adjust most features in the Options window, and future versions will add more.
+
+Like other community projects for this series of city-building games, it is named after a historical leader: the Yongle Emperor of the Ming dynasty, who built the Forbidden City.
 
 **Languages:** English. There is no language pack yet, but you can [make one](docs/LANGUAGE_PACKS.md).
 
@@ -57,7 +59,11 @@ See **[CHANGELOG.md](CHANGELOG.md)** for what changed in each release.
 
 ## How it works
 
-Yongle is a single `ddraw.dll` in the game folder. It replaces the game's DirectDraw with its own (Direct3D 11 or 9 through SDL3) and changes the original `Emperor.exe` in memory only. The game's installed files are never modified. When you save, Yongle writes a file in its own format (`.svx`). In the load window, you can export a `.sav` copy for the original game (see the [FAQ](docs/FAQ.md)). If one of Yongle's features runs into an error, it turns itself off and the game carries on as the original would. To go back to the original game, first export the saves you want to keep, then delete `ddraw.dll`. A full reimplementation that no longer needs `Emperor.exe` is a long-term goal.
+Yongle's code is in a single file, `ddraw.dll`, which the game loads from its own folder when it starts. The other files you copy with it are a settings file and a file that lets the log show more detail about errors. While you play, Yongle also creates files of its own, such as the log and your screenshots (see [where they are](docs/FAQ.md#where-are-yongles-files)).
+
+Yongle replaces the game's DirectDraw with its own (Direct3D 11 or 9 through SDL3) and changes the original `Emperor.exe` in memory only. The game's installed files are never modified. When you save, Yongle writes a file in its own format (`.svx`). In the load window, you can export most saves as a `.sav` copy for the original game, but not a city that has ever gone past the original game's limits, even if you make it smaller again. If one of Yongle's features runs into an error, that feature turns itself off and the game carries on as the original would.
+
+To go back to the original game, finish your campaign first if you are in the middle of one, because some missions continue in a city from an earlier mission. Then export the saves you want to keep, and delete `ddraw.dll` (the [FAQ](docs/FAQ.md#are-my-saved-games-safe-can-i-go-back-to-the-original-game) has all the steps). A full reimplementation that no longer needs `Emperor.exe` is a long-term goal.
 
 **The original art stays as it is:** Yongle uses only the game's own images, and no AI-generated or AI-upscaled ones. Text that the game's own fonts can't show, such as Chinese, is drawn with the fonts that come with a language pack.
 

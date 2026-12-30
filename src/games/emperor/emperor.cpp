@@ -59,6 +59,7 @@
 #include "games/emperor/city_picture.h"
 #include "games/emperor/game_load.h"
 #include "games/emperor/player_city.h"
+#include "games/emperor/player_file.h"
 #include "games/emperor/display_options.h"
 #include "games/emperor/fullscreen.h"
 #include "games/emperor/game_menu.h"
@@ -664,6 +665,7 @@ extern "C" void emperor_attach(void)
     emperor::ui_fixes::Attach();
     emperor::player_city::Attach(); // a loaded save keeps its own player's city (the game may mark another)
     emperor::game_load::Attach();   // after the zoom and player_city: save_game_load tells both
+    emperor::player_file::Attach(); // the player's record, read and written also while another program has it open
     emperor::scroll_arrows::Attach(); // held scroll arrows at the original pace (as in Pericles)
     emperor::message_box::Attach();   // the side panel's messages: as many as fit, each clicked on its own
     emperor::notice::Attach(); // our messages in the game's notice boxes (0.2.0)

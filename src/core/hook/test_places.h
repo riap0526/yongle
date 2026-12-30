@@ -254,9 +254,17 @@ inline void Given(const rl::Plan &p, bool (*fresh)(), void (*check)(bool, const 
         }
         rl::SetReserveForTest(&Give);
         Near(refuse);
+        DWORD before = 0, after = 0;
+        Log(0, &before);
         const bool moved = rl::Run(p, rl::Mode::kEnlarged, true, true);
+        const std::vector<DWORD> refused = Refused(Log(before, &after), p.tables[0].from & 0xfff);
         Near(0);
-        check(moved == (refuse < 8) && static_cast<int>(g_given.size()) == (refuse < 8 ? refuse + 1 : 8),
+        // The next place that the system gives may really be too near: refused as well, and only then.
+        bool real = static_cast<int>(refused.size()) >= refuse;
+        for (std::size_t i = refuse; i < refused.size(); ++i) {
+            real = real && Bad(p, refused[i]);
+        }
+        check(moved == (refuse < 8) && real && g_given.size() == refused.size() + (moved ? 1 : 0),
               "given by a test: as many places asked for as were refused, and one");
         rl::ResetForTest();
         rl::SetReserveForTest(nullptr);

@@ -30,11 +30,13 @@ extern const core::lang::Str kCityPictureSaved, kMinimapPictureSaved, kPictureNo
 extern const core::lang::Str kCityTooLargeToSave;
 // Our save files (core/save/svx): a save that could not be written (the old file stays); a colony's parent city that
 // could not be written while it is the city in memory (two notices, one after the other), or that cannot be read (then
-// saving again does not help, an earlier save has it with it); and why a save was not opened (also the save window's
+// saving again does not help, an earlier save has it with it), or that the original game has cut short in the save just
+// read (two notices); and why a save was not opened (also the save window's
 // line for such a file): the city needs more than the game's counts and the larger tables are not there in this run, a
 // newer version wrote it, it does not check out, a file the reading needs could not be written, the file could not be
 // opened or read, or our reader is off in this run.
-extern const core::lang::Str kGameNotSaved, kParentNotSaved, kParentStayHere, kParentNotRead,
+extern const core::lang::Str kGameNotSaved, kParentNotSaved, kParentStayHere, kParentNotRead, kParentIncomplete,
+    kParentLoadEarlier,
     kSaveNeedsLargerLimits, kSaveFromNewerVersion, kSaveDamaged, kSaveDiskFull,
     kSaveInUse, kSaveRestart;
 
@@ -72,8 +74,9 @@ struct Game {
 // How long a text waits for a screen that shows the boxes; older ones are dropped (they are in the log).
 constexpr unsigned long kHoldMs = 60000;
 
-// After a screen that does not show the boxes, the texts wait for this many frames in a row that do: the first frame
-// of the city can still be in the menus' display mode, and the game clears every box when it switches to the city's.
+// After a screen that does not show the boxes, and at the start (a save on the command line opens a city at once), the
+// texts wait for this many frames in a row that do: the first frame of the city can still be in the menus' display
+// mode, and the game clears every box when it switches to the city's.
 constexpr int kSettleFrames = 8;
 
 // From the game layer's attach, after its sites matched and its detour of the notice drawing is in. Logs that our

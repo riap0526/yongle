@@ -6,7 +6,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 ### Added
 
-- **The game's limits are raised, so cities can grow much larger.** A city can have 16,000 buildings (was 4,000), about 8,000 people and animals at once (was 2,000) and 4,000 walker routes (was 1,000). The army limit (100, including enemies) is unchanged, to keep the game balanced. You can have up to 12 armies.
+- **The game's limits are raised, so cities can grow much larger.** A city can have 16,000 buildings (was 4,000), about 8,000 people and animals at once (was 2,000) and 4,000 walker routes (was 1,000). The army limit (100, including enemies) is unchanged, to keep the game balanced. You can have up to 12 armies. The original save format has no room for larger cities, so Yongle now uses its own format (`.svx`).
 - **You can export your saves for the original game.** Select a save in the load window and click "Export for the original game". A copy that ends in `.sav` is written to the same folder. A city that has ever gone past the original game's limits can't be exported.
 - **A bigger window for loading, saving and deleting games.** It shows 20 saved games at a time, newest first or by name, with a filter box, and each file's name and save time on the right. Saving starts with your city's name, and names can be up to 50 letters. Deleted games go to the Recycle Bin.
 - **The load and save window shows the selected game's map, date, population and funds.** The map is drawn as the side panel's small map draws it, next to the city's name and the campaign. The file is read in the background, and this doesn't change it.
@@ -16,7 +16,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - **Replay map tells you when a mission can't be replayed.** Saved games from other players often need a campaign or city map you don't have. The game now says what is missing and leaves your city open, instead of starting an empty city.
 - **You can now set a larger display scale.** The most is 150 % on a 1920×1080 screen (was 140 %), 200 % on 2560×1440 (was 185 %) and 300 % on 3840×2160 (was 250 %). The game can also run at 1280×720. From 720 to 767 pixels high, the sidebar's box with the minimap and the messages is a little shorter.
 - **Language packs: play in another language and switch without restarting the game.** Put a pack in the `languages` folder next to the game and choose the language in Options > General > General. When you close the window, all text changes, including Yongle's own. Text that a pack doesn't translate stays in English. No language pack is included yet.
-- **You can make your own language pack: there is a guide, and Yongle checks the pack for you.** Its report lists the lines that are missing, wrong, out of date or too long. It also gives you files with every line and the English text, for you to fill in. See [Making a language pack](docs/LANGUAGE_PACKS.md).
+- **You can make your own language pack: there is a guide, and Yongle checks the pack for you.** Its report lists the lines that are missing, wrong, out of date or too long. It also gives you files with every line of Yongle's own text in English, for you to fill in. See [Making a language pack](docs/LANGUAGE_PACKS.md).
 - **A Credits button shows who translated your language packs, reported bugs or suggested improvements.** It is in Options > General.
 - **You can close the empire map with a right-click.** Right-click the background around the map to go back to your city, even if a city is selected. On the map itself, a right-click first deselects the selected city, as before; if no city is selected, it closes the map.
 
@@ -36,20 +36,26 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - If you last played the original game in its own window mode, the game ran at 640×480 the first time you used Yongle. It now uses your resolution setting.
 - If the environment variable SDL_VIDEODRIVER was set in Windows, the game could start without a picture. Yongle now ignores that variable.
 - Your settings could be lost if another program had the settings file open when the game started. Yongle now leaves the file alone, uses the default settings and tells you.
-- A bug in the original game: loading a save could make the game use another city as yours. This is fixed, but saves made after it happened stay wrong.
-- A bug in the original game: replaying a mission set in an earlier mission's city could bring back the city from the end of the mission, not the start.
-- A bug in the original game: when your city for a later mission was missing or couldn't be saved, no message appeared. A message now explains what to do.
-- A bug in the original game: curly quotation marks and accented letters such as à, ä and Ç showed as other letters or not at all. They now show correctly.
-- A bug in the original game: accented letters and signs such as ß stood higher or lower than the letters around them. They now line up.
-- A bug in the original game: the titles of help pages were a little to the right of the center of their windows. They are now centered.
-- A bug in the original game: accents on capital letters in help page titles were drawn over the window's frame. The titles are now lower, so the accents fit.
+- If the settings file was saved as Unicode (UTF-16), for example in Notepad, Yongle used the default settings without telling you. It now reads the file correctly.
 - Starting the game with a saved game on the command line (`/sg=`) left loading text, such as "Loading the crossbows...", over the city. It now disappears when the city opens.
-- A bug in the original game: loading a `.sav` while another program was using it could empty your city. If it can't be opened, your city stays as it was.
-- A bug in the original game: loading a damaged `.sav` could crash the game. A message now says it's damaged, and the city you were playing stays open.
-- A bug in the original game: over time, fewer people could be out in your city at once. Loading a city now brings the lost room back.
-- A bug in the original game: some animations could freeze if you started the game after Windows had run for about 25 days without a restart. They now play normally.
-- A bug in the original game: closing the window while a message box was open left the game running in the background. The game now closes the box and exits.
-- A bug in the original game: saves whose names had letters Windows wasn't set up for, such as Chinese, couldn't be opened. You can now load, export and delete them.
+
+### Original game bug fixes
+
+- Loading a save could make the game use another city as yours. This is fixed, but saves made after it happened stay wrong.
+- Replaying a mission set in an earlier mission's city could bring back the city from the end of the mission, not the start.
+- When your city for a later mission was missing or couldn't be saved, no message appeared. A message now explains what to do.
+- If another program had your city's file open, the next mission in that city didn't start. The game now retries for about a second.
+- Starting or saving while another program was using your player file (`Save\<name>.dat`) stopped the game with an error. It now keeps running.
+- Curly quotation marks and accented letters such as à, ä and Ç showed as other letters or not at all. They now show correctly.
+- Accented letters and signs such as ß stood higher or lower than the letters around them. They now line up.
+- The titles of help pages were a little to the right of the center of their windows. They are now centered.
+- Accents on capital letters in help page titles were drawn over the window's frame. The titles are now lower, so the accents fit.
+- Loading a `.sav` while another program was using it could empty your city. If it can't be opened, your city stays as it was.
+- Loading a damaged `.sav` could crash the game. A message now says it's damaged, and the city you were playing stays open.
+- Over time, fewer people could be out in your city at once. Loading a city now brings the lost room back.
+- Some animations could freeze if you started the game after Windows had run for about 25 days without a restart. They now play normally.
+- Closing the window while a message box was open left the game running in the background. The game now closes the box and exits.
+- Saves whose names had letters Windows wasn't set up for, such as Chinese, couldn't be opened. You can now load, export and delete them.
 
 ### Upgrade notes
 
@@ -78,8 +84,11 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 ### Fixed
 
-- Items in the File and Options menus at the top of the screen could only be clicked near their left edge. Now the whole row works.
 - The log file could grow by gigabytes when the game was left running for days. Now it stays small.
+
+### Original game bug fixes
+
+- Items in the File and Options menus at the top of the screen could only be clicked near their left edge. Now the whole row works.
 
 ### Upgrade notes
 
@@ -109,7 +118,6 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - Yongle's messages (for example "City screenshot saved") were lost when a window or message was open at that moment. They now appear when you are back in the city.
 - Loading a saved game kept the zoom you had before. It now goes back to the starting zoom (Options > Video > City).
 - At every zoom level, the view now stops at the map's east and south edges in the same place as the original game.
-- Holding a list's scroll arrow scrolled far too fast on modern computers. It now scrolls one line every 50 ms, as on computers of the time.
 - In the Exit game, Replay map and Exit to main menu boxes, the title and text now sit in the middle of the box.
 - In the Pause menu, the button under the mouse now turns darker like the game's own buttons, instead of getting a thick frame.
 - New players on the GOG version started at the install's speeds instead of 80 % game speed and 50 % scroll speed. They now get these.
@@ -121,6 +129,10 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - Changing the resolution or window mode made the back of the mission goals black. The help and About screens now close first.
 - After a pause, the city sometimes played many ambient sounds at once.
 - With `backend = system`, Alt+1 to Alt+5 save the game's own BMP screenshot again (the game runs at its own sizes there).
+
+### Original game bug fixes
+
+- Holding a list's scroll arrow scrolled far too fast on modern computers. It now scrolls one line every 50 ms, as on computers of the time.
 
 ### For bug reports
 

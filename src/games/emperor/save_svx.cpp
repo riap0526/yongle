@@ -1138,6 +1138,11 @@ struct NoCity {
 };
 NoCity g_noCity;
 
+// The game opens this file for itself alone (0x77c239, the mode it asks with is 0) and only once. A virus scanner or a
+// backup looks at a file just when it has been written, and the mission that goes on with the city then does not start,
+// with nothing to click for another try. So others may read it (shareDenyWrite), and one in use is waited for.
+constexpr DWORD kOthersMayRead = 0x20;
+
 int __fastcall OpenLinked(void *file, void *, const char *path, DWORD mode, void *exception)
 {
     const LoadOpen_fn open = Function<LoadOpen_fn>(kFileOpen);
@@ -1152,6 +1157,12 @@ int __fastcall OpenLinked(void *file, void *, const char *path, DWORD mode, void
                  "one; the game goes on as when the file is not there", path);
     }
     else {
+        rp::Patience patience; // for the city's file, and the game's open; the file made of it has its own (rp::Write)
+        rp::Held held;         // from the check until the game has it open, nobody else writes it or has it alone
+        const std::string there = files::Pick(path, "", kLinkedNames);
+        if (rp::Exists(there)) {
+            patience.Try([&] { return held.Open(there, false, nullptr) == rp::Held::State::Open; });
+        }
         g_holding = g_o.missionBegin != nullptr; // else nobody asks for the reason: a notice
         g_refused = false;
         const bool given = Choose(path, "", kLinkedNames, "the game goes on as when the file is not there", &use);
@@ -1159,9 +1170,19 @@ int __fastcall OpenLinked(void *file, void *, const char *path, DWORD mode, void
         if (std::exchange(g_refused, false)) {
             g_noCity.refused = std::exchange(g_refusal, RefusedSave{});
         }
-        r = given ? open(file, nullptr, use.c_str(), mode, exception) : 0;
+        if (given) { // (when it fails, the error is that of the game's CreateFileA: 0x77c288 only returns after it)
+            patience.Try([&] {
+                r = open(file, nullptr, use.c_str(), mode | kOthersMayRead, exception);
+                return r != 0;
+            });
+        }
         if (given && r == 0 && rp::Exists(use)) {
             g_noCity.refused = RefusedSave{use, &notice::kSaveInUse};
+        }
+        if (patience.Waited() > 0) {
+            core_log("larger saves: \"%s\", or the file made of it for the game, was in use by another program or may not "
+                     "be read: waited %.0f ms, %s",
+                     there.c_str(), patience.Waited(), r != 0 ? "then opened" : "and not opened");
         }
     }
     g_noCity.now = r == 0;

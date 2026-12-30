@@ -599,7 +599,7 @@ void OnPresent(unsigned long caller)
         return;
     }
     if (!g_open) {
-        if (g_idleDue && Available() && !pm::IsOpen() && g_idleDue() && g_game->pause.canDraw(caller)) {
+        if (g_idleDue && Available() && g_idleDue() && g_game->pause.canDraw(caller)) {
             g_idleRun(g_game->pause.painter, g_game->pause.look);
         }
         pm::OnPresent(caller); // the pause menu alone

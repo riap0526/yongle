@@ -85,7 +85,9 @@ bool WindowOpen();   // the window (or the Hotkeys window) itself
 bool NextForRun();
 
 // For the check of a language (core/options/language_check.h). One job, asked for before each frame in which a window could be
-// drawn and none is open: when due says so, run is called (it guards itself) with what the windows are drawn with.
+// drawn and neither the options window nor the save window is open. The pause menu may be: a language is changed from there,
+// and whoever makes it goes to look at the check without closing the menu. When due says so, run is called (it guards
+// itself, and draws nothing) with what the windows are drawn with.
 void WhenIdle(bool (*due)(), void (*run)(Painter &painter, const MenuLook &pauseLook));
 // In such a run: the options window and the Hotkeys window with their texts and pages, neither open; name: the title.
 void EachWindow(void (*use)(void *ctx, Window &w, std::vector<Page> pages, const std::string &name), void *ctx);

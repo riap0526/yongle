@@ -107,6 +107,16 @@ int main()
     notice::Install(notice::Game{"test: notice", notice::Game::Red::kNone, &NewBox, &ZoomBox, &ShowsBoxes});
     Check(notice::Attached(), "installed");
 
+    // Started right in a city (a save on the command line): its first frame is in the menus' display mode as well.
+    notice::Post("start");
+    for (int k = 1; k < notice::kSettleFrames; ++k) {
+        notice::OnFrame();
+    }
+    Check(g_boxes.empty(), "started in a city, its first frames: waiting");
+    notice::OnFrame();
+    Check(g_boxes.size() == 1 && g_boxes[0].text == "start", "started in a city, settled: shown");
+    Clear();
+
     // Waiting for the frame, in order, red kept.
     notice::Post("one");
     notice::Post("two", true);

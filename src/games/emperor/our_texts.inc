@@ -92,6 +92,8 @@ const core::lang::check::OurText kOurs[] = {
 {"notice.language_not_used", "This language can't be used. Nothing was changed.", true},
 {"notice.language_restart", "Please save your city and restart the game.", true},
 {"notice.minimap_picture_saved", "Minimap screenshot saved in the shots folder.", true},
+{"notice.parent_incomplete", "The home city in this save is incomplete.", true},
+{"notice.parent_load_earlier", "Load a save from before the colony.", true},
 {"notice.parent_not_read", "Your home city can't be read. Load an earlier save.", true},
 {"notice.parent_not_saved", "Home city not saved. Save it under a new name.", true},
 {"notice.parent_stay_here", "Please don't go on to the next episode.", true},

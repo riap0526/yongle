@@ -20,7 +20,7 @@ namespace core::settings {
 namespace {
 
 constexpr int kMaxItems = 256; // was 48: the 49th and 50th settings were left out without a word
-constexpr DWORD kMaxFileSize = 64 * 1024;
+constexpr DWORD kMaxFileSize = 128 * 1024; // of a file in UTF-16, twice as long as in UTF-8, too
 constexpr DWORD kReadAgainMs = 1000; // Load: how long a file another program has open is waited for
 constexpr DWORD kSaveAgainMs = 300;  // the same when saving, while the game runs
 constexpr DWORD kEvery = 50;
@@ -99,6 +99,31 @@ std::string Trimmed(const char *text)
     return s.substr(b);
 }
 
+// The file's text as UTF-8. An editor may have saved it as UTF-16 (Notepad's "Unicode", PowerShell's ">"; it starts with FF
+// FE or FE FF): not one line of that would be a setting, and all of them would be at their defaults without a word.
+// Written again, it is UTF-8. Half a letter becomes U+FFFD, an odd byte at the end goes; every other line stays.
+std::string AsUtf8(const char *data, size_t size)
+{
+    const auto byte = [&](size_t i) { return static_cast<unsigned char>(data[i]); };
+    const bool little = size >= 2 && byte(0) == 0xFF && byte(1) == 0xFE;
+    const bool big = size >= 2 && byte(0) == 0xFE && byte(1) == 0xFF;
+    if (!little && !big) {
+        return std::string(data, size);
+    }
+    std::wstring wide;
+    for (size_t i = 2; i + 1 < size; i += 2) {
+        wide.push_back(static_cast<wchar_t>(little ? byte(i) | byte(i + 1) << 8 : byte(i) << 8 | byte(i + 1)));
+    }
+    const int in = static_cast<int>(wide.size());
+    std::string out(in ? WideCharToMultiByte(CP_UTF8, 0, wide.data(), in, nullptr, 0, nullptr, nullptr) : 0, 0);
+    if (in) {
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), in, out.data(), static_cast<int>(out.size()), nullptr, nullptr);
+    }
+    core_log("config: a file in UTF-16 (%lu bytes) read as UTF-8 (%lu bytes)", static_cast<unsigned long>(size),
+             static_cast<unsigned long>(out.size()));
+    return out;
+}
+
 // 0: read; else why not (the system's error), with an empty text.
 DWORD ReadOnce(const wchar_t *path, std::string *text)
 {
@@ -113,7 +138,7 @@ DWORD ReadOnce(const wchar_t *path, std::string *text)
     const DWORD error = ReadFile(f, buf, sizeof(buf), &size, nullptr) ? 0 : GetLastError();
     CloseHandle(f);
     if (!error) {
-        text->assign(buf, size);
+        *text = AsUtf8(buf, size);
     }
     return error;
 }

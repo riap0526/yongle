@@ -20,6 +20,8 @@ const Str kGameNotSaved{"notice.game_not_saved", "Game not saved. The old file i
 const Str kParentNotSaved{"notice.parent_not_saved", "Home city not saved. Save it under a new name."};
 const Str kParentStayHere{"notice.parent_stay_here", "Please don't go on to the next episode."};
 const Str kParentNotRead{"notice.parent_not_read", "Your home city can't be read. Load an earlier save."};
+const Str kParentIncomplete{"notice.parent_incomplete", "The home city in this save is incomplete."};
+const Str kParentLoadEarlier{"notice.parent_load_earlier", "Load a save from before the colony."};
 const Str kSaveNeedsLargerLimits{"notice.save_needs_larger_limits", "Can't open now: this city is too large."};
 const Str kSaveFromNewerVersion{"notice.save_from_newer_version", "Can't open: this save is from a newer version."};
 const Str kSaveDamaged{"notice.save_damaged", "Can't open: this save is damaged."};

@@ -1249,11 +1249,27 @@ void Fallback()
 }
 
 std::string g_opened;
-int __fastcall FileOpen(void *, void *, const char *path, DWORD, void *)
+int g_opens = 0;
+DWORD g_openMode = 0;
+void (*g_beforeOpen)() = nullptr; // what another program does just before the game opens the file
+// As the game's file class: what the others may do meanwhile is in the mode's bits 4 to 6 (0x77c20e), nothing for 0.
+int __fastcall FileOpen(void *, void *, const char *path, DWORD mode, void *)
 {
     g_opened = path ? path : "(none)";
-    std::vector<unsigned char> start;
-    return path && rp::ReadStart(path, 1, &start) ? 1 : 0;
+    ++g_opens;
+    g_openMode = mode;
+    if (g_beforeOpen) {
+        g_beforeOpen();
+    }
+    const DWORD bits = mode & 0x70;
+    const DWORD share = bits == 0x20 ? 1 : bits == 0x30 ? 2 : bits == 0x40 ? 3 : 0;
+    const HANDLE h = path ? CreateFileA(path, GENERIC_READ, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)
+                          : INVALID_HANDLE_VALUE;
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    CloseHandle(h);
+    return 1;
 }
 
 const char *g_linkedPath = nullptr;
@@ -1291,6 +1307,7 @@ public:
         done_ = true;
         t_.join();
     }
+    bool Has() const { return h_ != INVALID_HANDLE_VALUE; }
 
 private:
     volatile bool done_ = false;
@@ -1580,6 +1597,115 @@ void LinkedNotKept()
     g_check(!b.started && b.told && b.text == notice::kSaveInUse.english, "svc: the game's .dat, held by another program: so told");
     b = Begin(dat);
     g_check(b.started && !b.told && g_opened == dat, "svc: ... and read once it is free");
+    g_linkedPath = nullptr;
+    clear();
+}
+
+// Another program has the city of the last mission open just when the next one starts: a virus scanner, a backup.
+HeldFor *g_partHeld = nullptr;
+void LinkedInUse()
+{
+    const std::string stem = std::string(kDir) + "Bronzec07", dat = stem + ".dat", svc = stem + ".svc", part = svc + ".part";
+    auto clear = [&] {
+        for (const char *t : {".dat", ".dat.bak", ".dat.part", ".svc", ".svc.bak", ".svc.part"}) {
+            DeleteFileA((stem + t).c_str());
+        }
+    };
+    clear();
+    constexpr DWORD kAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    GameSave(dat.c_str());
+    {
+        const HeldFor reader(dat, kAll, 20000);
+        const DWORD start = GetTickCount();
+        const Begun b = Begin(dat);
+        g_check(reader.Has() && b.started && !b.told && g_opened == dat && g_openMode == 0x20 &&
+                    GetTickCount() - start < 900,
+                "svc in use: the game's .dat, that another program reads: the mission starts at once");
+    }
+    {
+        const HeldFor alone(dat, 0, 300);
+        g_opens = 0;
+        const Begun b = Begin(dat);
+        g_check(alone.Has() && b.started && !b.told && !g_posted && g_opened == dat && g_opens == 1,
+                "svc in use: ... that another program has alone for a moment: waited for, then read");
+    }
+    {
+        const HeldFor alone(dat, 0, 20000);
+        const DWORD start = GetTickCount();
+        const Begun b = Begin(dat);
+        const DWORD took = GetTickCount() - start;
+        g_check(!b.started && b.told && b.text == notice::kSaveInUse.english && took >= 900 && took < 5000,
+                "svc in use: ... alone for long: about a second, then the campaign menu says so");
+    }
+    DeleteFileA(dat.c_str());
+    const DWORD start = GetTickCount();
+    Begun b = Begin(dat);
+    g_check(!b.started && b.told && !b.text && GetTickCount() - start < 900, "svc in use: a file that is not there: not waited for");
+
+    MakeLarger();
+    BuildingUse(12) = 1;
+    Save(dat, kLinked);
+    {
+        const HeldFor reader(svc, kAll, 20000);
+        b = Begin(dat);
+        g_check(reader.Has() && b.started && !b.told && g_opened == part,
+                "svc in use: ours, that another program reads: the mission starts");
+    }
+    {
+        const HeldFor alone(svc, 0, 300);
+        Fresh();
+        b = Begin(dat);
+        g_check(alone.Has() && b.started && !b.told && !g_posted && g_opened == part && BuildingUse(12) == 1,
+                "svc in use: ... that another program has alone for a moment: waited for, then read");
+    }
+    {
+        const HeldFor alone(svc, 0, 20000);
+        const DWORD from = GetTickCount();
+        b = Begin(dat);
+        const DWORD took = GetTickCount() - from;
+        g_check(!b.started && b.told && b.text == notice::kSaveInUse.english && took >= 900 && took < 5000,
+                "svc in use: ... alone for long: about a second, then the campaign menu says so");
+    }
+    // The file made for the game to read, which is as new as a file can be.
+    static std::string s_part;
+    s_part = part;
+    for (const bool alone : {false, true}) {
+        g_beforeOpen = alone ? +[] {
+            g_beforeOpen = nullptr;
+            g_partHeld = new HeldFor(s_part, 0, 300);
+        } : +[] {
+            g_beforeOpen = nullptr;
+            g_partHeld = new HeldFor(s_part, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 20000);
+        };
+        g_opens = 0;
+        Fresh();
+        b = Begin(dat);
+        const bool had = g_partHeld && g_partHeld->Has();
+        delete std::exchange(g_partHeld, nullptr);
+        g_check(had && b.started && !b.told && !g_posted && BuildingUse(12) == 1 && (alone ? g_opens > 1 : g_opens == 1),
+                alone ? "svc in use: the file made for the game, that another program has alone for a moment: waited for"
+                      : "svc in use: the file made for the game, that another program reads: the mission starts at once");
+    }
+    // While the game opens it, nobody can take it for writing.
+    static HANDLE s_writer;
+    s_writer = INVALID_HANDLE_VALUE;
+    static std::string s_dat;
+    s_dat = dat;
+    DeleteFileA(svc.c_str());
+    GameSave(dat.c_str());
+    g_beforeOpen = [] {
+        g_beforeOpen = nullptr;
+        s_writer = CreateFileA(s_dat.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    };
+    b = Begin(dat);
+    const bool kept = s_writer == INVALID_HANDLE_VALUE;
+    if (!kept) {
+        CloseHandle(s_writer);
+    }
+    g_check(b.started && kept, "svc in use: from the check until the game has it open, no other program writes it");
+    const HANDLE after = CreateFileA(dat.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    g_check(after != INVALID_HANDLE_VALUE, "svc in use: ... and afterwards it is not held by us");
+    CloseHandle(after);
     g_linkedPath = nullptr;
     clear();
 }
@@ -2508,6 +2634,7 @@ void SaveSvxTests(void (*check)(bool ok, const char *what))
     Fallback();
     Linked();
     LinkedNotKept();
+    LinkedInUse();
     GoodBackupStays();
     LaterMissions();
     LinkedByTheGame();

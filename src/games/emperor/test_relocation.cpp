@@ -24,8 +24,10 @@
 #include "core/ui/notice.h"
 #include "games/emperor/game_load.h"
 #include "games/emperor/larger_tables.h"
+#include "games/emperor/player_file.h"
 #include "games/emperor/relocation.h"
 #include "games/emperor/save_svx.h"
+#include "games/emperor/test_player_file.h"
 #include "games/emperor/test_save_svx.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -33,7 +35,9 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <cwchar>
 #include <string>
 #include <vector>
@@ -1041,6 +1045,55 @@ void Hooks(const char *path)
           "figure_tick_index: 8,000 after a loop put back to 2,000 (the game's end); 2,000 and 1,500 left alone");
 }
 
+// The parts of the player's record in the order that code of the game writes or reads them: push the size, lea or push the
+// address (the record in esi or ebp), call. Empty: other code than that.
+std::vector<emperor::player_file::Part> PartsIn(DWORD from, DWORD to)
+{
+    std::vector<emperor::player_file::Part> parts;
+    const BYTE *p = reinterpret_cast<const BYTE *>(from + cs::g_imageShift), *const end = p + (to - from);
+    size_t size = 0, at = 0, base = 0;
+    const auto dword = [](const BYTE *q) { return *reinterpret_cast<const DWORD *>(q); };
+    while (p < end) {
+        if (*p == 0x68) { // push the size
+            size = dword(p + 1);
+            p += 5;
+        }
+        else if (*p == 0x6a) {
+            size = p[1];
+            p += 2;
+        }
+        else if (*p >= 0x50 && *p <= 0x57) { // push a register
+            p += 1;
+        }
+        else if (p[0] == 0x8d && p[1] == 0x4c && p[2] == 0x24) { // lea ecx, the archive
+            p += 4;
+        }
+        else if (p[0] == 0x8d && ((p[1] & 0xc7) == 0x86 || (p[1] & 0xc7) == 0x85)) { // lea a register, [esi/ebp + disp32]
+            at = dword(p + 2);
+            p += 6;
+        }
+        else if (p[0] == 0x81 && p[1] == 0xc6) { // add esi
+            base = dword(p + 2);
+            at = 0;
+            p += 6;
+        }
+        else if (p[0] == 0x8b && p[1] == 0x15) { // mov edx, the sign
+            p += 6;
+        }
+        else if (p[0] == 0x89 && p[1] == 0x10) { // mov [eax], edx
+            p += 2;
+        }
+        else if (*p == 0xe8) {
+            parts.push_back({base + at, size});
+            p += 5;
+        }
+        else {
+            return {};
+        }
+    }
+    return parts;
+}
+
 void SaveSvx(const char *path)
 {
     if (!LoadExe(path) || !rl::Run(emperor::relocation::Plan(), rl::Mode::kEnlarged, true, true)) {
@@ -1057,6 +1110,22 @@ void SaveSvx(const char *path)
           "the game's open of a save: others may read it; nothing else of the function changed");
     Check(!emperor::game_load::ShareSavesForTest() && std::memcmp(code, want.data(), want.size()) == 0,
           "... not the known code any more: refused, nothing changed");
+    // The same in the reader of the player's record.
+    constexpr DWORD kReader = 0x430930, kReaderMode = 0x430a20;
+    const BYTE *const reader = reinterpret_cast<const BYTE *>(kReader + cs::g_imageShift);
+    std::vector<BYTE> then(reader, reader + 0x2d2);
+    const bool itself = then[kReaderMode - kReader] == 0 && then[kReaderMode - kReader - 1] == 0x6a;
+    then[kReaderMode - kReader] = 0x20;
+    Check(itself && emperor::player_file::ShareForTest() && std::memcmp(reader, then.data(), then.size()) == 0,
+          "the game's open of the player's record: others may read it; nothing else of the function changed");
+    Check(!emperor::player_file::ShareForTest() && std::memcmp(reader, then.data(), then.size()) == 0,
+          "... not the known code any more: refused, nothing changed");
+    const auto same = [](const std::vector<emperor::player_file::Part> &parts) {
+        return std::equal(parts.begin(), parts.end(), std::begin(emperor::player_file::kParts), std::end(emperor::player_file::kParts),
+                          [](const auto &a, const auto &b) { return a.at == b.at && a.size == b.size; });
+    };
+    Check(same(PartsIn(0x430ccd, 0x430d59)), "the player's record: its parts in the order of the game's writer");
+    Check(same(PartsIn(0x430a9a, 0x430b1e)), "... and of its reader");
     SaveSvxTests(&Check);
 }
 
@@ -1112,6 +1181,7 @@ int main(int argc, char **argv)
     core::diag::InstallExceptionLog(); // Guarded's handler (the save check's fault)
     Switch();
     test_places::Limits(&Check);
+    PlayerFileTests(&Check);
     if (argc == 3 && std::strcmp(argv[1], "--exe") == 0) {
         TooNear(argv[2]);
         Places(argv[2]);

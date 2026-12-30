@@ -38,7 +38,7 @@ int g_queued = 0;
 std::atomic<int> g_zoom{-1}; // the zoom to show (-1: nothing new)
 
 bool g_waiting = false; // the last frame did not show the boxes (logged once per wait)
-int g_shownFrames = kSettleFrames; // frames in a row that show the boxes, up to kSettleFrames
+int g_shownFrames = 0; // frames in a row that show the boxes, up to kSettleFrames
 
 // As much as a box holds; a language's text that is longer ends in "..." (the English is left as it always was).
 // A text in the language's own font is still UTF-8 here: cut between two of its characters.

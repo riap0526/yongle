@@ -524,6 +524,130 @@ int main()
         Check(ReadAll() == want && bak2 == old && Value("test", "look") == "scaled_black",
               "template: no file, .bak there: made from the template with the .bak's values");
 
+        // Saved by an editor as UTF-16: the same settings, in the file as UTF-8 once it is written again.
+        {
+            const int look = cs::Find("test", "look");
+            // As core/save/autosave registers it: with fewer than the player chose, the older autosaves are deleted.
+            cs::Register(cs::Item{"gameplay", "autosave_count", "Autosaves", "", cs::Type::Int, "5", cs::Effect::Live, false,
+                                  false, 2, 10, 1, nullptr, nullptr, nullptr, 0});
+            // (an e with an accent and a letter outside the first 65,536)
+            const std::wstring mine = L"; caf\u00e9 \xD83D\xDE00\r\n[test]\r\nlook = scaled_black\r\nmine = 5\r\n"
+                                      L"[newsec]\r\nwidth = 77\r\n[gameplay]\r\nautosave_count = 9\r\n";
+            const std::string mineUtf8 = "; caf\xC3\xA9 \xF0\x9F\x98\x80\r\n[test]\r\nlook = scaled_black\r\nmine = 5\r\n"
+                                         "[newsec]\r\nwidth = 77\r\n[gameplay]\r\nautosave_count = 9\r\n";
+            const auto utf16 = [](const std::wstring &text, bool big) {
+                std::string out = big ? "\xFE\xFF" : "\xFF\xFE";
+                for (const wchar_t c : text) {
+                    const char low = static_cast<char>(c & 0xFF), high = static_cast<char>(c >> 8 & 0xFF);
+                    out += big ? high : low;
+                    out += big ? low : high;
+                }
+                return out;
+            };
+            const auto has = [](const std::string &file, const char *line) { return file.find(line) != std::string::npos; };
+            const auto allHere = [&](const std::string &file) {
+                return has(file, "look = scaled") && has(file, "width = 77") && has(file, "mine = 5") &&
+                       has(file, "autosave_count = 9") && file.find('\0') == std::string::npos;
+            };
+            const auto defaults = [&] {
+                cs::SetTemplate(nullptr);
+                WriteAll("");
+                cs::Load(g_path);
+            };
+            for (const bool big : {false, true}) {
+                const std::string which = big ? "UTF-16, the high byte first: " : "UTF-16: ";
+                defaults();
+                WriteAll(utf16(mine, big));
+                cs::Load(g_path);
+                Check(!cs::Unread() && Value("test", "look") == "scaled_black" && Value("newsec", "width") == "77" &&
+                          Value("gameplay", "autosave_count") == "9",
+                      (which + "read").c_str());
+                Check(ReadAll() == utf16(mine, big), (which + "the file not touched by reading it").c_str());
+                cs::Request(look, "scaled", true);
+                cs::RunPending();
+                const std::string file = ReadAll();
+                Check(allHere(file) && has(file, "look = scaled\r\n") && has(file, "; caf\xC3\xA9 \xF0\x9F\x98\x80\r\n"),
+                      (which + "a change saved: all the others are still in it").c_str());
+                cs::Load(g_path);
+                Check(Value("test", "look") == "scaled" && Value("newsec", "width") == "77" &&
+                          Value("gameplay", "autosave_count") == "9",
+                      (which + "... and read again").c_str());
+
+                // This version's template: made again from it at the start, the file as it was in .bak.
+                defaults();
+                DeleteFileW(bakPath.c_str());
+                cs::SetTemplate(tmpl);
+                WriteAll(utf16(mine, big));
+                cs::Load(g_path);
+                Check(allHere(ReadAll()) && has(ReadAll(), "Header of this version") && Read(bakPath) == mineUtf8 &&
+                          Value("gameplay", "autosave_count") == "9",
+                      (which + "rewritten from the template with its values, the old text in .bak").c_str());
+
+                // The .bak is in UTF-16, and the file missing.
+                defaults();
+                cs::SetTemplate(tmpl);
+                DeleteFileW(g_path);
+                {
+                    FILE *f = _wfopen(bakPath.c_str(), L"wb");
+                    const std::string bytes = utf16(mine, big);
+                    std::fwrite(bytes.data(), 1, bytes.size(), f);
+                    std::fclose(f);
+                }
+                cs::Load(g_path);
+                Check(allHere(ReadAll()) && Value("test", "look") == "scaled_black" && Value("newsec", "width") == "77",
+                      (which + "a .bak in it: its values taken").c_str());
+                DeleteFileW(bakPath.c_str());
+
+                // Damaged: half a letter in a line, an odd byte at the end, nothing after its start.
+                defaults();
+                std::wstring half = mine;
+                half.replace(half.find(L'\xDE00'), 1, L"");
+                const std::string damaged = utf16(half, big) + "x";
+                WriteAll(damaged);
+                cs::Load(g_path);
+                Check(!cs::Unread() && Value("newsec", "width") == "77" && Value("gameplay", "autosave_count") == "9" &&
+                          ReadAll() == damaged,
+                      (which + "half a letter and an odd byte: the settings read, the file as it was").c_str());
+                cs::Request(look, "scaled", true);
+                cs::RunPending();
+                Check(has(ReadAll(), "; caf\xC3\xA9 \xEF\xBF\xBD\r\n[test]") && ReadAll().ends_with("autosave_count = 9\r\n"),
+                      (which + "... and saved with only that letter lost").c_str());
+                for (const size_t size : {size_t{2}, size_t{3}}) {
+                    defaults();
+                    WriteAll(utf16(L"[", big).substr(0, size));
+                    cs::Load(g_path);
+                    cs::Request(cs::Find("newsec", "width"), "12", true);
+                    cs::RunPending();
+                    Check(!cs::Unread() && has(ReadAll(), "[newsec]\r\nwidth = 12\r\n"),
+                          (which + "nothing in it: as an empty file").c_str());
+                }
+
+                // A long one (this version's own is 22 KB, twice that in UTF-16; the player's own lines come on top).
+                defaults();
+                std::wstring lines;
+                while (lines.size() < 40000) {
+                    lines += L"; a line the player wrote\r\n";
+                }
+                WriteAll(utf16(lines + mine, big));
+                cs::Load(g_path);
+                Check(Value("newsec", "width") == "77" && Value("gameplay", "autosave_count") == "9",
+                      (which + "80,000 bytes: read to the end").c_str());
+            }
+            // One byte is no mark, and UTF-8 with its own mark is what it was.
+            defaults();
+            WriteAll("\xFF");
+            cs::Load(g_path);
+            Check(!cs::Unread() && ReadAll() == "\xFF", "UTF-8: a file of one byte");
+            WriteAll("\xEF\xBB\xBF[newsec]\r\nwidth = 78\r\n");
+            cs::Load(g_path);
+            Check(Value("newsec", "width") == "78", "UTF-8 with a mark: read as before");
+            defaults();
+            cs::SetTemplate(tmpl);
+            FILE *f = _wfopen(bakPath.c_str(), L"wb"); // as it was before this
+            std::fwrite(old.data(), 1, old.size(), f);
+            std::fclose(f);
+        }
+
         // The file is there but another program has it open: not a missing one. Nothing is written, then or later.
         {
             const std::wstring ini = g_path, tmp = ini + L".tmp";
