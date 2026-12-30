@@ -382,6 +382,9 @@ namespace {
 // 0x38: 0x853aa0, the rest 0x853af8; Emperor.exe 6373328b...3c0e); records of 28 bytes, the rectangle four shorts at
 // +0, relative to the row. The tables are in .data and the game moves their buttons while it runs, so the rectangle
 // is read when the click is made. A right click does not close the window while 0x10bf574 is set.
+// A table's records have fixed places, and a button is there only when its flag is set (the drawing, 0x50b71a to
+// 0x50be2a, and the handlers, 0x4a41e0 to 0x4a4540, test the same bits): a message with "Postpone" and "Decline" has no
+// first record, so the click goes to the first record whose button is there.
 const Var<int> kMessageRowX{0x10bf54c}, kMessageRowY{0x10bf538};
 const Var<int> kMessageHasRow{0x10bf56c}, kMessageButtons{0x10bf574}, kMessageTopic{0x10bf504};
 constexpr std::uintptr_t kMessageTemplates = 0x10c7618; // 0x50 bytes each, the category a word at +0
@@ -403,6 +406,35 @@ std::uintptr_t MessageTable(int flags)
     }
     return 0x853af8;
 }
+
+// The first record of the table (as MessageTable gives it) whose button these flags show; the first one when none of the
+// flags known here is set. An enemy at the gates is the exception: its first button surrenders the city, which ends the
+// game a few days later, so the last one, to fight, is taken when it is there.
+int MessageButtonIndex(std::uintptr_t table, int flags)
+{
+    struct Row {
+        std::uintptr_t table;
+        int shown[3]; // each record's flags
+    };
+    static constexpr Row kRows[] = {
+        {0x853a10, {0x4 | 0xe00 | 0x30000, 0x2, 0x1}},
+        {0x853a68, {0x1000 | 0x4000, 0x2000 | 0x8000, 0}},
+        {0x853aa0, {0x10, 0x8, 0x20}},
+        {0x853af8, {0x40, 0x80, 0x100}},
+    };
+    if (table == 0x853aa0 && (flags & 0x20) != 0) {
+        return 2;
+    }
+    for (const Row &row : kRows) {
+        for (int i = 0; row.table == table && i < 3; ++i) {
+            if ((flags & row.shown[i]) != 0) {
+                return i;
+            }
+        }
+    }
+    return 0;
+}
+constexpr std::uintptr_t kMessageButtonSize = 28;
 } // namespace
 
 bool MessageClick(long *x, long *y)
@@ -425,15 +457,17 @@ bool MessageClick(long *x, long *y)
         return false;
     }
     const std::uintptr_t table = MessageTable(flags);
-    const short *r = core::site::At<short>(table); // the first button: x1, y1, x2, y2
-    *x = *kMessageRowX + (r[0] + r[2]) / 2;        // its middle
+    const int button = MessageButtonIndex(table, flags);
+    // The button: x1, y1, x2, y2.
+    const short *r = core::site::At<short>(table + static_cast<std::uintptr_t>(button) * kMessageButtonSize);
+    *x = *kMessageRowX + (r[0] + r[2]) / 2; // its middle
     *y = *kMessageRowY + (r[1] + r[3]) / 2;
     static int logged = 0;
     if (logged < 3) {
         ++logged;
-        core_log("emperor: smoke: a message with a button row at (%d, %d), table 0x%x, first button (%d, %d)-(%d, %d): "
+        core_log("emperor: smoke: a message with a button row at (%d, %d), table 0x%x, button %d (%d, %d)-(%d, %d): "
                  "its middle (%ld, %ld) (flags 0x%x, row flag %d, topic %d, category %d)", *kMessageRowX,
-                 *kMessageRowY, static_cast<unsigned>(table), r[0], r[1], r[2], r[3], *x, *y, flags, *kMessageHasRow,
+                 *kMessageRowY, static_cast<unsigned>(table), button, r[0], r[1], r[2], r[3], *x, *y, flags, *kMessageHasRow,
                  topic, category);
     }
     return true;

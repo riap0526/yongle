@@ -331,33 +331,117 @@ const char *ReachesOldPlace(const Plan &p, bool larger, const std::vector<Placed
     return nullptr;
 }
 
+// How many places are tried, and how many of them, the first ones, are the system's own choice.
+constexpr int kPlaces = 8, kSystemPlaces = 6;
+
+// A test only: how many of the first places are to be refused as if they were too near the old one
+// (IMPRESSIONS_LIMIT_TABLES_NEAR).
+int PretendedNear()
+{
+    wchar_t v[1024]; // (the test runner may pad it with spaces)
+    const DWORD n = GetEnvironmentVariableW(L"IMPRESSIONS_LIMIT_TABLES_NEAR", v, 1024);
+    return n > 0 && n < 1024 && v[0] >= L'0' && v[0] <= L'9' ? v[0] - L'0' : 0;
+}
+
+// Where the tables go in the span reserved at base; empty, with the reason, when the span may not be used. low and high:
+// Span's, worked out once.
+std::vector<Placed> PlaceIn(const Plan &p, bool larger, DWORD low, DWORD high, const BYTE *base, std::string *why)
+{
+    const DWORD newLow = reinterpret_cast<DWORD>(base) + kPage - core::site::g_imageShift;
+    const DWORD shift = newLow - low;
+    if (reinterpret_cast<DWORD>(base) > kHighest - (high - low) - 2 * kPage || shift == 0) {
+        *why = "the new place " + Hex(newLow) + " is not below 2 GB";
+        return {};
+    }
+    std::vector<Placed> placed = Place(p, larger, p.tables[0].from + shift);
+    if (const char *table = ReachesOldPlace(p, larger, placed)) {
+        *why = "the new place " + Hex(newLow) + " is too near the old one: a 16-bit number of table " + table +
+               " could reach it";
+        return {};
+    }
+    return placed;
+}
+
+// The first free place above the old one that may be used, reserved; nullptr: there is none below 2 GB.
+BYTE *ReserveAbove(const Plan &p, bool larger, DWORD low, DWORD high)
+{
+    const DWORD bytes = high - low + 2 * kPage;
+    constexpr DWORD kStep = 0x10000; // reservations start at whole 64 KB
+    DWORD at = (reinterpret_cast<DWORD>(Ptr(p.tables[p.tableCount - 1].to)) + kStep - 1) & ~(kStep - 1);
+    while (at <= kHighest - bytes) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(reinterpret_cast<void *>(at), &mbi, sizeof(mbi))) {
+            return nullptr;
+        }
+        const DWORD end = reinterpret_cast<DWORD>(mbi.BaseAddress) + mbi.RegionSize;
+        if (mbi.State != MEM_FREE || end - at < bytes) {
+            if (end <= at || end > kHighest) {
+                return nullptr;
+            }
+            at = (end + kStep - 1) & ~(kStep - 1);
+            continue;
+        }
+        std::string why;
+        if (!PlaceIn(p, larger, low, high, reinterpret_cast<BYTE *>(at), &why).empty()) {
+            if (void *got = VirtualAlloc(reinterpret_cast<void *>(at), bytes, MEM_RESERVE, PAGE_NOACCESS)) {
+                return static_cast<BYTE *>(got);
+            }
+        }
+        at += kStep;
+    }
+    return nullptr;
+}
+
 // Step 2: reserve the span and commit the tables' pages. Returns where each table goes (empty: failed).
+//
+// Wherever the system puts it: a run that only reserves (Mode::kReserved) makes the same calls at the same point, so
+// both start from the same allocations. Which place that is depends on what the process has loaded by then. One that
+// may not be used is kept until another is found, or the system would give the same one again. Should all of the
+// system's be too near, the last places are looked for further up.
+//
+// When the first place may be used, the calls and the memory taken from the process' heap are those of a search for one
+// place only, in their order: the game's own allocations come after them, and traces compare their addresses.
 std::vector<Placed> Reserve(const Plan &p, bool larger, std::string *why)
 {
     DWORD low = 0, high = 0;
     Span(p, larger, &low, &high);
-    // Wherever the system puts it: a run that only reserves (Mode::kReserved) makes the same call at the same point,
-    // so both start from the same allocations.
+    const DWORD bytes = high - low + 2 * kPage;
+    const int pretended = PretendedNear();
     g_reservedForTest = g_reserveForTest != nullptr;
-    g_base = static_cast<BYTE *>(g_reserveForTest ? g_reserveForTest(high - low + 2 * kPage)
-                                                  : VirtualAlloc(nullptr, high - low + 2 * kPage, MEM_RESERVE,
-                                                                 PAGE_NOACCESS));
-    if (!g_base) {
-        *why = "no address space for " + Hex(high - low) + " bytes";
-        return {};
+    BYTE *refused[kPlaces];
+    int refusedCount = 0;
+    std::vector<Placed> placed;
+    for (int i = 0; i < kPlaces && placed.empty(); ++i) {
+        g_base = static_cast<BYTE *>(g_reserveForTest    ? g_reserveForTest(bytes)
+                                     : i < kSystemPlaces ? VirtualAlloc(nullptr, bytes, MEM_RESERVE, PAGE_NOACCESS)
+                                                         : ReserveAbove(p, larger, low, high));
+        if (!g_base) {
+            *why = "no address space for " + Hex(high - low) + " bytes";
+        }
+        else {
+            placed = PlaceIn(p, larger, low, high, g_base, why);
+            if (!placed.empty() && i < pretended) {
+                *why = "the new place " + Hex(placed.front().from & ~(kPage - 1)) + " is taken as too near the old one (a test)";
+                placed.clear();
+            }
+            if (placed.empty()) {
+                refused[refusedCount++] = g_base;
+                g_base = nullptr;
+            }
+        }
+        if (placed.empty()) {
+            core_log("limit tables: place %d of %d: %s", i + 1, kPlaces, why->c_str());
+        }
+        else if (i > 0) {
+            core_log("limit tables: place %d of %d: 0x%lx is taken", i + 1, kPlaces,
+                     static_cast<unsigned long>(placed.front().from));
+        }
     }
-    const DWORD newLow = reinterpret_cast<DWORD>(g_base) + kPage - core::site::g_imageShift;
-    const DWORD shift = newLow - low;
-    if (reinterpret_cast<DWORD>(g_base) + (high - low) + 2 * kPage > kHighest || shift == 0) {
-        *why = "the new place " + Hex(newLow) + " is not below 2 GB";
-        Free();
-        return {};
+    for (int i = 0; i < refusedCount && !g_reservedForTest; ++i) {
+        VirtualFree(refused[i], 0, MEM_RELEASE);
     }
-    const std::vector<Placed> placed = Place(p, larger, p.tables[0].from + shift);
-    if (const char *table = ReachesOldPlace(p, larger, placed)) {
-        *why = "the new place " + Hex(newLow) + " is too near the old one: a 16-bit number of table " + table +
-               " could reach it";
-        Free();
+    if (placed.empty()) {
+        *why += " (the last of " + std::to_string(kPlaces) + " places)";
         return {};
     }
     for (int i = 0; i < p.tableCount; ++i) {
@@ -369,7 +453,7 @@ std::vector<Placed> Reserve(const Plan &p, bool larger, std::string *why)
             return {};
         }
     }
-    return placed;
+    return std::vector<Placed>(placed); // a copy: a block of the size that is kept, as the text above says
 }
 
 // Makes [address, address + size) writable; the old protection of each region goes to undo.
@@ -448,6 +532,23 @@ bool Larger(Mode mode)
         }
     }
     return false;
+}
+
+void LogLimits(const Limits &now, const Limits &game, bool tested, const char *note)
+{
+    if (!tested) {
+        core_log("limits: THE EXE'S OWN: it is not the tested exe, so how many buildings, figures and routes it has is "
+                 "not known");
+        return;
+    }
+    if (now.buildings > game.buildings) {
+        core_log("limits: LARGER: %d buildings, %d figures, %d routes (the game's own: %d, %d, %d)%s", now.buildings,
+                 now.figures, now.routes, game.buildings, game.figures, game.routes, note);
+        return;
+    }
+    core_log("limits: THE GAME'S OWN: %d buildings, %d figures, %d routes; a city that has gone past them cannot be "
+             "loaded in this run (why: the \"limit tables:\" lines above; none: a test asked for it)",
+             game.buildings, game.figures, game.routes);
 }
 
 std::uint64_t ValuesHash(const Plan &p)

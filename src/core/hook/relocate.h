@@ -12,7 +12,8 @@
 //      value is the list's; every field to keep and every data word holds what the list says;
 //   2. reserve one span of address space for all the tables (one distance for all: what lies between them keeps its
 //      distance), and commit only the pages the tables use (a write into a gap is an exception, not a silent write);
-//      a span so near the old place that a table's new start and a 16-bit number could reach it is given back;
+//      a span so near the old place that a table's new start and a 16-bit number could reach it is not used: the
+//      next one the system gives is tried, and in the end free places further up (eight places in all);
 //   3. copy the tables' contents to the new place, rewrite the fields and the data words, restore the protection;
 //   4. publish the ranges to core/hook/site.h: Map() sends a moved table's address to its new place for At<T>(),
 //      Var<T> and the replaced functions' memory, Expected() adjusts the byte checks of hooks.
@@ -36,6 +37,8 @@
 //   enlarged_layout, enlarged_layout_guarded   the larger layout with the game's own counts (tells a wrong layout from
 //                  a wrong limit);
 //   enlarged_reserved  the baseline of those: the same memory reserved and committed, nothing moved.
+// IMPRESSIONS_LIMIT_TABLES_NEAR=<0 to 9>, a test only: that many places, from the first on, are refused as if they were
+// too near.
 #pragma once
 
 #define WIN32_LEAN_AND_MEAN
@@ -156,6 +159,13 @@ Mode Requested(Mode unset);
 // Whether a mode moves the tables into the larger layout.
 bool Larger(Mode mode);
 
+// The log's one line that says which limits this run has: now and the game's own (now the same: not larger). tested: the
+// exe is the one the game's own numbers are known of; note: added to the line about larger ones.
+struct Limits {
+    int buildings, figures, routes;
+};
+void LogLimits(const Limits &now, const Limits &game, bool tested, const char *note = "");
+
 // The whole move (the steps above). atEntry: called at the exe's entry point, before any of the game's code ran;
 // tested: the exe is the one the list was made from. Returns true when the tables were moved.
 bool Run(const Plan &plan, Mode mode, bool atEntry, bool tested);
@@ -170,7 +180,8 @@ void ResetForTest();
 DWORD SpanBytes(const Plan &plan, bool larger);
 
 // The offline comparison only: Run takes its span from reserve (given the bytes it needs; nullptr refuses) instead of
-// from the system, in memory the comparison watches; the span is then never released. nullptr: the system's again.
+// from the system, in memory the comparison watches; the span is then never released. A place that may not be used is
+// asked for again, eight times in all. nullptr: the system's again.
 void SetReserveForTest(void *(*reserve)(DWORD bytes));
 
 } // namespace core::relocate

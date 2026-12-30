@@ -107,6 +107,8 @@
 #   test_exe_identity core/platform/exe_identity: SHA-256, the exe log line, the untested-exe notice (no DLL)
 #   test_hook   core/hook/hook: a hook in and out, one that cannot be enabled or made (no DLL; makes and removes
 #               test_hook.bin)
+#   test_hook_threads   which threads MinHook stops for a hook: this process' own list, the whole computer's when that
+#               one is not to be had, a thread that stands in the bytes that are written (no DLL)
 #   test_guard  core/diag/guard: the exception log and feature guards (no DLL; writes test_guard.log)
 #   test_env    core/diag/environment: modules, processor time per thread, priorities, affinity and its changes,
 #               where our files are (no DLL; ~4 s)
@@ -389,6 +391,7 @@ Run 'test_perf' 'emulated' @()
 Run 'test_report' 'emulated' @()
 Run 'test_exe_identity' 'emulated' @()
 Run 'test_hook' 'emulated' @()
+Run 'test_hook_threads' 'emulated' @()
 Run 'test_guard' 'emulated' @()
 Run 'test_env' 'emulated' @()
 Run 'test_stall' 'emulated' @()

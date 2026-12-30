@@ -17,6 +17,7 @@
 #include "games/emperor/larger_tables.h"
 #include "games/emperor/save_svx.h"
 
+#include "core/hook/limit_table.h"
 #include "core/log.h"
 #include "core/platform/exe_identity.h"
 
@@ -111,7 +112,11 @@ core::relocate::Mode Requested(bool *capped)
 
 } // namespace emperor::relocation
 
-extern "C" void emperor_before_hooks(int at_exe_entry)
+namespace {
+
+// Changes the tables and attaches what goes with them. Whether they have more records now is site.h's to say. Returns
+// whether a test asked for larger tables that only the game's own numbers are given from.
+bool EnlargeTables(int at_exe_entry)
 {
     using core::relocate::Mode;
     bool capped = false;
@@ -121,7 +126,7 @@ extern "C" void emperor_before_hooks(int at_exe_entry)
         if (ours) {
             emperor::save_svx::Attach(false, true);
         }
-        return;
+        return false;
     }
     const bool counts = mode == Mode::kEnlarged || mode == Mode::kEnlargedGuarded;
     const bool wanted = !counts || !at_exe_entry || !core::exe::Tested() ||
@@ -138,4 +143,18 @@ extern "C" void emperor_before_hooks(int at_exe_entry)
     else if (ours) {
         emperor::save_svx::Attach(false, true);
     }
+    return capped;
+}
+
+} // namespace
+
+extern "C" void emperor_before_hooks(int at_exe_entry)
+{
+    const bool capped = EnlargeTables(at_exe_entry);
+    const core::site::LimitTable &routes = emperor::larger_tables::kRoutePaths;
+    const emperor::larger_tables::Lengths own = emperor::larger_tables::Most(false);
+    const emperor::larger_tables::Lengths now = emperor::larger_tables::Most(core::site::g_enlargedCount > 0);
+    core::relocate::LogLimits({now.buildings, now.figures, static_cast<int>(routes.Count())},
+                              {own.buildings, own.figures, static_cast<int>(routes.count)}, core::exe::Tested(),
+                              capped ? "; a test: only the game's own numbers are given out" : "");
 }

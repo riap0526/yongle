@@ -507,6 +507,14 @@ target_include_directories(test_hook PRIVATE src)
 target_link_options(test_hook PRIVATE -static)
 target_link_libraries(test_hook PRIVATE minhook)
 
+# Offline test of what is added to MinHook: which threads it stops for a hook. The test includes hook.c itself, so the
+# library is not linked.
+add_executable(test_hook_threads proxy/ddraw/test_hook_threads.c third_party/minhook/src/buffer.c
+    third_party/minhook/src/trampoline.c third_party/minhook/src/hde/hde32.c)
+target_include_directories(test_hook_threads PRIVATE third_party/minhook/include)
+target_compile_options(test_hook_threads PRIVATE -w)
+target_link_options(test_hook_threads PRIVATE -static)
+
 # Offline test of core/reimpl (replaced functions: the environment, the entries, the comparison of pure and stateful
 # functions, the audit, count-only, the scan, the report; fake game functions in this test).
 add_executable(test_reimpl proxy/ddraw/test_reimpl.cpp src/core/reimpl/reimpl.cpp src/core/hook/hook.cpp

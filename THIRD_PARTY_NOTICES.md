@@ -40,6 +40,7 @@ freely, subject to the following restrictions:
 
 - Source: https://github.com/TsudaKageyu/minhook (tag v1.3.4, commit c3fcafdc10146beb5919319d0683e44e3c30d537), compiled into the DLL
 - License: BSD 2-Clause (MinHook, Tsuda Kageyu) and BSD 2-Clause (Hacker Disassembler Engine, Vyacheslav Patkov)
+- Changed: in `src/hook.c`, installing a hook lists only the threads of the game, not those of the whole computer
 
 ```
 MinHook - The Minimalistic API Hooking Library for x64/x86

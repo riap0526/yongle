@@ -14,6 +14,7 @@
 #include "core/diag/guard.h"
 #include "core/lang/font_text.h"
 #include "core/log.h"
+#include "games/emperor/larger_tables.h"
 #include "games/emperor/relocation.h"
 #include "games/emperor/test_exe_image.h"
 
@@ -33,10 +34,15 @@ namespace core::relocate {
 Mode Requested(Mode unset) { return unset; }
 bool Larger(Mode) { return false; }
 bool Run(const Plan &, Mode, bool, bool) { return false; }
+void LogLimits(const Limits &, const Limits &, bool, const char *) {}
 } // namespace core::relocate
 namespace emperor::larger_tables {
 bool SitesMatch() { return false; }
 bool Attach(bool, bool) { return false; }
+Lengths Most(bool)
+{
+    return {};
+}
 } // namespace emperor::larger_tables
 namespace emperor::save_svx {
 bool SitesMatch() { return false; }

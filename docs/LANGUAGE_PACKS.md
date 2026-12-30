@@ -26,7 +26,7 @@ The files in the last column go in your language's folder, for example `language
 
 In the next version, we plan to let Yongle write out all the English for you, one line for each text. Then you would only need Notepad. Until then, Yongle's own text is the easiest place to start.
 
-Yongle's own text is about 460 short lines. The game's own text is much more.
+Yongle's own text is about 470 short lines. The game's own text is much more.
 
 A pack can only contain text and fonts for now. It can't change the speech or the videos. If you also own the game in another language, we plan to let you use the speech and the videos from your own copy in the next version of Yongle. They belong to the game's publisher, so please don't put them in a pack.
 
@@ -47,7 +47,7 @@ This table shows the languages whose letters the game can display, so that you c
 | Afrikaans, Albanian, Basque, Catalan, Danish, Dutch, Estonian, Faroese, Filipino, Finnish, French, Galician, German, Icelandic, Indonesian, Irish, Italian, Luxembourgish, Malay, Norwegian, Portuguese, Scottish Gaelic, Spanish, Swahili, Swedish | Yes. With Yongle, the game's own fonts show all the letters and quotation marks that these languages use. |
 | Chinese, Simplified and Traditional | Yes, but the pack needs its own fonts. See [Fonts for Chinese, Japanese and Korean](#fonts-for-chinese-japanese-and-korean). So far, there is no Chinese pack for Yongle that translates the game's own text. |
 | Japanese, Korean | Probably. It works in the same way as for Chinese, also with fonts in the pack, but we haven't tried it in the game yet. Korean words can be split at the end of a line. |
-| Czech, Greek, Hungarian, Polish, Romanian, Russian, Turkish, Vietnamese, Welsh and others with letters that are not in the list below | Not yet. Adding a font to the pack doesn't help: Yongle only accepts fonts for Chinese, Japanese and Korean. |
+| Czech, Greek, Hungarian, Polish, Romanian, Russian, Turkish, Vietnamese, Welsh and others with letters that are not in the list below | Not yet. Adding a font to the pack doesn't help: at the moment, Yongle only accepts fonts for Chinese, Japanese and Korean. |
 
 If your language isn't mentioned here, compare its alphabet with this list. The game's fonts can show the letters A to Z, and these letters and their capitals (there is no capital ß):
 
@@ -91,7 +91,7 @@ Start with a pack that has a single word in it: the name of the first tab in the
 4. Start the game, open the Options window and choose your language at the top of General. If the game was already running when you made the pack, restart it first: it only looks for new packs when it starts. If the setting is on *Auto* and the folder's name matches the language of your Windows, Yongle already uses the pack. If there is no folder for Chinese (Hong Kong) or Chinese (Macao), *Auto* uses `zh-TW` for them, and `zh-CN` for Chinese (Singapore).
 5. Close the window and open it again. The first tab now has your word on it.
 
-If the language is not in the list, look for `check\report.txt` in the pack's folder, or in `Documents\My Games\Yongle\language_check` if there is no `check` folder. It says what is wrong with the pack.
+If the language is not in the list, look for `check\report.txt` in the pack's folder. If there is no `check` folder, look for `report.txt` in `Documents\My Games\Yongle\language_check\nl` (with the name of your language's folder instead of `nl`). It says what is wrong with the pack.
 
 ## Going on from there
 
@@ -100,7 +100,7 @@ Because of the line `check = on`, Yongle checks the pack each time it loads it, 
 - `report.txt` says how much is translated, and lists the lines that are missing, wrong, out of date or too long.
 - `common.txt` and `game.txt` have every line there is, each with its English above it. What you have translated so far is filled in.
 
-If the game is in a folder that programs can't write to, such as Program Files, Yongle puts these files in `Documents\My Games\Yongle\language_check`.
+If the game is in a folder that programs can't write to, such as Program Files, Yongle puts these files in `Documents\My Games\Yongle\language_check\nl` instead (with the name of your language's folder instead of `nl`).
 
 **Before you put a file from the `check` folder in place of one that you have worked on**, make sure that nothing gets lost:
 

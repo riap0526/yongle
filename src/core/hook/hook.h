@@ -2,7 +2,7 @@
 // from games/<game>/ -- is installed through here, so all of them are logged the same way and removed together.
 //
 // Threading: install hooks during start-up (DllMain or the exe entry hook) or from the game thread; the
-// functions are not meant to be called concurrently. Installing only calls kernel32 (MinHook allocates the
+// functions are not meant to be called concurrently. Installing only calls kernel32 and ntdll (MinHook allocates the
 // trampolines, briefly suspends the other threads and patches code), so it is allowed under the loader lock;
 // the detours themselves must not assume they run outside it unless the hooked function guarantees that.
 #pragma once

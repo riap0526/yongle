@@ -260,11 +260,100 @@ static VOID ProcessThreadIPs(HANDLE hThread, UINT pos, UINT action)
 }
 
 //-------------------------------------------------------------------------
+// Not in MinHook 1.3.4, added for this project: the threads of this process, one after another. The snapshot below lists
+// the threads of every process, which takes tens of milliseconds for each hook on a computer with many programs running.
+//
+// NtGetNextThread is in every Windows from Vista on, but it is not documented. So whatever is not as expected (it is not
+// there, it fails, it ends without having named the current thread, it does not end) returns FALSE with nothing in
+// pThreads, and the snapshot is used as before.
+typedef LONG (NTAPI *PNT_GET_NEXT_THREAD)(
+    HANDLE hProcess, HANDLE hThread, ACCESS_MASK access, ULONG attributes, ULONG flags, PHANDLE phNextThread);
+
+#define NT_NO_MORE_ENTRIES  ((LONG)0x8000001A)
+#define MAX_OWN_THREADS     0x4000  // More than that: it does not end.
+
+static PNT_GET_NEXT_THREAD g_pNtGetNextThread = NULL;
+
+static BOOL EnumerateOwnThreads(PFROZEN_THREADS pThreads)
+{
+    HANDLE hThread = NULL;
+    LONG   result  = 0;
+    BOOL   current = FALSE;
+    UINT   steps   = 0;
+
+    if (g_pNtGetNextThread == NULL)
+    {
+        HMODULE hNtdll = GetModuleHandleW(L"ntdll.dll");
+        if (hNtdll != NULL)
+            g_pNtGetNextThread = (PNT_GET_NEXT_THREAD)(ULONG_PTR)GetProcAddress(hNtdll, "NtGetNextThread");
+        if (g_pNtGetNextThread == NULL)
+            return FALSE;
+    }
+
+    while (steps++ < MAX_OWN_THREADS)
+    {
+        HANDLE hNext = NULL;
+        DWORD  threadId;
+
+        // It passes over a thread it cannot open for this access: the one Freeze() opens it for, so that a thread is
+        // left out here only when it could not be stopped anyway.
+        result = g_pNtGetNextThread(GetCurrentProcess(), hThread, THREAD_ACCESS, 0, 0, &hNext);
+        if (hThread != NULL)
+            CloseHandle(hThread);
+        hThread = NULL;
+        if (result != 0)
+            break;
+
+        hThread  = hNext;
+        threadId = GetThreadId(hThread);
+        if (threadId == 0)
+            break;
+
+        if (threadId == GetCurrentThreadId())
+        {
+            current = TRUE;
+            continue;
+        }
+
+        if (pThreads->size >= pThreads->capacity)
+        {
+            UINT    capacity = pThreads->capacity == 0 ? INITIAL_THREAD_CAPACITY : pThreads->capacity * 2;
+            LPDWORD p = pThreads->pItems == NULL
+                ? (LPDWORD)HeapAlloc(g_hHeap, 0, capacity * sizeof(DWORD))
+                : (LPDWORD)HeapReAlloc(g_hHeap, 0, pThreads->pItems, capacity * sizeof(DWORD));
+            if (p == NULL)
+                break;
+
+            pThreads->pItems   = p;
+            pThreads->capacity = capacity;
+        }
+        pThreads->pItems[pThreads->size++] = threadId;
+    }
+
+    if (hThread != NULL)
+        CloseHandle(hThread);
+
+    if (result == NT_NO_MORE_ENTRIES && current)
+        return TRUE;
+
+    if (pThreads->pItems != NULL)
+        HeapFree(g_hHeap, 0, pThreads->pItems);
+    pThreads->pItems   = NULL;
+    pThreads->capacity = 0;
+    pThreads->size     = 0;
+    return FALSE;
+}
+
+//-------------------------------------------------------------------------
 static BOOL EnumerateThreads(PFROZEN_THREADS pThreads)
 {
     BOOL succeeded = FALSE;
+    HANDLE hSnapshot;
 
-    HANDLE hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (EnumerateOwnThreads(pThreads))
+        return TRUE;
+
+    hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (hSnapshot != INVALID_HANDLE_VALUE)
     {
         THREADENTRY32 te;

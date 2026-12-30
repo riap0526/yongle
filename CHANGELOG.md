@@ -24,6 +24,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 
 - **The original game can't open saves made with this version unless you export them.** Every save is now in Yongle's own format (`.svx`). Your original saves still open in Yongle.
 - **Multiplayer is currently not supported.** Multiplayer Scenarios on the main menu is red and only says so. To play multiplayer, remove `ddraw.dll`.
+- **The game starts faster.** On our test computer, the window now appears after about 1 second instead of about 10.
 - **Replay map in Open Play restarts your city with the settings you first chose.** It no longer opens the options window.
 - **The empire map stays sharp when the game is less than 786 pixels high.** It keeps its normal size; the top and bottom edges are cut off, but no cities.
 

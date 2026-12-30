@@ -18,6 +18,7 @@
 #include "core/hook/limit_table.h"
 #include "core/hook/relocate.h"
 #include "core/hook/site.h"
+#include "core/hook/test_places.h"
 #include "core/log.h"
 #include "core/platform/exe_identity.h"
 #include "core/ui/notice.h"
@@ -207,6 +208,23 @@ void TooNear(const char *path)
         rl::ResetForTest();
     }
     rl::SetReserveForTest(&ReserveFar);
+}
+
+const char *g_exePath = nullptr;
+
+bool FreshExe()
+{
+    return LoadExe(g_exePath);
+}
+
+// As the system gives the places, on the exe's own list: the first ones behind the copy are too near.
+void Places(const char *path)
+{
+    g_exePath = path;
+    rl::SetReserveForTest(nullptr);
+    test_places::Check("places, the exe", emperor::relocation::Plan(), false, &FreshExe, &Check);
+    test_places::AllTooNear(emperor::relocation::Plan(), &FreshExe, &Check);
+    test_places::Given(emperor::relocation::Plan(), &FreshExe, &Check);
 }
 
 void SetEnv(const wchar_t *value)
@@ -1093,8 +1111,10 @@ int main(int argc, char **argv)
     core_log_open(GetModuleHandleW(nullptr), "test_relocation.log");
     core::diag::InstallExceptionLog(); // Guarded's handler (the save check's fault)
     Switch();
+    test_places::Limits(&Check);
     if (argc == 3 && std::strcmp(argv[1], "--exe") == 0) {
         TooNear(argv[2]);
+        Places(argv[2]);
         rl::SetReserveForTest(&ReserveFar);
         RealExe(argv[2], rl::Mode::kEnlargedLayout);
         RealExe(argv[2], rl::Mode::kEnlarged);
