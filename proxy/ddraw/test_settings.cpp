@@ -50,6 +50,49 @@ void WriteAll(const std::string &s)
     std::fclose(f);
 }
 
+std::string Read(const std::wstring &path)
+{
+    std::string s;
+    if (FILE *f = _wfopen(path.c_str(), L"rb")) {
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
+        std::fclose(f);
+    }
+    return s;
+}
+
+bool There(const std::wstring &path)
+{
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+// The file as another program has it open.
+HANDLE Hold(const std::wstring &path, DWORD access, DWORD share)
+{
+    return CreateFileW(path.c_str(), access, share, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+DWORD WINAPI LetGo(void *h)
+{
+    Sleep(300);
+    CloseHandle(h);
+    return 0;
+}
+
+DWORD WINAPI LetGoSoon(void *h)
+{
+    Sleep(50);
+    CloseHandle(h);
+    return 0;
+}
+
+int g_told = 0;
+void Told()
+{
+    ++g_told;
+}
+
 std::string Value(const char *section, const char *key)
 {
     char v[cs::kValueSize];
@@ -480,6 +523,175 @@ int main()
         }
         Check(ReadAll() == want && bak2 == old && Value("test", "look") == "scaled_black",
               "template: no file, .bak there: made from the template with the .bak's values");
+
+        // The file is there but another program has it open: not a missing one. Nothing is written, then or later.
+        {
+            const std::wstring ini = g_path, tmp = ini + L".tmp";
+            const std::string mine = "[test]\r\nlook = scaled_black\r\n[newsec]\r\nwidth = 77\r\n";
+            const int look = cs::Find("test", "look");
+            char said[160];
+            cs::SetNotSaved(&Told);
+            WriteAll(mine);
+            HANDLE h = Hold(ini, GENERIC_READ | GENERIC_WRITE, 0);
+            DWORD start = GetTickCount();
+            cs::Load(g_path);
+            const DWORD took = GetTickCount() - start;
+            Check(h != INVALID_HANDLE_VALUE && cs::Unread() && took >= 900 && took < 5000,
+                  "in use: tried for a second, then the defaults");
+            Check(Value("test", "look") == "scaled" && Value("newsec", "width") == "10", "in use: every setting at its default");
+            CloseHandle(h);
+            Check(ReadAll() == mine && Read(bakPath) == old && !There(tmp), "in use: the file and its .bak as they were");
+            g_told = 0;
+            cs::Request(look, "scaled", true);
+            cs::Request(cs::Find("newsec", "width"), "12", true);
+            cs::RunPending();
+            cs::LastSaveResult(said, sizeof(said));
+            Check(ReadAll() == mine && Read(bakPath) == old && Value("newsec", "width") == "12",
+                  "in use at start-up: a change later is in effect, but not written");
+            Check(g_told == 1 && std::strstr(said, "not saved: ") == said, "in use at start-up: ... and the player is told");
+            cs::Load(g_path);
+            Check(!cs::Unread() && Value("test", "look") == "scaled_black" && Value("newsec", "width") == "77",
+                  "in use: the next start has the settings again");
+
+            // Let go in time: read as always.
+            WriteAll(mine);
+            h = Hold(ini, GENERIC_READ | GENERIC_WRITE, 0);
+            HANDLE t = CreateThread(nullptr, 0, &LetGo, h, 0, nullptr);
+            start = GetTickCount();
+            cs::Load(g_path);
+            Check(GetTickCount() - start >= 250 && !cs::Unread() && Value("test", "look") == "scaled_black" &&
+                      Value("newsec", "width") == "77",
+                  "in use for a moment: waited for, and read");
+            WaitForSingleObject(t, 5000);
+            CloseHandle(t);
+
+            // It can be opened, but not read (a part of it is locked).
+            WriteAll(mine);
+            DeleteFileW(bakPath.c_str());
+            h = Hold(ini, GENERIC_READ, FILE_SHARE_READ);
+            LockFile(h, 0, 0, 1000, 0);
+            cs::Load(g_path);
+            CloseHandle(h);
+            Check(cs::Unread() && Value("test", "look") == "scaled" && ReadAll() == mine && !There(bakPath),
+                  "locked: as in use");
+
+            // In use when a change is saved: not saved (a file with only the changes would replace it), the next time it is.
+            cs::Load(g_path);
+            const std::string before = ReadAll();
+            h = Hold(ini, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_DELETE); // (it could be replaced)
+            g_told = 0;
+            cs::Request(look, "scaled", true);
+            cs::RunPending();
+            CloseHandle(h);
+            cs::LastSaveResult(said, sizeof(said));
+            Check(ReadAll() == before && g_told == 1 && std::strstr(said, "could not save: ") == said,
+                  "in use while saving: the file as it was, the player is told");
+            cs::Request(look, "scaled", true);
+            cs::RunPending();
+            Check(Value("newsec", "width") == "77" && ReadAll().find("look = scaled\r\n") != std::string::npos &&
+                      ReadAll().find("width = 77") != std::string::npos && g_told == 1,
+                  "... and saved the next time, with everything else in it");
+
+            // Somebody only reads it while a change is saved: Windows does not let it be replaced. Tried again for a moment.
+            h = Hold(ini, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+            t = CreateThread(nullptr, 0, &LetGoSoon, h, 0, nullptr);
+            cs::Request(look, "scaled_black", true);
+            cs::RunPending();
+            Check(ReadAll().find("look = scaled_black\r\n") != std::string::npos && g_told == 1,
+                  "read by another program while saving: waited for, and saved");
+            WaitForSingleObject(t, 5000);
+            CloseHandle(t);
+            h = Hold(ini, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+            const std::string kept = ReadAll();
+            cs::Request(look, "scaled", true);
+            cs::RunPending();
+            CloseHandle(h);
+            cs::LastSaveResult(said, sizeof(said));
+            Check(ReadAll() == kept && g_told == 2 && std::strstr(said, "could not save ") == said && !There(tmp),
+                  "... for too long: not saved, the player is told");
+
+            // In use for a moment while a change is saved: waited for.
+            h = Hold(ini, GENERIC_READ | GENERIC_WRITE, 0);
+            t = CreateThread(nullptr, 0, &LetGoSoon, h, 0, nullptr);
+            cs::Request(look, "scaled", true);
+            cs::RunPending();
+            Check(ReadAll().find("look = scaled\r\n") != std::string::npos && g_told == 2,
+                  "in use for a moment while saving: waited for, and saved");
+            WaitForSingleObject(t, 5000);
+            CloseHandle(t);
+
+            // Several settings, one save.
+            h = Hold(ini, GENERIC_READ | GENERIC_WRITE, 0);
+            for (const char *width : {"21", "22", "23"}) {
+                cs::Request(cs::Find("newsec", "width"), width, true);
+                cs::RunPendingSaveLater();
+            }
+            Check(g_told == 2 && Value("newsec", "width") == "23", "several settings: in effect at once, saved later");
+            cs::SaveWaiting();
+            CloseHandle(h);
+            Check(g_told == 3, "... with one save: told once");
+            cs::Request(cs::Find("newsec", "width"), "31", true);
+            cs::RunPendingSaveLater();
+            cs::SaveWaiting();
+            const std::string saved = ReadAll();
+            WriteAll(saved + "; mine\r\n");
+            cs::SaveWaiting();
+            cs::LastSaveResult(said, sizeof(said));
+            Check(saved.find("width = 31") != std::string::npos && ReadAll() == saved + "; mine\r\n" &&
+                      std::strstr(said, "saved 1 change") == said,
+                  "... and nothing more to save after it");
+
+            // Not allowed to open it (here: a folder has its name): not a missing file either.
+            MoveFileW(g_path, (ini + L".aside").c_str());
+            CreateDirectoryW(g_path, nullptr);
+            cs::Load(g_path);
+            Check(cs::Unread() && Value("newsec", "width") == "10", "no access: as in use");
+            RemoveDirectoryW(g_path);
+            MoveFileW((ini + L".aside").c_str(), g_path);
+
+            // The player's file is still in an earlier folder and could not be copied: no new one is made here.
+            DeleteFileW(g_path);
+            DeleteFileW(bakPath.c_str());
+            cs::Load(g_path, ERROR_SHARING_VIOLATION);
+            cs::LastSaveResult(said, sizeof(said));
+            Check(cs::Unread() && !There(ini) && std::strstr(said, "not saved: ") == said,
+                  "not copied from the earlier folder: nothing is made, the next start copies it");
+            WriteAll(mine);
+            cs::Load(g_path, ERROR_SHARING_VIOLATION);
+            Check(!cs::Unread() && Value("newsec", "width") == "77", "... a file that is here counts");
+
+            // The file is missing and its .bak in use for a moment: waited for.
+            DeleteFileW(g_path);
+            {
+                FILE *f = _wfopen(bakPath.c_str(), L"wb");
+                std::fwrite(old.data(), 1, old.size(), f);
+                std::fclose(f);
+            }
+            h = Hold(bakPath, GENERIC_READ | GENERIC_WRITE, 0);
+            t = CreateThread(nullptr, 0, &LetGo, h, 0, nullptr);
+            cs::Load(g_path);
+            Check(!cs::Unread() && There(ini) && Value("test", "look") == "scaled_black",
+                  "missing, and its .bak in use for a moment: made from the .bak");
+            WaitForSingleObject(t, 5000);
+            CloseHandle(t);
+
+            // The file is missing and its .bak in use: no file is made without the .bak's values.
+            DeleteFileW(g_path);
+            {
+                FILE *f = _wfopen(bakPath.c_str(), L"wb");
+                std::fwrite(old.data(), 1, old.size(), f);
+                std::fclose(f);
+            }
+            h = Hold(bakPath, GENERIC_READ | GENERIC_WRITE, 0);
+            cs::Load(g_path);
+            CloseHandle(h);
+            Check(cs::Unread() && !There(ini) && Read(bakPath) == old && Value("test", "look") == "scaled",
+                  "missing, and its .bak in use: nothing is made");
+            cs::Load(g_path);
+            Check(!cs::Unread() && There(ini) && Value("test", "look") == "scaled_black",
+                  "... and the next start makes it from the .bak");
+            cs::SetNotSaved(nullptr);
+        }
 
         // No file and no .bak: the template itself, every setting at its default.
         DeleteFileW(bakPath.c_str());

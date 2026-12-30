@@ -103,7 +103,7 @@ void KeyWrite(const Setting &s, int first, int second)
     const cs::Item &it = cs::Get(s.index);
     core_log("options window: %s.%s = %s", it.section, it.key, v);
     cs::Request(s.index, v, true);
-    cs::RunPending();
+    cs::RunPendingSaveLater(); // (saved once, when every row is set: Window::SetOnApplied)
 }
 
 // The window sets the alternative before the first key (Window::Apply): when the new alternative is the key that is
@@ -167,10 +167,10 @@ void SettingSet(const void *ctx, int value)
     // A setting that lays the screen out again is saved only when "keep this setting?" is answered with Keep (the
     // window's OnKept), as the panel does: if the game does not survive it, the file still has the previous one.
     cs::Request(s.index, v, it.effect != cs::Effect::Relayout);
-    // Carried out now: the window takes input on the game thread, where RunPending runs; the window reads the values
+    // Carried out now: the window takes input on the game thread, where the requests run; the window reads the values
     // back right after Apply (seen in testing: a queued value was read back as the old one, so Apply stayed on and a
-    // second Apply set the old value again).
-    cs::RunPending();
+    // second Apply set the old value again). The file is written once every row is set (Window::SetOnApplied).
+    cs::RunPendingSaveLater();
 }
 
 // "sharp_bilinear" -> "Sharp bilinear", "1920x1080" -> "1920 x 1080".

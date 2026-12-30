@@ -218,6 +218,9 @@ void Window::Apply()
             }
         }
     }
+    if (onApplied_) {
+        onApplied_();
+    }
     Cancel(); // drafts = what is in effect now (a value the owner adjusted shows as it is)
     if (!c.before.empty()) { // the screen was laid out again: keep it? (reverts by itself after 15 s)
         c.pending = true;

@@ -212,6 +212,8 @@ public:
     void SetReservedKey(bool (*reserved)(unsigned vk, unsigned mods)) { reservedKey_ = reserved; }
     // Called after "keep this setting?" is answered with Keep (the owner saves then).
     void SetOnKept(void (*kept)()) { onKept_ = kept; }
+    // Called when Apply has set its rows (the owner saves them then, once).
+    void SetOnApplied(void (*applied)()) { onApplied_ = applied; }
     void SetPages(std::vector<Page> pages);
     // The red first line of a "*" row's tooltips (its name's and its values'), above the description.
     void SetRestartTip(std::string text) { restartTip_ = std::move(text); }
@@ -365,6 +367,7 @@ private:
     const char *(*gameKeyNote_)(unsigned, unsigned) = nullptr;
     bool (*reservedKey_)(unsigned, unsigned) = nullptr;
     void (*onKept_)() = nullptr;
+    void (*onApplied_)() = nullptr;
     int capture_ = -1;          // the Key row (current category) waiting for a key
     int captureCol_ = 0;        // ... and which of its keys: 0 the first (value), 1 the alternative (toggle)
     unsigned endedVk_ = 0;

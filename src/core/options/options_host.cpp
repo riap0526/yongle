@@ -217,6 +217,7 @@ void Prepare(Window &w, bool keys)
     // The game's keys are in the Hotkeys window's list: a key in use says which action has it (no game key note).
     w.SetReservedKey(g_game->reservedKey);
     w.SetOnKept(&Kept);
+    w.SetOnApplied(&cs::SaveWaiting);
     w.SetRestartTip(Tr(mt::kRestartTip));
 }
 

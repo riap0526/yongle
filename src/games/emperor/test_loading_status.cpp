@@ -155,6 +155,7 @@ void KeepCity(const BYTE *, int, int, int, int, int) {}
 namespace core::settings {
 int Register(const Item &) { return 0; }
 void OnChange(int, Apply) {}
+bool Unread() { return false; }
 void Retire(const char *, const char *, Migrate) {}
 void RenameValue(const char *, const char *, const char *, const char *) {}
 } // namespace core::settings

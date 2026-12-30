@@ -43,6 +43,11 @@ extern "C" {
 // The settings registry and the smoke test's state: only what autosave uses.
 namespace core::settings {
 Apply g_apply[2] = {};
+bool g_unread = false;
+bool Unread()
+{
+    return g_unread;
+}
 int Register(const Item &item)
 {
     if (std::strcmp(item.key, "autosave_interval") == 0 && std::strcmp(item.defaultValue, "6") == 0 &&
@@ -1293,6 +1298,15 @@ void TestAutomatic()
     as::Attach(l, true, nullptr);
     e = as::Now();
     Check(e.interval == 1 && e.keep == 5 && e.fast, "a player's start: the settings");
+    core::settings::g_unread = true; // the player's own number is not known: the default must not delete older ones
+    core::settings::g_apply[1](1, "5", true);
+    Check(as::Now().keep == 9, "the settings file could not be read: as many as can be asked for are kept");
+    Set(1, "3");
+    Check(as::Now().keep == 2, "... until the player chooses");
+    core::settings::g_unread = false;
+    core::settings::g_apply[1](1, "5", true);
+    Check(as::Now().keep == 4, "the settings file was read: its number");
+    Set(1, "6");
 }
 
 void TestFault()

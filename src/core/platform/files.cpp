@@ -292,6 +292,12 @@ bool ReadAll(const std::wstring &path, std::string *out)
     return ok;
 }
 
+DWORD ErrorOr(DWORD other)
+{
+    const DWORD error = GetLastError();
+    return error ? error : other;
+}
+
 std::string Time(const FILETIME &t)
 {
     FILETIME local;
@@ -381,6 +387,45 @@ int Newest(const std::vector<Candidate> &candidates)
     return best;
 }
 
+DWORD CopyNew(const std::wstring &from, const std::wstring &to, bool *reading)
+{
+    std::string text;
+    *reading = true;
+    for (const DWORD start = GetTickCount();;) {
+        SetLastError(0);
+        bool read;
+        DWORD error;
+        {
+            VirtualizationOff off; // the game folder's own copy, not the VirtualStore one it would show
+            read = ReadAll(from, &text);
+            error = read ? 0 : ErrorOr(ERROR_READ_FAULT);
+        }
+        if (read) {
+            break;
+        }
+        if (GetTickCount() - start >= 1000) {
+            return error;
+        }
+        Sleep(50);
+    }
+    *reading = false;
+    SetLastError(0);
+    HANDLE f = CreateFileW(to.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        return ErrorOr(ERROR_WRITE_FAULT);
+    }
+    DWORD written = 0, error = 0;
+    if (!text.empty() && (!WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) ||
+                          written != text.size())) {
+        error = ErrorOr(ERROR_WRITE_FAULT);
+    }
+    CloseHandle(f);
+    if (error) {
+        DeleteFileW(to.c_str());
+    }
+    return error;
+}
+
 } // namespace core::platform::files
 
 namespace files = core::platform::files;
@@ -450,14 +495,14 @@ extern "C" void core_files_log(void)
 
 // Called by the settings (core/config) before the file is read: when our folder is not the game folder and has no
 // settings file yet, the newest one found elsewhere is copied over (the others stay where they are).
-extern "C" void core_files_bring_over(const wchar_t *name)
+extern "C" unsigned long core_files_bring_over(const wchar_t *name)
 {
     if (files::g_where == CORE_FILES_GAME_FOLDER) {
-        return;
+        return 0;
     }
     const std::wstring target = std::wstring(files::g_folder) + name;
     if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        return;
+        return 0;
     }
     const std::wstring game = files::ModuleFolder();
     std::vector<files::Candidate> c;
@@ -497,33 +542,17 @@ extern "C" void core_files_bring_over(const wchar_t *name)
     }
     if (best < 0) {
         core_log("files: no settings file to bring over: defaults");
-        return;
+        return 0;
     }
-    std::string text;
-    bool read;
-    {
-        files::VirtualizationOff off;
-        read = files::ReadAll(c[best].path, &text);
-    }
-    HANDLE f = read ? CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr)
-                    : INVALID_HANDLE_VALUE;
-    DWORD written = 0;
-    const bool ok = f != INVALID_HANDLE_VALUE &&
-                    (text.empty() || (WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
-                                      written == text.size()));
-    const DWORD error = GetLastError();
-    if (f != INVALID_HANDLE_VALUE) {
-        CloseHandle(f);
-        if (!ok) {
-            DeleteFileW(target.c_str());
-        }
-    }
-    if (ok) {
+    bool reading = false;
+    const DWORD error = files::CopyNew(c[best].path, target, &reading);
+    if (!error) {
         core_log("files: copied the newest settings file (the %s's) to %s; the others are left as they are",
                  c[best].label.c_str(), files::Utf8(target).c_str());
     }
     else {
         core_log("files: could not copy %s to %s (%s, error %lu): defaults", files::Utf8(c[best].path).c_str(),
-                 files::Utf8(target).c_str(), read ? "write" : "read", error);
+                 files::Utf8(target).c_str(), reading ? "read" : "write", error);
     }
+    return error;
 }

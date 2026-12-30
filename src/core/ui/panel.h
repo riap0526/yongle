@@ -36,9 +36,10 @@ void RendererLost();
 
 // Whichever thread owns the renderer: draws a status line (UTF-8) with ImGui's font, in its own ImGui frame (so it is
 // part of the picture: drawn before a screenshot reads the screen back and before the panel). strip: centred on a
-// translucent dark strip x, y, w, h; otherwise centred horizontally in x..x+w with its top at y, on black behind the
-// text only (as the game's GDI line). fontPx: the text height in output pixels. Core's text layer for now; the
-// translation and text engine work can replace what draws it without changing the callers.
+// translucent dark strip x, y, w, h (a text wider than w: on several lines, the strip as high as they need); otherwise
+// centred horizontally in x..x+w with its top at y, on black behind the text only (as the game's GDI line). fontPx: the
+// text height in output pixels. Core's text layer for now; the translation and text engine work can replace what draws
+// it without changing the callers.
 void RenderCaption(SDL_Renderer *renderer, int ow, int oh, const char *utf8, float x, float y, float w, float h,
                    float fontPx, bool strip);
 

@@ -41,6 +41,7 @@ bool IsOptionsKey(unsigned vk, unsigned mods) { return vk == VK_F6 && mods == 0;
 namespace core::settings {
 void RequestSave() { ++g_saves; }
 void RunPending() {}
+void SaveWaiting() {}
 int Find(const char *, const char *) { return -1; }
 // The save window (core/options/save_host, linked with the host; never opened here).
 int Register(const Item &) { return -1; }

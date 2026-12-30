@@ -38,8 +38,9 @@ const wchar_t *core_files_module_folder(void);
 
 /* From the settings (core/config), before its file is read: when our folder is not the game folder and has no file
    called name yet, the newest one of the game folder's own copy, its VirtualStore copy and the other candidate folder
-   is copied over; the others stay where they are. Logged. */
-void core_files_bring_over(const wchar_t *name);
+   is copied over; the others stay where they are. Logged. 0, or the system's error when there is one that could not be
+   copied: a new file must not be made then, or it would never be copied. */
+unsigned long core_files_bring_over(const wchar_t *name);
 
 /* After the log is open: the decision, its reasons and what was copied, one line each. */
 void core_files_log(void);
@@ -87,6 +88,10 @@ struct Candidate {
 
 // The newest existing candidate, or -1.
 int Newest(const std::vector<Candidate> &candidates);
+
+// Copies from to to, which must not be there yet; one that another program has open is tried again for a second. 0, or the
+// system's error (*reading: that it was from's), with nothing left at to.
+DWORD CopyNew(const std::wstring &from, const std::wstring &to, bool *reading);
 
 } // namespace core::platform::files
 #endif

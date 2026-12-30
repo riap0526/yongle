@@ -21,6 +21,9 @@ namespace {
 
 constexpr int kMaxItems = 256; // was 48: the 49th and 50th settings were left out without a word
 constexpr DWORD kMaxFileSize = 64 * 1024;
+constexpr DWORD kReadAgainMs = 1000; // Load: how long a file another program has open is waited for
+constexpr DWORD kSaveAgainMs = 300;  // the same when saving, while the game runs
+constexpr DWORD kEvery = 50;
 
 struct Slot {
     Item item;
@@ -50,6 +53,9 @@ struct Pending {
 std::vector<Pending> *g_queue = nullptr;
 void (*g_wake)() = nullptr;
 char g_saveResult[160] = "";
+DWORD g_unread = 0; // Load found the file but could not read it (the error): nothing is written in this run
+bool g_saveWaits = false; // RunPendingSaveLater left a save to do (game thread)
+void (*g_notSaved)() = nullptr;
 
 void Copy(char *out, size_t size, const char *s)
 {
@@ -93,20 +99,59 @@ std::string Trimmed(const char *text)
     return s.substr(b);
 }
 
-std::string ReadFileText(const wchar_t *path, bool *exists)
+// 0: read; else why not (the system's error), with an empty text.
+DWORD ReadOnce(const wchar_t *path, std::string *text)
 {
-    *exists = false;
+    text->clear();
     HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                            nullptr);
     if (f == INVALID_HANDLE_VALUE) {
-        return std::string();
+        return GetLastError();
     }
     static char buf[kMaxFileSize];
     DWORD size = 0;
-    bool ok = ReadFile(f, buf, sizeof(buf), &size, nullptr) != 0;
+    const DWORD error = ReadFile(f, buf, sizeof(buf), &size, nullptr) ? 0 : GetLastError();
     CloseHandle(f);
-    *exists = ok;
-    return ok ? std::string(buf, size) : std::string();
+    if (!error) {
+        text->assign(buf, size);
+    }
+    return error;
+}
+
+bool Missing(DWORD error)
+{
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
+// As ReadOnce, for a file that is there but that another program has open just now (an editor, a backup, a virus
+// scanner): tried again for so many ms.
+DWORD ReadFileText(const wchar_t *path, std::string *text, DWORD ms)
+{
+    const DWORD start = GetTickCount(); // (the tries themselves can take long too: a file that is only online)
+    DWORD error = ReadOnce(path, text);
+    while (error && !Missing(error) && GetTickCount() - start < ms) {
+        Sleep(kEvery);
+        error = ReadOnce(path, text);
+    }
+    return error;
+}
+
+// Puts the file from in the place of to. Somebody who only reads the old one (a backup, a virus scanner) is enough for
+// Windows to refuse it: tried again for a moment.
+DWORD Replace(const wchar_t *from, const wchar_t *to)
+{
+    const DWORD start = GetTickCount();
+    for (;;) {
+        if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return 0;
+        }
+        const DWORD error = GetLastError();
+        const bool open = error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION || error == ERROR_USER_MAPPED_FILE;
+        if (!open || GetTickCount() - start >= kSaveAgainMs) {
+            return error;
+        }
+        Sleep(kEvery);
+    }
 }
 
 // Writes text next to the file, flushes it and swaps it in, so an interrupted write never leaves half a file.
@@ -124,9 +169,9 @@ bool WriteFileAtomic(const wchar_t *path, const std::string &text, DWORD *error)
               written == text.size() && FlushFileBuffers(f);
     *error = ok ? 0 : GetLastError();
     CloseHandle(f);
-    if (ok && !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        *error = GetLastError();
-        ok = false;
+    if (ok) {
+        *error = Replace(tmp, path);
+        ok = !*error;
     }
     if (!ok) {
         DeleteFileW(tmp);
@@ -158,14 +203,39 @@ bool Listed(const std::vector<IniLine> &listed, const Item &item)
     return false;
 }
 
+void NotSaved()
+{
+    core_log("settings: %s", g_saveResult);
+    if (g_notSaved) {
+        g_notSaved();
+    }
+}
+
+void SayUnread()
+{
+    std::snprintf(g_saveResult, sizeof(g_saveResult), "not saved: %s could not be read at start-up (error %lu)",
+                  core_game()->ini_file_utf8, g_unread);
+}
+
 void Save()
 {
+    g_saveWaits = false;
     if (!g_path[0]) {
         Copy(g_saveResult, sizeof(g_saveResult), "not saved: the settings file has no path");
         return;
     }
-    bool exists = false;
-    std::string text = ReadFileText(g_path, &exists);
+    if (g_unread) { // the values now are not the player's: written, they would replace theirs
+        SayUnread();
+        NotSaved();
+        return;
+    }
+    std::string text;
+    if (const DWORD error = ReadFileText(g_path, &text, kSaveAgainMs); error && !Missing(error)) {
+        std::snprintf(g_saveResult, sizeof(g_saveResult), "could not save: %s could not be read (error %lu)",
+                      core_game()->ini_file_utf8, error);
+        NotSaved();
+        return;
+    }
     // What the file says now (the user may have edited it since start-up): the last valid line of each key.
     std::vector<IniLine> lines;
     ReadIni(text, &lines, nullptr);
@@ -214,7 +284,7 @@ void Save()
     else {
         std::snprintf(g_saveResult, sizeof(g_saveResult), "could not save %s (error %lu)",
                       core_game()->ini_file_utf8, error);
-        core_log("settings: %s", g_saveResult);
+        NotSaved();
     }
 }
 
@@ -511,27 +581,35 @@ bool Normalize(int index, const char *text, char *out, size_t size)
     return false;
 }
 
-void Load(const wchar_t *path)
+void Load(const wchar_t *path, unsigned long elsewhere)
 {
     Copy(g_saveResult, sizeof(g_saveResult), "");
     std::swprintf(g_path, MAX_PATH, L"%ls", path);
-    bool exists = false;
-    std::string text = ReadFileText(path, &exists);
+    std::string text;
+    DWORD unread = ReadFileText(path, &text, kReadAgainMs);
+    const bool exists = !unread;
     wchar_t bak[MAX_PATH + 8];
     std::swprintf(bak, sizeof(bak) / sizeof(bak[0]), L"%ls.bak", path);
     // No file (e.g. deleted by mistake) and a template: the file is made again from the template, with the values of
     // emperor_engine.ini.bak when there is one (the file as it was the last time it was rewritten), else the defaults.
+    // A file that is there but cannot be read is not a missing one: it still has the player's settings, so nothing is
+    // written in this run, here or later (the .bak too: what is made without it would not have its values).
     bool fromBak = false;
-    const bool remake = !exists && g_template;
+    bool remake = Missing(unread) && g_template;
     for (int i = 0; i < g_count; ++i) { // what the file does not set is its default (also when loaded again)
         Copy(g_items[i].value, kValueSize, g_items[i].item.defaultValue);
     }
     if (remake) {
-        text = ReadFileText(bak, &fromBak);
-        if (!fromBak) {
-            text.clear();
-        }
+        unread = ReadFileText(bak, &text, kReadAgainMs);
+        fromBak = !unread;
     }
+    const bool notBrought = Missing(unread) && elsewhere; // the player's file is still where it was before
+    g_unread = notBrought ? elsewhere : Missing(unread) ? 0 : unread;
+    const bool bakUnread = remake && g_unread && !notBrought;
+    if (g_unread) {
+        SayUnread();
+    }
+    remake = remake && !g_unread;
     std::vector<IniLine> lines;
     std::vector<int> invalid;
     ReadIni(text, &lines, &invalid);
@@ -729,7 +807,13 @@ void Load(const wchar_t *path)
     char p[MAX_PATH * 2];
     WideCharToMultiByte(CP_UTF8, 0, path, -1, p, sizeof(p), nullptr, nullptr);
     char missing[MAX_PATH];
-    std::snprintf(missing, sizeof(missing), "%s not found, defaults", ini);
+    if (g_unread) {
+        std::snprintf(missing, sizeof(missing), "%s%s is there%s but could not be read (error %lu), defaults; not written "
+                      "in this run", ini, bakUnread ? ".bak" : "", notBrought ? " (in its earlier folder)" : "", g_unread);
+    }
+    else {
+        std::snprintf(missing, sizeof(missing), "%s not found, defaults", ini);
+    }
     core_log("config: %s; %s", exists || remake ? p : missing, what);
     for (int i = 0; i < g_count; ++i) {
         for (int k = 0; k < g_items[i].applyCount; ++k) {
@@ -807,6 +891,19 @@ void RunApply(void *p)
 } // namespace
 
 void RunPending()
+{
+    RunPendingSaveLater();
+    SaveWaiting();
+}
+
+void SaveWaiting()
+{
+    if (g_saveWaits) {
+        Save();
+    }
+}
+
+void RunPendingSaveLater()
 {
     std::vector<Pending> work;
     AcquireSRWLockExclusive(&g_lock);
@@ -888,14 +985,22 @@ void RunPending()
                  : applied                       ? "applied"
                                                  : "after a restart: cannot change while the game runs");
     }
-    if (save) {
-        Save();
-    }
+    g_saveWaits = g_saveWaits || save;
 }
 
 void SetWakeup(void (*wake)())
 {
     g_wake = wake;
+}
+
+bool Unread()
+{
+    return g_unread != 0;
+}
+
+void SetNotSaved(void (*tell)())
+{
+    g_notSaved = tell;
 }
 
 void LastSaveResult(char *out, size_t size)

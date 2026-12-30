@@ -300,11 +300,18 @@ void RenderCaption(SDL_Renderer *renderer, int ow, int oh, const char *utf8, flo
     ImGui::NewFrame();
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ImFont *font = ImGui::GetFont();
-    const ImVec2 size = font->CalcTextSizeA(fontPx, FLT_MAX, 0.0f, utf8);
+    ImVec2 size = font->CalcTextSizeA(fontPx, FLT_MAX, 0.0f, utf8);
+    float wrap = 0.0f;
+    if (strip && size.x > w - fontPx) { // wider than the picture (a notice on a small one): on several lines
+        wrap = w > 4 * fontPx ? w - 2 * fontPx : w;
+        const float line = size.y;
+        size = font->CalcTextSizeA(fontPx, FLT_MAX, wrap, utf8);
+        h += size.y - line;
+    }
     const float tx = x + (w - size.x) / 2;
     if (strip) {
         dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(0, 0, 0, 150));
-        dl->AddText(font, fontPx, ImVec2(tx, y + (h - size.y) / 2), IM_COL32(255, 255, 255, 255), utf8);
+        dl->AddText(font, fontPx, ImVec2(tx, y + (h - size.y) / 2), IM_COL32(255, 255, 255, 255), utf8, nullptr, wrap);
     }
     else {
         dl->AddRectFilled(ImVec2(tx, y), ImVec2(tx + size.x, y + size.y), IM_COL32(0, 0, 0, 255));

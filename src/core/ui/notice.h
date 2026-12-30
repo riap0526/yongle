@@ -38,6 +38,9 @@ extern const core::lang::Str kGameNotSaved, kParentNotSaved, kParentStayHere, kP
     kSaveNeedsLargerLimits, kSaveFromNewerVersion, kSaveDamaged, kSaveDiskFull,
     kSaveInUse, kSaveRestart;
 
+// The settings file could not be read at start-up, or not written (core/settings/not_saved; {0}: its name).
+extern const core::lang::Str kSettingsNotRead, kSettingsNotSaved;
+
 // The language the player chose (core/lang/change): it cannot be used; its texts could not all be loaded and English is
 // back; or neither could be loaded. The last two are two notices each, kLanguageNotChanged first.
 extern const core::lang::Str kLanguageNotUsed, kLanguageNotChanged, kLanguageBack, kLanguageRestart;

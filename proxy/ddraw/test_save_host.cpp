@@ -44,6 +44,7 @@ bool IsOptionsKey(unsigned, unsigned) { return false; }
 namespace core::settings {
 void RequestSave() {}
 void RunPending() {}
+void SaveWaiting() {}
 int Find(const char *, const char *) { return -1; }
 int Register(const Item &) { return 7; }
 void Value(int, char *out, size_t size) { std::snprintf(out, size, "%s", g_sortValue.c_str()); }

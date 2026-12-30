@@ -323,10 +323,10 @@ extern "C" void core_config_load(void *module)
     (void)module; // our files' folder (core/platform/files): before it is decided, the folder of this module
     RegisterCoreItems();
     const wchar_t *file = core_game()->ini_file;
-    core_files_bring_over(file);
+    const unsigned long notBrought = core_files_bring_over(file);
     wchar_t path[MAX_PATH * 2];
     std::swprintf(path, sizeof(path) / sizeof(path[0]), L"%ls%ls", core_files_folder(), file);
-    core::settings::Load(path);
+    core::settings::Load(path, notBrought);
 }
 
 extern "C" const struct core_config *core_config_get(void)

@@ -28,6 +28,7 @@
 #include "core/log.h"
 #include "core/platform/affinity.h"
 #include "core/platform/exe_identity.h"
+#include "core/settings/not_saved.h"
 #include "core/platform/files.h"
 #include "core/platform/timing.h"
 #include "core/startup.h"
@@ -100,6 +101,8 @@ static int deferred_start(int in_loader_lock)
         game->attach();
     /* A notice when it is not the exe this version is tested with, now that the language is chosen. */
     core_exe_tell_untested();
+    /* A notice when the settings file could not be read, and from now on when it could not be written. */
+    core_settings_notices();
     return 1;
 }
 

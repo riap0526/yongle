@@ -308,6 +308,9 @@ void RegisterSettings()
     core::settings::OnChange(count, [](int, const char *v, bool initial) {
         const int n = std::atoi(v);
         g_keep = (n < kMinCount ? kMinCount : n > kMaxCount ? kMaxCount : n) - 1;
+        if (initial && core::settings::Unread()) { // the default is not the player's choice: no autosave is deleted for it
+            g_keep = kMaxCount - 1;
+        }
         if (!initial && g_attached && g_layout) {
             LogStateLine(*g_layout);
         }

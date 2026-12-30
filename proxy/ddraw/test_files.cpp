@@ -83,11 +83,60 @@ FILETIME Time(DWORD low)
 
 } // namespace
 
+DWORD WINAPI LetGo(void *h)
+{
+    Sleep(300);
+    CloseHandle(h);
+    return 0;
+}
+
+std::string Text(const std::wstring &path)
+{
+    char buf[64] = "";
+    size_t n = 0;
+    if (FILE *f = _wfopen(path.c_str(), L"rb")) {
+        n = std::fread(buf, 1, sizeof(buf), f);
+        std::fclose(f);
+    }
+    return std::string(buf, n);
+}
+
+// The settings file copied from an earlier folder, also while another program has it open.
+void TestCopy()
+{
+    const std::wstring from = std::wstring(core_files_module_folder()) + L"test_files_from.ini";
+    const std::wstring to = std::wstring(core_files_module_folder()) + L"test_files_to.ini";
+    DeleteFileW(to.c_str());
+    if (FILE *f = _wfopen(from.c_str(), L"wb")) {
+        std::fputs("[a]\r\nb = c\r\n", f);
+        std::fclose(f);
+    }
+    bool reading = true;
+    Check(files::CopyNew(from, to, &reading) == 0 && !reading && Text(to) == "[a]\r\nb = c\r\n", "copied");
+    Check(files::CopyNew(from, to, &reading) == ERROR_FILE_EXISTS && !reading && Text(to) == "[a]\r\nb = c\r\n",
+          "a file that is there is not replaced");
+    DeleteFileW(to.c_str());
+    HANDLE h = CreateFileW(from.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE t = CreateThread(nullptr, 0, &LetGo, h, 0, nullptr);
+    Check(files::CopyNew(from, to, &reading) == 0 && Text(to) == "[a]\r\nb = c\r\n", "in use for a moment: waited for, copied");
+    WaitForSingleObject(t, 5000);
+    CloseHandle(t);
+    DeleteFileW(to.c_str());
+    h = CreateFileW(from.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    Check(files::CopyNew(from, to, &reading) == ERROR_SHARING_VIOLATION && reading &&
+              GetFileAttributesW(to.c_str()) == INVALID_FILE_ATTRIBUTES,
+          "in use: the error, and nothing is made");
+    CloseHandle(h);
+    DeleteFileW(from.c_str());
+}
+
 int main()
 {
     const wchar_t *game = L"C:\\Program Files (x86)\\Game\\";
     const wchar_t *docs = L"D:\\Docs\\My Games\\Yongle\\";
     const wchar_t *local = L"E:\\Profile\\Local\\Yongle\\";
+
+    TestCopy();
 
     // --- the decision
     Check(Is(Run(Fake{}), game, CORE_FILES_GAME_FOLDER), "writable game folder: the game folder");

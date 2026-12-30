@@ -124,7 +124,12 @@ bool Normalize(int index, const char *text, char *out, size_t size);
 
 // Loads the file (kernel32 only) and logs every unknown or invalid line; missing items keep their defaults. The
 // path is kept for saving. Then calls every callback with initial = true.
-void Load(const wchar_t *path);
+// A file that is there but cannot be read (another program has it open, also a second later) keeps the player's
+// settings: this run has the defaults, and nothing is written until the game is started again (Unread). elsewhere: the
+// error when the player's file is still in an earlier folder and could not be copied here: the same then, if there is no
+// file here.
+void Load(const wchar_t *path, unsigned long elsewhere = 0);
+bool Unread();
 const wchar_t *Path();
 
 // The current value (canonical text), from any thread.
@@ -144,8 +149,16 @@ void RequestSave();
 
 // Game thread: carries out the requests. Called through the wakeup.
 void RunPending();
+// The same, but the file is written by SaveWaiting (or the next RunPending): for a window that sets several settings
+// one after the other. One save each would tell the player that the settings were not saved when a later one was, and
+// stop the game for the wait of each while another program has the file open.
+void RunPendingSaveLater();
+void SaveWaiting();
 // How the game thread is woken for RunPending (core/display posts a message to the game window).
 void SetWakeup(void (*wake)());
+
+// Called when a save asked for did not happen (game thread), so that the player can be told.
+void SetNotSaved(void (*tell)());
 
 // The result of the last save, for the panel ("" before the first one).
 void LastSaveResult(char *out, size_t size);

@@ -30,6 +30,12 @@ const Str kLanguageNotUsed{"notice.language_not_used", "This language can't be u
 const Str kLanguageNotChanged{"notice.language_not_changed", "The language could not be changed."};
 const Str kLanguageBack{"notice.language_back", "The text is back in English."};
 const Str kLanguageRestart{"notice.language_restart", "Please save your city and restart the game."};
+// The settings file ({0}): never in the boxes, on the output's own line, which is as wide as the picture.
+const Str kSettingsNotRead{"notice.settings_not_read",
+    "{0} could not be opened. The game is using its default settings, and changes are not saved. "
+    "Restart the game to try again."};
+const Str kSettingsNotSaved{"notice.settings_not_saved",
+    "Your changes could not be saved to {0}. They stay active until you close the game."};
 // The pictures' (moved from Yongle's options_text.cpp). The numbers are their widths in Yongle's notice font (px,
 // measured from the font): Yongle's box is 400 pixels wide for a text up to 320 pixels (with its side
 // ornaments), 460 for a longer one. Errors are shown in red.

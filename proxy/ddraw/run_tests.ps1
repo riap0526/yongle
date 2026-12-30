@@ -60,7 +60,8 @@
 #              fonts; how a text without blanks is broken and cut (no DLL; writes test_font_text.log, makes and
 #              removes test_font_text_tmp\)
 #   test_settings the settings model: load, requests, callbacks, saving (no DLL; rewrites the ini next to it,
-#               which is put back to the default at the end)
+#               which is put back to the default at the end; ~12 s)
+#   test_not_saved what the player is told when the settings could not be read or saved (no DLL)
 #   test_scroll core/scroll: cruise speed, easing, stop (no DLL; ~4 s)
 #   test_camera core/scroll/camera: smooth scrolling's camera on a fake game (carries, edges, speed, keys, a fault)
 #               (no DLL; writes test_camera.log; ~2 s)
@@ -93,6 +94,7 @@
 #   test_common_sizes core/display/common_sizes: the panel's common sizes for a screen (no DLL)
 #   test_city_zoom core/display/city_zoom and ShrinkRgb565: the zoom limit per map and screen, shrinking
 #               (no DLL)
+#   test_parallel core/platform/parallel: workers that are late, or never finish, while the caller waits (no DLL; ~10 s)
 #   test_city_picture the city picture's strips and its PNG written a row at a time, read back (no DLL; writes and
 #               deletes test_city_picture_*.png)
 #   test_city_picture_core core/capture/city_picture: the city and minimap pictures on a fake game (the refusals, the
@@ -379,6 +381,8 @@ Run 'test_zoom' 'emulated' @()
 Run 'test_logical' 'emulated' @()
 Run 'test_common_sizes' 'emulated' @()
 Run 'test_city_zoom' 'emulated' @()
+Run 'test_parallel' 'emulated' @()
+Run 'test_not_saved' 'emulated' @()
 Run 'test_city_picture' 'emulated' @()
 Run 'test_city_picture_core' 'emulated' @()
 Run 'test_framing' 'emulated' @()

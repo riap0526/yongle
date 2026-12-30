@@ -77,6 +77,7 @@ set(CORE_SOURCES
     src/core/platform/affinity.cpp
     src/core/platform/parallel.cpp
     src/core/platform/exe_identity.cpp
+    src/core/settings/not_saved.cpp
     src/core/diag/rate_log.cpp
     src/core/sim/pace.cpp
     src/core/sim/message_list.cpp
@@ -436,6 +437,13 @@ add_executable(test_city_zoom proxy/ddraw/test_city_zoom.cpp src/core/display/ci
 target_include_directories(test_city_zoom PRIVATE src)
 target_link_options(test_city_zoom PRIVATE -static)
 
+# Offline test of core/platform/parallel: a worker that is late, one that never finishes, a piece of the caller's own
+# that fails. The test includes parallel.cpp itself.
+add_executable(test_parallel proxy/ddraw/test_parallel.cpp src/core/diag/environment.cpp src/core/platform/files.cpp
+    src/core/platform/affinity.cpp src/core/diag/guard.cpp src/core/log.cpp src/core/game.cpp)
+target_include_directories(test_parallel PRIVATE src)
+target_link_options(test_parallel PRIVATE -static)
+
 add_executable(test_scaled_rect proxy/ddraw/test_scaled_rect.cpp src/core/display/scaled_rect.cpp)
 target_include_directories(test_scaled_rect PRIVATE src)
 target_link_options(test_scaled_rect PRIVATE -static)
@@ -759,6 +767,12 @@ add_executable(test_settings proxy/ddraw/test_settings.cpp src/core/config.cpp s
     src/core/settings/settings.cpp src/core/settings/ini_text.cpp src/core/ui/hotkey.cpp src/core/game.cpp)
 target_include_directories(test_settings PRIVATE src)
 target_link_options(test_settings PRIVATE -static)
+
+# Offline test of core/settings/not_saved (what the player is told).
+add_executable(test_not_saved proxy/ddraw/test_not_saved.cpp src/core/settings/not_saved.cpp src/core/ui/notice_text.cpp
+    src/core/log.cpp src/core/game.cpp)
+target_include_directories(test_not_saved PRIVATE src)
+target_link_options(test_not_saved PRIVATE -static)
 
 # Offline test of core/ui/hotkey (the panel hotkey syntax).
 add_executable(test_hotkey proxy/ddraw/test_hotkey.cpp src/core/ui/hotkey.cpp)

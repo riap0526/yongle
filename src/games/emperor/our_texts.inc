@@ -107,6 +107,8 @@ const core::lang::check::OurText kOurs[] = {
 {"notice.save_in_use", "Can't open: another program may be using it.", true},
 {"notice.save_needs_larger_limits", "Can't open now: this city is too large.", true},
 {"notice.save_restart", "Can't open now: please restart the game.", true},
+{"notice.settings_not_read", "{0} could not be opened. The game is using its default settings, and changes are not saved. Restart the game to try again.", true},
+{"notice.settings_not_saved", "Your changes could not be saved to {0}. They stay active until you close the game.", true},
 {"notice.untested_exe", "Untested {0}: {1} was made for the {2}. With a patched exe, some features may not work.", true},
 {"notice.untested_exe_target", "English GOG Emperor.exe 1.0.1.0", false},
 {"notice.zoom", "Zoom: {0}%", true},
