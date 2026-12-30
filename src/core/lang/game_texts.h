@@ -80,6 +80,7 @@ struct Game {
 // Before the languages are looked at (core/lang/hooks.h Attach). Without it a language's files in lines are not used.
 void Attach(const Game &game);
 bool Supported();
+const Game *Attached(); // nullptr: none
 // The game has mistakes to put right (Game::wrongEvents ...), in English too.
 bool PutsRight();
 
@@ -111,6 +112,14 @@ using Tags = std::vector<std::string>;
 // left out; one it cannot fill in ends the text there, and one of another kind of message may ask for what is not there.
 const char *Misfit(std::string_view english, std::string_view translation, const Tags *tags);
 
+// Reasons of Translate and of those below that whoever makes the language is told more about (core/lang/check.h).
+inline constexpr char kNoTranslation[] = "no translation";
+inline constexpr char kOtherEnglish[] = "it was made from another English text";
+inline constexpr char kNoLetters[] = "the game's fonts do not have all of its letters";
+inline constexpr char kNotUtf8[] = "not UTF-8";
+inline constexpr char kNoRoom[] = "it is longer than the room the game has for it";
+inline constexpr char kIsName[] = "it is a name the game itself looks for, which stays in English";
+
 // The bytes for an English text of the game, or false: it stays. *why: the reason, nullptr when there is nothing to
 // translate in it.
 struct Asked {
@@ -127,22 +136,34 @@ struct Result {
     std::string first;      // the first of those and why
 };
 
+// What becomes of one text, for the check of a language: each the game looks for in the lines, and a name that has a line.
+struct Told {
+    std::string key;           // in lower case
+    std::string english;       // the game's bytes, with its mistakes put right
+    std::string fingerprint;   // of the text as the game has it
+    const char *why = nullptr; // it stays in English; nullptr: it is translated
+    size_t bytes = 0, most = 0; // kNoRoom: with what is next to it, and the room; translated: most > 0: the game cuts it there
+    bool needsNone = false;    // it has no translation and is the same in every language (Game::same)
+};
+using AllTold = std::vector<Told>;
+
 // A whole text file of the game as it is after loading, in English.
 struct MadeTexts {
     std::string texts;             // starts with a zero, which belongs to no text: the game looks at the byte before one
     std::vector<uint32_t> offsets; // each group's, in texts; kStays: a group without texts that starts nowhere
 };
 constexpr uint32_t kStays = 0xffffffff;
-// english: the file; editor: it is the editors'; false: it is no such file (nothing made).
+// english: the file; editor: it is the editors'; false: it is no such file (nothing made). told: every text by its number, and
+// nothing is logged.
 bool MakeTexts(const std::string &english, const Lines &lines, const Letters &letters, const Game &game, MadeTexts *made,
-               Result *result, bool editor = false);
+               Result *result, bool editor = false, AllTold *told = nullptr);
 
 struct MadeMessages {
     std::string texts;
     std::vector<uint32_t> offsets; // three a message; 0: it has none, or stays where it is
 };
 bool MakeMessages(const std::string &english, const Lines &lines, const Letters &letters, const Game &game, MadeMessages *made,
-                  Result *result);
+                  Result *result, AllTold *told = nullptr);
 
 // The event messages, in the game's object (core/lang/hooks.cpp Events): its table of names (a number and a name each, the
 // last name nullptr), a pointer to each sentence (nullptr: none) and how many there are.
@@ -155,7 +176,7 @@ struct MadeEvents {
     std::vector<std::pair<int, size_t>> places; // which sentence is where in texts
 };
 void MakeEvents(const EventName *names, const char *const *sentences, int count, const Lines &lines, const Letters &letters,
-                const Game &game, MadeEvents *made, Result *result);
+                const Game &game, MadeEvents *made, Result *result, AllTold *told = nullptr);
 
 // The texts of the game's file name (as the game opens it) in the language in use, when it has them in lines, and the mistakes in
 // those that are English put right: right after the game loaded the English file. Nothing when the game has not loaded that one,

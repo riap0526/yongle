@@ -6,8 +6,10 @@
 // (each choice with each of its values), the pause menu's own items, and the messages in the city. The other windows cut a
 // text that is too long as well; that is seen while playing. The Credits window breaks its lines itself.
 //
-// It writes check\report.txt, common.txt and game.txt into the language's folder; where that cannot be written (the game under
-// Program Files), into the folder of our settings file: language_check\<the language>\. A common.txt or game.txt that somebody
+// It writes check\report.txt, common.txt and game.txt into the language's folder, and text.txt, mm.txt and eventmsg.txt with the
+// game's own texts when the game layer takes those in lines (check\share\: the same without the game's English, which is not to be
+// handed on); where that cannot be written (the game under
+// Program Files), into the folder of our settings file: language_check\<the language>\. A file to go on with that somebody
 // has changed there (its last line tells) is kept as common.old.txt, common.old2.txt and so on. The log says where.
 //
 // A folder with "check = on" that is no usable language gets a report that says why.

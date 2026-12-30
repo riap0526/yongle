@@ -292,11 +292,12 @@ LineKind ReadLine(std::string_view line, Line *out)
     }
     const std::string_view key = line.substr(0, keyEnd), print = line.substr(keyEnd + 1, printEnd - keyEnd - 1);
     std::string_view rest = line.substr(printEnd);
-    const bool readOver = rest.substr(0, 5) == " r = ";
-    if (!OneWord(key) || !OneWord(print) || (!readOver && rest.substr(0, 3) != " = ")) {
+    // Editors take the blank at the end of a line without a translation away.
+    const bool readOver = rest.substr(0, 5) == " r = " || rest == " r =";
+    if (!OneWord(key) || !OneWord(print) || (!readOver && rest.substr(0, 3) != " = " && rest != " =")) {
         return LineKind::NotUnderstood;
     }
-    rest.remove_prefix(readOver ? 5 : 3);
+    rest.remove_prefix(std::min<size_t>(readOver ? 5 : 3, rest.size()));
     out->key = key;
     out->fingerprint = print;
     out->readOver = readOver;

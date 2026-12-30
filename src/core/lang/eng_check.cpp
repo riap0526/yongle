@@ -295,19 +295,28 @@ long LineOf(const std::string &text, size_t at)
 
 } // namespace
 
-std::vector<std::string> KeyedNames(const std::string &english)
+std::vector<KeyedSentence> KeyedSentences(const std::string &english)
 {
-    std::vector<std::string> names;
+    std::vector<KeyedSentence> out;
     for (size_t at = NextWord(english, 0); at < english.size();) {
         const size_t end = WordEnd(english, at), next = NextWord(english, end);
         if (english[at] != '"' && next < english.size() && english[next] == '"') {
-            names.push_back(Lower(english.substr(at, end - at)));
-            const size_t close = english.find('"', next + 1);
-            at = close == std::string::npos ? english.size() : NextWord(english, close + 1);
+            const size_t close = std::min(english.find('"', next + 1), english.size());
+            out.push_back(KeyedSentence{english.substr(at, end - at), english.substr(next + 1, close - next - 1)});
+            at = NextWord(english, close + 1);
         }
         else {
             at = next;
         }
+    }
+    return out;
+}
+
+std::vector<std::string> KeyedNames(const std::string &english)
+{
+    std::vector<std::string> names;
+    for (const KeyedSentence &k : KeyedSentences(english)) {
+        names.push_back(Lower(k.name));
     }
     return names;
 }

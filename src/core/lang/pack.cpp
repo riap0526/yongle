@@ -425,6 +425,29 @@ const game_texts::Lines *LinesOf(const Prepared &p, FileKind kind)
     return p.lines[k];
 }
 
+} // namespace
+
+Verdict JudgeWhole(const GameFile &file, const std::string &lang, const std::string &english, const text_room::Rooms *rooms, bool utf8)
+{
+    const bool text = file.kind == FileKind::Text, messages = file.kind == FileKind::Messages;
+    Verdict v = text ? CheckText(lang, english) : messages ? CheckMessages(lang, english) : CheckKeyed(lang, english);
+    if (v.ok && text) {
+        v = CheckCodes(lang, english);
+    }
+    if (v.ok && text && rooms) {
+        v = CheckRoom(lang, english, *rooms, rooms->editorFile && SameText(file.name, rooms->editorFile));
+    }
+    if (v.ok && messages && rooms) {
+        v = CheckTitles(lang, english, *rooms);
+    }
+    if (v.ok && utf8) {
+        v = CheckUtf8(lang, text ? kTextStrings : messages ? kMessageStrings : 0, std::move(v));
+    }
+    return v;
+}
+
+namespace {
+
 // The language's file of the game's file number i, or nullptr: judged once, logged.
 const char *FileOf(const Prepared &p, int i)
 {
@@ -447,22 +470,7 @@ const char *FileOf(const Prepared &p, int i)
             v.why = "the English file to compare with cannot be read";
         }
         else {
-            v = f.kind == FileKind::Text       ? CheckText(lang, english)
-                : f.kind == FileKind::Messages ? CheckMessages(lang, english)
-                                               : CheckKeyed(lang, english);
-            if (v.ok && f.kind == FileKind::Text) {
-                v = CheckCodes(lang, english);
-            }
-            if (v.ok && f.kind == FileKind::Text && p.rooms) {
-                v = CheckRoom(lang, english, *p.rooms, p.rooms->editorFile && SameText(f.name, p.rooms->editorFile));
-            }
-            if (v.ok && f.kind == FileKind::Messages && p.rooms) {
-                v = CheckTitles(lang, english, *p.rooms);
-            }
-            if (v.ok && p.info.utf8) {
-                v = CheckUtf8(lang, f.kind == FileKind::Text ? kTextStrings : f.kind == FileKind::Messages ? kMessageStrings : 0,
-                              std::move(v));
-            }
+            v = JudgeWhole(f, lang, english, p.rooms, p.info.utf8);
         }
         p.verdict[i] = v.ok ? 1 : -1;
         p.missing[i] = static_cast<int>(v.missing.size());

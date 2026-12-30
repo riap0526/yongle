@@ -252,6 +252,9 @@ void Utf8Files()
         return !v.ok && v.why.find(why) != std::string::npos;
     };
     const Verdict before{true, {}, {"PHRASE_x"}};
+    const std::string western = MakeText({{"Caf\xe9"}}), plain = MakeText({{"Coffee"}});
+    Check(JudgeWhole({"x", FileKind::Text}, western, plain, nullptr, false).ok && !JudgeWhole({"x", FileKind::Text}, western, plain, nullptr, true).ok,
+          "UTF-8: a whole file of a language with fonts has to be in it");
     const Verdict v = CheckUtf8(index + chinese + '\0' + "Pause" + '\0' + chinese, kTextStrings, before);
     Check(v.ok && v.missing.size() == 1, "UTF-8: whole characters, the index is not looked at: as it was");
     Check(refused(index + chinese + '\0' + "Caf\xe9 x", kTextStrings, "byte 8035"), "UTF-8: a letter in another encoding: not used");

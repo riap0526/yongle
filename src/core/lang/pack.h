@@ -50,6 +50,10 @@ struct GameFiles {
     }
 };
 
+// Whether the game can take a language's whole file (lang) for its own (english); utf8: the language's files are in UTF-8.
+struct Verdict; // core/lang/eng_check.h
+Verdict JudgeWhole(const GameFile &file, const std::string &lang, const std::string &english, const text_room::Rooms *rooms, bool utf8);
+
 // pack.ini as read: the folder usable or not (and why not), the same for the game's own files in it, and what it is.
 // The texts are UTF-8 ("" when missing or not UTF-8).
 struct PackInfo {

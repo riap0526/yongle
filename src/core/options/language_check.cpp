@@ -3,8 +3,11 @@
 
 #include "core/diag/guard.h"
 #include "core/game.h"
+#include "core/lang/cjk/font_set.h"
+#include "core/lang/cjk/text.h"
 #include "core/lang/convert.h"
 #include "core/lang/eng_check.h"
+#include "core/lang/game_texts.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
 #include "core/options/menu.h"
@@ -19,6 +22,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <map>
 
 namespace core::options::language_check {
 namespace {
@@ -192,7 +196,7 @@ constexpr char kWritten[] = "# As the game wrote it: ";
 // The file with a last line that tells whether somebody has changed it since.
 std::string Signed(const std::string &text)
 {
-    return text + kWritten + core::lang::Fingerprint(text.c_str()) + "\r\n";
+    return text + kWritten + core::lang::Fingerprint(text) + "\r\n";
 }
 
 bool AsWritten(const std::string &file)
@@ -202,7 +206,7 @@ bool AsWritten(const std::string &file)
 }
 
 // The file under a name that is not taken yet: <name>.old.txt, <name>.old2.txt, ...
-bool PutAside(const std::wstring &folder, const wchar_t *name)
+bool PutAside(const std::wstring &folder, const std::wstring &name)
 {
     for (int n = 1; n < 1000; ++n) {
         const std::wstring old = folder + name + L".old" + (n > 1 ? std::to_wstring(n) : L"") + L".txt";
@@ -217,7 +221,7 @@ bool PutAside(const std::wstring &folder, const wchar_t *name)
 }
 
 // A file to go on with. One that is there is written over only when it is as the game wrote it: somebody's work stays.
-bool WriteSheet(const std::wstring &folder, const wchar_t *name, const std::string &text)
+bool WriteSheet(const std::wstring &folder, const std::wstring &name, const std::string &text)
 {
     if (text.empty()) {
         return true;
@@ -231,11 +235,30 @@ bool WriteSheet(const std::wstring &folder, const wchar_t *name, const std::stri
     return WriteWhole(path, Signed(text));
 }
 
+// Whether the report could be written; it tells of the other files that could not.
 bool WriteIn(const std::wstring &folder, const check::Made &made)
 {
     CreateDirectoryW(folder.c_str(), nullptr);
-    return WriteSheet(folder, L"common", made.common) && WriteSheet(folder, L"game", made.game) &&
-           WriteWhole(folder + L"report.txt", made.report);
+    std::string notWritten;
+    const auto write = [&](const char *sub, const std::string &file, const std::string &text) {
+        if (!WriteSheet(folder + Wide(sub), Wide(file.substr(0, file.rfind('.'))), text)) {
+            notWritten += (notWritten.empty() ? "" : ", ") + std::string(sub) + file;
+        }
+    };
+    write("", "common.txt", made.common);
+    write("", "game.txt", made.game);
+    if (!made.gameSheets.empty()) {
+        CreateDirectoryW((folder + L"share").c_str(), nullptr);
+    }
+    for (const check::GameSheet &s : made.gameSheets) {
+        write("", s.name, s.text);
+        write("share\\", s.name, s.share);
+    }
+    if (!notWritten.empty()) {
+        notWritten = "These files could not be written: " + notWritten + ". If they are there, they are from an earlier check. Another "
+                     "program may have them open: close it, and start the game again.\r\n";
+    }
+    return WriteWhole(folder + L"report.txt", notWritten + made.report);
 }
 
 void Write(const std::string &language, const check::Made &made)
@@ -254,9 +277,39 @@ void Write(const std::string &language, const check::Made &made)
              "%ls",
              language.c_str(), made.shown, made.notUsed, made.notTranslated, made.tooWide,
              ok ? "report.txt is in" : "the report could NOT be written to", folder.c_str());
+    if (!made.gameSheets.empty()) {
+        core_log("language check: the game's own texts: %d in the language, %d not used, %d not translated", made.gameShown,
+                 made.gameNotUsed, made.gameNotTranslated);
+    }
 }
 
 // --- one language ---
+
+// Whether one of the language's fonts has no picture for a character it is asked for, the way the game draws a text with it.
+bool Boxed(const std::string &letter)
+{
+    namespace cjk = core::lang::cjk;
+    static std::map<std::string, bool> s_known; // there are millions of characters and a few thousand different ones
+    static unsigned s_fonts = 0;
+    if (s_fonts != cjk::Changes()) {
+        s_fonts = cjk::Changes();
+        s_known.clear();
+    }
+    const auto [known, isNew] = s_known.try_emplace(letter, false);
+    for (int level = 0; isNew && level < cjk::kLevels; ++level) {
+        cjk::Face *const face = cjk::FontOf(static_cast<cjk::Level>(level));
+        if (!face) {
+            continue;
+        }
+        const std::string drawn = cjk::WithPlainLetters(letter, *face);
+        const cjk::Format format(face, cjk::Codes::None, 0, 0);
+        cjk::Walk walk(drawn, format);
+        for (cjk::Item item{}; walk.Next(&item);) {
+            known->second = known->second || (item.type == cjk::Item::Ink && !face->Has(item.character));
+        }
+    }
+    return known->second;
+}
 
 check::Given About(const std::string &folder)
 {
@@ -265,6 +318,7 @@ check::Given About(const std::string &folder)
     given.version = core_game()->version;
     given.folder = folder;
     given.showable = &core::lang::ShowableNow;
+    given.boxed = &Boxed;
     return given;
 }
 
@@ -310,8 +364,7 @@ void CheckUnusable()
     FindClose(h);
 }
 
-// whole: whether the language's whole files are used at all.
-check::GameFileFound GameFileIn(const std::string &folder, const core::lang::GameFile &file, bool whole)
+check::GameFileFound GameFileIn(const std::string &folder, const core::lang::GameFile &file, const core::lang::PackInfo &info)
 {
     check::GameFileFound out;
     out.name = file.name;
@@ -319,7 +372,7 @@ check::GameFileFound GameFileIn(const std::string &folder, const core::lang::Gam
     if (const char *lines = core::lang::LinesFile(file.kind); lines && ReadWhole(PathIn(folder, lines), &lang)) {
         out.lines = lines;
     }
-    if (!whole) {
+    if (!info.gameFilesOk) {
         return out;
     }
     out.there = ReadWhole(PathIn(folder, file.name), &lang);
@@ -330,29 +383,27 @@ check::GameFileFound GameFileIn(const std::string &folder, const core::lang::Gam
         out.verdict.why = "the English file to compare with cannot be read";
         return out;
     }
-    switch (file.kind) {
-    case core::lang::FileKind::Text:
-        out.verdict = core::lang::CheckText(lang, english);
-        if (out.verdict.ok) {
-            out.verdict = core::lang::CheckCodes(lang, english);
-        }
-        if (out.verdict.ok && g_files->rooms) {
-            const char *const editor = g_files->rooms->editorFile;
-            out.verdict = core::lang::CheckRoom(lang, english, *g_files->rooms, editor && _stricmp(file.name, editor) == 0);
-        }
-        if (out.verdict.ok) {
-            out.changedNames = check::ChangedNames(lang, english, *g_texts);
-        }
-        break;
-    case core::lang::FileKind::Messages:
-        out.verdict = core::lang::CheckMessages(lang, english);
-        if (out.verdict.ok && g_files->rooms) {
-            out.verdict = core::lang::CheckTitles(lang, english, *g_files->rooms);
-        }
-        break;
-    case core::lang::FileKind::Keyed: out.verdict = core::lang::CheckKeyed(lang, english); break;
+    out.verdict = core::lang::JudgeWhole(file, lang, english, g_files->rooms, info.utf8);
+    if (out.verdict.ok && file.kind == core::lang::FileKind::Text) {
+        out.changedNames = check::ChangedNames(lang, english, *g_texts);
     }
     return out;
+}
+
+// The language's lines for a file of the game, and its English. The editors' text file has the same texts as the game's.
+void AddGameLines(const std::string &folder, const core::lang::GameFile &file, bool wholeUsed, check::Given *given)
+{
+    const char *const lines = core::lang::LinesFile(file.kind);
+    const char *const editor = given->game ? given->game->editorFile : nullptr;
+    if (!lines || !given->game || (editor && _stricmp(file.name, editor) == 0)) {
+        return;
+    }
+    check::GameLines g{{lines, false, {}}, file.kind, file.name, {}, wholeUsed};
+    g.file.there = ReadWhole(PathIn(folder, lines), &g.file.text);
+    if (!wholeUsed && !ReadWhole(Wide(g_base + file.name), &g.english)) {
+        g.english.clear();
+    }
+    given->gameLines.push_back(std::move(g));
 }
 
 // The lines under the "Check for updates" button, which are only there after the browser could not be opened: as wide as a
@@ -436,8 +487,11 @@ void RunNow(void *p)
             file.there = ReadWhole(PathIn(folder, name), &file.text);
             given.ours.push_back(std::move(file));
         }
+        given.game = core::lang::game_texts::Attached();
+        given.letters = core::lang::CurrentLetters();
         for (int i = 0; i < g_files->count; ++i) {
-            check::GameFileFound file = GameFileIn(folder, g_files->files[i], given.info.gameFilesOk);
+            check::GameFileFound file = GameFileIn(folder, g_files->files[i], given.info);
+            AddGameLines(folder, g_files->files[i], file.there && file.verdict.ok, &given);
             if (given.info.gameFilesOk || !file.lines.empty()) {
                 given.gameFiles.push_back(std::move(file));
             }

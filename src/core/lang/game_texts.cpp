@@ -147,9 +147,6 @@ void Tell(const char *name, const Lines &lines, const Result &r)
     }
 }
 
-constexpr const char *kNoRoom = "it is longer than the room the game has for it";
-constexpr const char *kNoTranslation = "no translation";
-
 // A translation that is not used because the game has no room for it.
 void NotedTooLong(const Lines &lines, const text_room::Text &text, const text_room::TooLong &tooLong)
 {
@@ -220,6 +217,7 @@ struct Piece {
     bool translated = false;
     std::string text = {};  // when translated
     const char *why = nullptr;
+    size_t bytes = 0, most = 0; // kNoRoom
 };
 
 // Without a translation, but nobody has to translate it.
@@ -231,7 +229,7 @@ bool NeedsNone(const Game &game, const Piece &p)
 }
 
 // Those that the game has no room for are English again.
-void KeepRoom(std::vector<Piece> *pieces, const Lines &lines, const text_room::Rooms &rooms, bool editor)
+void KeepRoom(std::vector<Piece> *pieces, const Lines &lines, const text_room::Rooms &rooms, bool editor, bool log)
 {
     std::vector<text_room::Text> texts;
     std::vector<size_t> which;
@@ -247,8 +245,24 @@ void KeepRoom(std::vector<Piece> *pieces, const Lines &lines, const text_room::R
         Piece &p = (*pieces)[which[t.text]];
         p.translated = false;
         p.why = kNoRoom;
-        NotedTooLong(lines, texts[t.text], t);
+        p.bytes = t.bytes;
+        p.most = t.most;
+        if (log) {
+            NotedTooLong(lines, texts[t.text], t);
+        }
     }
+}
+
+// The room when a translation has more bytes, else 0.
+size_t CutAt(size_t bytes, int most)
+{
+    return static_cast<int>(bytes) > most ? static_cast<size_t>(most) : 0;
+}
+
+// english: as the game has it; right: with its mistakes put right, empty when it has none.
+Told TellOf(std::string key, std::string_view english, const std::string &right, const char *why)
+{
+    return Told{std::move(key), right.empty() ? std::string(english) : right, Fingerprint(english), why};
 }
 
 // A file of the game to make again: a language's lines, or none of them and only the mistakes to put right.
@@ -437,7 +451,7 @@ void Run(void (*what)(void *), Job job)
 } // namespace
 
 void MakeEvents(const EventName *names, const char *const *sentences, int count, const Lines &lines, const Letters &letters,
-                const Game &game, MadeEvents *made, Result *result)
+                const Game &game, MadeEvents *made, Result *result, AllTold *told)
 {
     for (int i = 0; i < count; ++i) {
         if (!sentences[i] || !names[i].name) {
@@ -461,9 +475,20 @@ void MakeEvents(const EventName *names, const char *const *sentences, int count,
         }
         const char *why = nullptr;
         std::string text;
-        if (Translate(lines, letters, Asked{key, english, &tags}, &text, &why)) {
-            const bool title = name.find("_title") != std::string::npos || name.find("_reason") != std::string::npos;
-            NoteRoom(lines, key, text.size(), title ? game.titleMost : game.eventMost);
+        const bool translated = Translate(lines, letters, Asked{key, english, &tags}, &text, &why);
+        const bool title = name.find("_title") != std::string::npos || name.find("_reason") != std::string::npos;
+        const int most = title ? game.titleMost : game.eventMost;
+        if (told && (translated || why)) {
+            std::string right;
+            Corrected(game.wrongEvents, name, english, &right);
+            told->push_back(TellOf(key, english, right, why));
+            told->back().bytes = text.size();
+            told->back().most = translated ? CutAt(text.size(), most) : 0;
+        }
+        if (translated) {
+            if (!told) {
+                NoteRoom(lines, key, text.size(), most);
+            }
             made->places.emplace_back(i, made->texts.size());
             made->texts.append(text.c_str(), text.size() + 1);
             ++result->used;
@@ -482,6 +507,11 @@ void Attach(const Game &game)
 bool Supported()
 {
     return g_game != nullptr;
+}
+
+const Game *Attached()
+{
+    return g_game;
 }
 
 bool PutsRight()
@@ -529,7 +559,7 @@ const char *Prepare(std::string *text, const Letters &letters, std::string_view 
         return kNoTranslation;
     }
     if (text->find('\0') != std::string::npos || cjk::Classify(*text) == cjk::Kind::OneByte) {
-        return "not UTF-8";
+        return kNotUtf8;
     }
     if (letters.ownFonts) {
         return nullptr;
@@ -552,7 +582,7 @@ const char *Prepare(std::string *text, const Letters &letters, std::string_view 
     }
     char32_t missing = 0;
     if (!Showable(text, letters.table ? table : nullptr, &missing)) {
-        return "the game's fonts do not have all of its letters";
+        return kNoLetters;
     }
     *text = GameBytes(*text);
     return nullptr;
@@ -561,15 +591,18 @@ const char *Prepare(std::string *text, const Letters &letters, std::string_view 
 const char *Misfit(std::string_view english, std::string_view translation, const Tags *tags)
 {
     const Codes e = CodesOf(english), t = CodesOf(translation);
-    if (e.values != t.values || e.percents != t.percents) {
-        return "its values are not the English text's in the same order";
+    if (e.values != t.values) {
+        return "its values (%d, %s, #) are not the English text's in the same order";
+    }
+    if (e.percents != t.percents) {
+        return "it has more or fewer %% than the English text";
     }
     if (!e.values.empty() && t.loosePercent && !e.loosePercent) {
         return "a '%' that is not the English text's";
     }
     for (const std::string &link : e.links) {
         if (std::find(t.links.begin(), t.links.end(), link) == t.links.end()) {
-            return "a link of the English text is not in it";
+            return "a link of the English text (@ and a number) is not in it";
         }
     }
     for (const std::string &link : t.links) {
@@ -601,13 +634,13 @@ bool Translate(const Lines &lines, const Letters &letters, const Asked &asked, s
         return false;
     }
     const auto it = lines.entries.find(asked.key);
-    if (it == lines.entries.end()) {
+    if (it == lines.entries.end() || it->second.text.empty()) {
         *why = kNoTranslation;
         return false;
     }
     const Entry &e = it->second;
     if (e.fingerprint != "-" && e.fingerprint != Fingerprint(asked.english)) {
-        *why = "it was made from another English text";
+        *why = kOtherEnglish;
         return false;
     }
     *why = Misfit(asked.english, e.text, asked.tags);
@@ -622,7 +655,7 @@ bool Translate(const Lines &lines, const Letters &letters, const Asked &asked, s
 }
 
 bool MakeTexts(const std::string &english, const Lines &lines, const Letters &letters, const Game &game, MadeTexts *made,
-               Result *result, bool editor)
+               Result *result, bool editor, AllTold *told)
 {
     if (english.size() <= kTextsAt) {
         return false;
@@ -677,21 +710,34 @@ bool MakeTexts(const std::string &english, const Lines &lines, const Letters &le
         at = ends ? end + 1 : end;
     }
     if (game.rooms) {
-        KeepRoom(&pieces, lines, *game.rooms, editor);
+        KeepRoom(&pieces, lines, *game.rooms, editor, !told);
     }
 
     made->texts.assign(1, '\0');
     made->texts.reserve(texts.size() * 2);
     std::vector<uint32_t> places(pieces.size());
+    std::map<std::pair<int, int>, Told> byNumber;
     for (size_t i = 0; i < pieces.size(); ++i) {
         const Piece &p = pieces[i];
         const std::string key = std::to_string(p.group) + "." + std::to_string(p.index);
+        const auto line = lines.entries.find(key);
+        const bool name = p.fixed && IsFixed(game, editor, p.group, p.index) && line != lines.entries.end() && !line->second.text.empty();
+        if (told && (p.translated || p.why || name)) {
+            const std::string_view text = p.whole.substr(p.control);
+            std::string right;
+            Corrected(game.wrongTexts, key, text, &right);
+            Told t = TellOf(key, text, right, name ? kIsName : p.why);
+            t.bytes = p.translated ? p.text.size() : p.bytes;
+            t.most = p.translated && p.group == game.noticeGroup ? CutAt(p.text.size(), game.noticeMost) : p.most;
+            t.needsNone = NeedsNone(game, p);
+            byNumber.insert_or_assign({p.group, p.index}, std::move(t));
+        }
         places[i] = static_cast<uint32_t>(made->texts.size());
         if (p.translated) {
             made->texts.append(p.whole.substr(0, p.control));
             made->texts += p.text;
             ++result->used;
-            if (p.group == game.noticeGroup) {
+            if (p.group == game.noticeGroup && !told) {
                 NoteRoom(lines, key, p.text.size(), game.noticeMost);
             }
         }
@@ -711,6 +757,9 @@ bool MakeTexts(const std::string &english, const Lines &lines, const Letters &le
             made->texts += '\0';
         }
     }
+    for (auto &[number, t] : byNumber) {
+        told->push_back(std::move(t));
+    }
     made->texts.append("\0 \0", 3); // a text asked for past the end finds one
     made->offsets.resize(kGroups);
     for (size_t g = 0; g < kGroups; ++g) {
@@ -724,7 +773,7 @@ bool MakeTexts(const std::string &english, const Lines &lines, const Letters &le
 }
 
 bool MakeMessages(const std::string &english, const Lines &lines, const Letters &letters, const Game &game, MadeMessages *made,
-                  Result *result)
+                  Result *result, AllTold *told)
 {
     if (english.size() <= kMessageTextsAt) {
         return false;
@@ -747,8 +796,17 @@ bool MakeMessages(const std::string &english, const Lines &lines, const Letters 
             if (most > 0) {
                 translated = false;
                 why = kNoRoom;
-                core_log("language: %s: %s has %d bytes and the game has room for %d; the English is used", lines.name.c_str(), key.c_str(),
-                         static_cast<int>(shown.size()), static_cast<int>(most));
+                if (!told) {
+                    core_log("language: %s: %s has %d bytes and the game has room for %d; the English is used", lines.name.c_str(), key.c_str(),
+                             static_cast<int>(shown.size()), static_cast<int>(most));
+                }
+            }
+            if (told && (translated || why)) {
+                std::string put;
+                Corrected(game.wrongMessages, key, text, &put);
+                told->push_back(TellOf(key, text, put, why));
+                told->back().bytes = shown.size();
+                told->back().most = most;
             }
             const int right = translated ? 0 : Corrected(game.wrongMessages, key, text, &shown);
             if (translated || right > 0) {

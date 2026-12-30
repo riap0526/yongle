@@ -52,8 +52,13 @@ Verdict CheckMessages(const std::string &lang, const std::string &english);
 // '"': its sentence goes to the next '"'. So a '"' too many after a sentence is harmless, and only a '"' after a name
 // starts a sentence.
 
-// The names of the player's English file, lower case: the words that a sentence follows (all of the game's table; the
-// file has other words between them).
+// The player's English file, in its order: the words that a sentence follows (the file has other words between them) and that
+// sentence. One of Zeus's, PHRASE_herems_help_fulfill_next_title, is not in the game's table: the game never shows it. The game keeps the last sentence of a name that comes again.
+struct KeyedSentence {
+    std::string name, sentence;
+};
+std::vector<KeyedSentence> KeyedSentences(const std::string &english);
+// Their names alone, lower case.
 std::vector<std::string> KeyedNames(const std::string &english);
 
 // Event messages: what the game would make of the language file with these names. Not usable:
