@@ -23,6 +23,10 @@ struct LogicalSize {
 LogicalSize ChooseLogicalSize(int native_w, int native_h, core_resolution_kind kind, int fixed_w, int fixed_h,
                               int scale_percent, int min_w, int min_h);
 
+// The largest scale (100..300, steps of 5) that ChooseLogicalSize uses as given: 150 for a 1920x1080 screen and a
+// minimum of 1024x720.
+int MaxScale(int native_w, int native_h, int min_w, int min_h);
+
 // The window's client width or height: the size asked for (0: automatic, three quarters of the work area) and at least
 // the smallest city screen's; the automatic size at least the game's own, so that nobody gets a shorter sidebar
 // without asking for a low window.

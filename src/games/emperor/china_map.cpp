@@ -134,7 +134,8 @@ void EmptyPoint(int mapW, int, int sidebarX, int *gx, int *gy)
 const map_screen::MapGame kGame("china_map", &g_feature, "China map layer (ours)",
                                 kDrawBuffer, kPitch, kDdWidth, kDdHeight, kClipBottom, kRedraw, kSidebarX, kMouseX, kMouseY,
                                 kOriginX, kOriginY, kScrollX, kScrollY, kMapW, kMapH, kMapNumber, kTopBarH, &AreaTop, 0, &TakeOver,
-                                &CityBackground, &DrawMap, &DrawTopBar, &GameBox, &EmptyPoint);
+                                &CityBackground, &DrawMap, &DrawTopBar, &GameBox, &EmptyPoint,
+                                SIZE{848, 746}, &emperor::resolution::MapArea); // China_MapOfChina01..04
 
 void __cdecl MapDraw_detour()
 {

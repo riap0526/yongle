@@ -144,6 +144,7 @@ const core::lang::check::OurText kOurs[] = {
 {"options.updates_title", "About", true},
 {"panel.key_note_resolution", "{product} also uses this key to change the resolution; that no longer works with it.", true},
 {"panel.key_note_window", "{product} also uses this key to switch between window and full screen; that no longer works with it.", true},
+{"product.name", "Yongle", false},
 {"save.am", " AM", true},
 {"save.cancel", "Cancel", true},
 {"save.date_after", "{0} {1} {2}", true},

@@ -5,6 +5,7 @@
 #include "core/display/virtual_display.h"
 #include "core/game.h"
 #include "core/log.h"
+#include "core/settings/settings.h"
 
 #include <cstdio>
 #include <cstring>
@@ -80,6 +81,14 @@ core::display::LogicalSize Logical(const Setting &s)
 {
     SIZE native = core::display::NativeSize();
     return core::display::ChooseLogicalSize(native.cx, native.cy, s.kind, s.w, s.h, s.scale, MinW(), MinH());
+}
+
+// The largest display scale that has an effect now, for the settings' sliders: on the monitor the game is on, or
+// windowed in the window's client area.
+int MaxScaleNow()
+{
+    const SIZE native = core::display::NativeSize();
+    return core::display::MaxScale(native.cx, native.cy, MinW(), MinH());
 }
 
 void Describe(const Setting &s, char *out, int size)
@@ -224,6 +233,7 @@ void Install(const SwitchGame &game, const core_config *cfg)
     g_game.emplace(game);
     g_setting = Setting{cfg->resolution, cfg->resolution_w, cfg->resolution_h, cfg->scale_percent};
     core::display::SetGameMinimum(MinW(), MinH());
+    core::settings::SetMaxNow(core::settings::Find("video", "scale"), &MaxScaleNow);
     g_installed = true;
 }
 
@@ -354,14 +364,33 @@ bool SwitchDue()
     return g_installed && g_due && core::diag::Enabled(g_switching);
 }
 
-double CityScale()
+namespace {
+
+// The city's setting, also while a front-end screen is shown.
+Setting CitySetting()
 {
     Setting s = g_setting;
     if (core::display::Windowed()) {
         s = g_windowedSetting;
         s.scale = g_setting.kind == CORE_RESOLUTION_SCALED ? g_setting.scale : 100;
     }
-    const core::display::LogicalSize l = Logical(s);
+    return s;
+}
+
+} // namespace
+
+SIZE CitySize()
+{
+    if (!g_installed || !core::diag::Enabled(g_switching)) {
+        return SIZE{OwnW(), OwnH()};
+    }
+    const core::display::LogicalSize l = Logical(CitySetting());
+    return SIZE{l.w, l.h};
+}
+
+double CityScale()
+{
+    const core::display::LogicalSize l = Logical(CitySetting());
     const SIZE n = core::display::NativeSize(); // windowed: the client area
     if (l.w <= 0 || l.h <= 0 || n.cx <= 0 || n.cy <= 0) {
         return 1.0;

@@ -84,6 +84,10 @@ bool FrontEnd();
 // the mode yet. Stays true where the game refuses the change, so whoever waits for it needs a limit.
 bool SwitchDue();
 
+// The size the game has on the city screens at the settings now, also while a front-end screen is shown in its frame
+// (the game's own size when switching is not installed or off).
+SIZE CitySize();
+
 // The city's scale on the screen: screen (or window client) pixels per game pixel at the city's resolution setting,
 // the smaller of width and height. The front-end screens are shown at their own size times it.
 double CityScale();

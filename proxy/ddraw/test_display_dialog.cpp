@@ -4,6 +4,7 @@
 // neutral engine.ini next to this exe (no game is set), removed at the end.
 #include "core/config.h"
 #include "core/diag/guard.h"
+#include "core/display/logical_size.h"
 #include "core/game.h"
 #include "core/lang/strings.h"
 #include "core/options/display_dialog.h"
@@ -152,13 +153,13 @@ void PressAndApply(int id)
 int main()
 {
     // The pure parts.
-    Check(o::MaxScale(2560, 1440, 1024, 768) == 185, "2560x1440: the largest scale is 185% (1383x778)");
-    Check(o::MaxScale(1920, 1080, 1024, 768) == 140, "1920x1080: the largest scale is 140% (1371x771)");
-    Check(o::MaxScale(1024, 768, 1024, 768) == 100, "1024x768: only 100%");
-    Check(o::MaxScale(3840, 2160, 1024, 768) == 280, "3840x2160, 768 rows at least: up to 280% (1371x771)");
-    Check(o::MaxScale(3840, 2160, 1024, 720) == 300, "3840x2160, 720 rows at least: up to 300% (1280x720)");
-    Check(o::MaxScale(2560, 1440, 1024, 720) == 200, "2560x1440, 720 rows at least: up to 200% (1280x720)");
-    Check(o::MaxScale(1920, 1080, 1024, 720) == 150, "1920x1080, 720 rows at least: up to 150% (1280x720)");
+    Check(core::display::MaxScale(2560, 1440, 1024, 768) == 185, "2560x1440: the largest scale is 185% (1383x778)");
+    Check(core::display::MaxScale(1920, 1080, 1024, 768) == 140, "1920x1080: the largest scale is 140% (1371x771)");
+    Check(core::display::MaxScale(1024, 768, 1024, 768) == 100, "1024x768: only 100%");
+    Check(core::display::MaxScale(3840, 2160, 1024, 768) == 280, "3840x2160, 768 rows at least: up to 280% (1371x771)");
+    Check(core::display::MaxScale(3840, 2160, 1024, 720) == 300, "3840x2160, 720 rows at least: up to 300% (1280x720)");
+    Check(core::display::MaxScale(2560, 1440, 1024, 720) == 200, "2560x1440, 720 rows at least: up to 200% (1280x720)");
+    Check(core::display::MaxScale(1920, 1080, 1024, 720) == 150, "1920x1080, 720 rows at least: up to 150% (1280x720)");
     Check(o::StepScale(300, 1, 3840, 2160, 1024, 720) == 300, "+ at 300% on 4K stays");
     Check(o::StepScale(250, 1, 3840, 2160, 1024, 720) == 255, "+ at 250% on 4K -> 255%");
     Check(o::StepScale(0, 1, 2560, 1440, 1024, 768) == 135, "+ from auto (133% at 1440p) -> 135%");

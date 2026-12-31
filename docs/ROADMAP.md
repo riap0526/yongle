@@ -4,23 +4,24 @@ Back to the [README](../README.md). Plans change with what players report; ideas
 
 ## Next version
 
-What we expect in the next release. It is not final and may change.
+What we plan for the next release. It is not final and may change.
 
-- **A bigger window for loading, saving and deleting games**, with more saves on screen, sorting and a filter box.
-- **Larger cities**, past the original game's limit of 4,000 buildings. Saves will be in Yongle's own format, and you can export them for the original game.
+- **Windows and buttons that fit longer translations.** In many languages, the text is longer than in English and doesn't always fit.
+- **Language packs for more languages**, such as Polish and Greek.
+- **The game's speech and videos in another language**, if you also own the game in that language. We still have to find out whether this works.
+- **An easier way to translate the game's own text.** We plan to let Yongle write out all the English, one line for each text, as Pericles does now.
+- **Extra keyboard keys and mouse wheel options**: keys that the original game doesn't have, such as undo, and options for the mouse wheel, such as changing the side panel's category with it and zooming with Ctrl and the wheel.
+- **A display scale for the interface only**, so the city can stay at its own size.
 
 ## Planned
 
 For later releases. The order is not decided yet.
 
-- **A display scale for the interface only**, so the city can stay at its own size.
-- **Extra keys** that the original game doesn't have, such as undo.
-- **A preview of the saved city** in the load and save windows.
 - **Gameplay quality-of-life options** in the Options window, chosen with players' feedback.
+- **Typing player names in Chinese.**
 
 ## Longer term
 
-- **Localization**: language packs work now for Western European languages and for Chinese, and [anyone can make one](LANGUAGE_PACKS.md). Next are a simpler format for translating the game's own text, support for more languages, such as Polish and Greek, and typing player names in Chinese. We also plan to let you use the speech and the videos from your own copy of the game in another language.
 - Fixing the original's bugs; better support for custom scenarios.
 - Smoother movement of people and animations between simulation steps.
 - Eventually, a **reimplementation** that no longer needs the original executable.
@@ -34,5 +35,6 @@ For later releases. The order is not decided yet.
 - **v0.2.0**: Options in the game's own style (the game's options and Yongle's in one window, F6); key rebinding with two keys per action; Esc closes windows and opens a Pause menu; city zoom with the mouse wheel; full city and minimap screenshots; the display scale for every screen; master volume; the game's unused nature sounds; Yongle's files where it can always write them; skipping the intro movie; full screen no longer pushed up by the compatibility setting of GOG installs.
 - **v0.2.1**: drag scrolling with the middle mouse button; the edge scrolling width; difficulty and auto defend in Options; a black frame for the menus; nature sounds played the way the game designed them; steady scroll speeds; a notice for other versions of the game; fixes for the empire map at 768 pixels high, odd resolutions, Esc and changing the resolution.
 - **v0.3.0**: game speed, pause and info below the side panel; colorblind mode for the building preview; new messages keep coming when the message list is full; Check for updates in Options; several messages at once in the side panel's message box; clearer speed settings; the top menus clickable across the whole row.
+- **v0.4.0**: larger cities, with up to 16,000 buildings; saves in Yongle's own format, which you can export for the original game unless the city has ever gone past that game's limits; a bigger load, save and delete window with a preview of the selected game; autosave settings; language packs, and a guide for making your own; a message that says why a mission can't be replayed; a larger display scale, and 1280×720; a right-click closes the empire map; a faster start.
 
 See [CHANGELOG.md](../CHANGELOG.md) for each release in detail.

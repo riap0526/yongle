@@ -38,6 +38,8 @@
 #               removes test_save_minimap_tmp\)
 #   test_display_dialog core/options/display_dialog: the Display options dialog on a fake game layer (scale steps,
 #               what it draws, its buttons, Cancel / OK / closed without OK) (no DLL; writes and removes engine.ini)
+#   test_scale_limit the display scale's slider ends at the largest scale the screen or the window has room for; a
+#               larger one in the settings file (no DLL; writes and removes engine.ini)
 #   test_ini   core/settings/ini_text: changing values in the ini, keeping everything else (no DLL)
 #   test_game_texts core/lang/game_texts: the game's own texts out of a language's files in lines (writes
 #              test_game_texts.log, makes and removes test_game_texts_tmp\)
@@ -358,6 +360,7 @@ Run 'test_ime' 'emulated' @()
 Run 'test_save_host' 'emulated' @()
 Run 'test_save_minimap' 'emulated' @()
 Run 'test_display_dialog' 'emulated' @()
+Run 'test_scale_limit' 'emulated' @()
 Run 'test_ini' 'emulated' @()
 Run 'test_lang' 'emulated' @()
 Run 'test_made_letters' 'emulated' @()

@@ -855,5 +855,15 @@ add_executable(test_display_dialog proxy/ddraw/test_display_dialog.cpp src/core/
 target_include_directories(test_display_dialog PRIVATE src)
 target_link_options(test_display_dialog PRIVATE -static)
 
+# Offline test of the display scale's limit: the options window's real row for it ends at the largest scale the
+# screen or the window has room for (core/display/resolution_switch gives it to the setting).
+add_executable(test_scale_limit proxy/ddraw/test_scale_limit.cpp src/core/display/resolution_switch.cpp
+    src/core/display/logical_size.cpp src/core/display/common_sizes.cpp src/core/options/setting_rows.cpp
+    src/core/options/option_text.cpp src/core/options/menu_text.cpp src/core/options/window.cpp
+    src/core/config.cpp src/core/log.cpp src/core/diag/guard.cpp src/core/platform/files.cpp
+    src/core/settings/settings.cpp src/core/settings/ini_text.cpp src/core/ui/hotkey.cpp src/core/game.cpp)
+target_include_directories(test_scale_limit PRIVATE src)
+target_link_options(test_scale_limit PRIVATE -static)
+
 # Targets of local development tools, kept out of the public source: built only where the file exists.
 include(${CMAKE_CURRENT_SOURCE_DIR}/local_targets.cmake OPTIONAL)

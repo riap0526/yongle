@@ -17,6 +17,7 @@ using core::options::option_text::Text;
 void Register();
 
 extern const core::lang::Str kOptionsTitle;
+extern const core::lang::Str kProductName;
 extern const core::lang::Str kMainMenuMultiplayerTitle; // the main menu's Multiplayer Scenarios: its box
 extern const core::lang::Str kMainMenuMultiplayerText;
 

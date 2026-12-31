@@ -86,7 +86,7 @@ void Rows(std::vector<Row> &rows)
     r.kind = Kind::Button;
     r.label = std::string(game->product) + " " + game->version;
     r.button = core::lang::Tr(mt::kUpdatesButton);
-    r.help = core::settings::GameNames(core::lang::Tr(mt::kUpdatesTip));
+    r.help = core::settings::GameNames(mt::kUpdatesTip);
     r.press = &Press;
     r.note = &Note;
     rows.push_back(std::move(r));

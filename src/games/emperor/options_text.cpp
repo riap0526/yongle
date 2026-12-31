@@ -2,6 +2,7 @@
 // games share are in core/options/option_text and core/options/menu_text.
 #include "games/emperor/options_text.h"
 
+#include "core/settings/settings.h"
 #include "core/ui/hotkey.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -76,6 +77,8 @@ const Str kGameKeyReacts{"hotkeys.game_key_reacts", "The game also reacts to thi
 } // namespace
 
 const Str kOptionsTitle{"options.title", "Yongle options"};
+// The name inside sentences ({product}); not in the version line, the log or the name of a folder.
+const Str kProductName{"product.name", "Yongle"};
 
 // The box the main menu's Multiplayer Scenarios opens (games/emperor/mp_entry); the game draws its text on one line.
 const Str kMainMenuMultiplayerTitle{"menu.main_menu_multiplayer_title", "Multiplayer"};
@@ -103,6 +106,7 @@ const Str kCityNotKeptRestart{"menu.city_not_kept_restart",
 
 void Register()
 {
+    core::settings::SetProductName(kProductName);
     core::options::option_text::SetGameTexts(kTexts, static_cast<int>(sizeof(kTexts) / sizeof(kTexts[0])));
 }
 

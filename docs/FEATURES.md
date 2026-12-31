@@ -12,7 +12,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
 - **Any resolution, and a display scale that makes everything larger.** The game is drawn at your screen's resolution divided by the display scale (100 to 300%). For example, 200% on a 3840×2160 screen draws the game at 1920×1080, with everything twice as large. On screens more than 1080 pixels high, *Auto* draws the game 1080 pixels high. You can also choose a resolution yourself (*Resolution* in Options > Video). The smallest size is 1024×720. The side panel and the top bar reach the edges of the screen, and the city fills the rest.
 
-- **Menus, briefings and loading screens get larger too.** They are shown in a frame instead of stretched. Around them you can have a blurred picture of the last city you played, [a picture of your own](MENU_BACKGROUND.md), a border or pattern from the game, or black (*Menu screens* in Options > Video).
+- **Menus, briefings and loading screens get larger.** They are shown in a frame instead of stretched. Around them you can have a blurred picture of the last city you played, [a picture of your own](MENU_BACKGROUND.md), a border or pattern from the game, or black (*Menu screens* in Options > Video).
 
   ![The main menu over a blurred picture of the last city](../screenshots/main-menu.webp)
 
@@ -28,7 +28,7 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 
 - **A smooth frame rate.** The picture updates at your monitor's refresh rate, instead of about 20 times a second as in the original. The game itself does not run faster.
 
-- **Animations keep playing after Windows has run for about 25 days.** In the original, many animations stand still if Windows has run that long without a restart when you start the game. The text cursor and the arrow buttons next to numbers have problems too. With Yongle, these all work normally.
+- **Animations keep playing after Windows has run for about 25 days.** In the original, many animations stand still if Windows has run that long without a restart when you start the game. The text cursor and the arrow buttons next to numbers also have problems. With Yongle, these all work normally.
 
 - **Colorblind mode** (Options > Video > City). While you place a building, the original shows green where you can build, yellow where you can build but the feng shui is poor, and red where you can't build. With this mode on, they are blue, orange with stripes, and dark gray, which are easier to tell apart. Under large monuments, the original also marks some tiles in dark green or dark red. These are dark blue or light gray. It is off by default.
 
@@ -80,6 +80,8 @@ Back to the [README](../README.md). Most settings are in the Options window (F6,
 - **A bigger window for loading, saving and deleting games.** It shows 20 saves at a time, newest first or by name. In the load window, type part of a name to find a save, and double-click it to load it. The game asks before it saves over an existing file. Names can be up to 50 letters long, and you can copy and paste them. Delete doesn't ask first, but the file goes to the Windows Recycle Bin. If Windows can't keep it there, it is not deleted.
 
 - **You see what is in a save before you load it.** The window shows the map, name, date, population and funds of the city in the save, and its campaign.
+
+  ![The load window, with a preview of the selected save: its map, city name, campaign, date, population and funds](../screenshots/save-preview.webp)
 
 - **You can open saves with file names in any language.** The original game couldn't open some of them. In the list, letters such as Chinese ones show as empty boxes if you don't have a language pack with those letters, but you can still load the save. You can type Chinese names for your saves with your Windows input method, and paste names in any language.
 

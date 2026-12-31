@@ -20,6 +20,7 @@
 // hand out other numbers from then on. A multiplayer game is known by the multiplayer object's flags (0x10bc348 +
 // 0x10, not 0) or by the rebuild running inside the multiplayer game's start (0x4fb530, hooked as well: it clears
 // those flags before it loads). Without that second hook the fix stays off (only counts).
+// games/emperor/house_plots, on in the same runs, asks the same question (MayBeMultiplayer).
 //
 // The larger tables (games/emperor/larger_tables.h) count the figures past the game's 2,000 after the same rebuild.
 // A site can be hooked once, so this module owns the hook and calls larger_tables::AfterRebuild after the game's
@@ -46,9 +47,14 @@ int FreeHeld(const DWORD *slots, int count, bool free);
 void Attach();
 bool Installed(); // the hook is in (Attach)
 bool Reclaims();  // the state Attach chose, and not switched off by a fault
+// During a load: a multiplayer game's, or it cannot be told (the start is not hooked: also when Attach chose the
+// original).
+bool MayBeMultiplayer();
 
 // The offline tests: Attach's choice (automatic run or not, the variable) without installing the hook.
 bool ChooseForTest(bool automatic);
+// The offline tests: as if the multiplayer game's start were hooked, or not.
+void StartHookedForTest(bool hooked);
 
 const Detour *Detours(int *count);
 

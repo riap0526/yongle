@@ -680,6 +680,15 @@ void Strings()
     Check(shown(plain, "Laden {0}") == plain.english, "values: one the English does not have: the English");
     Check(shown(product, "{0}: {product}") == "{0}: {product}" && shown(product, "{0}: Yongle") == product.english,
           "values: names such as {product} count too");
+    const Str name{"product.name", "Tester"};
+    Check(shown(name, "Proever") == "Proever", "name: as the language writes it");
+    use("t.plain - = Laden\n");
+    Check(Tr(name) == name.english, "name: the language has none: the English");
+    for (const char *const wrong : {"", "{0}", "{product}", "Proever {", "\xff\xfe"}) {
+        Check(shown(name, wrong) == name.english, "name: one that cannot be used: the English");
+    }
+    use("product.name 00000000 = Proever\n");
+    Check(Tr(name) == name.english, "name: made from another English: the English");
     Check(FormatPattern("{0} {1} {2} {name} {", 1) == "1 {1} {2} {name} {", "values: too few given: left as written");
     Check(FormatPattern("{0}%, {1} %d", -5, 7u) == "-5%, 7 %d" && FormatPattern("{0}", std::string("y")) == "y" &&
               FormatPattern("{0}{1}", 1L, 2UL) == "12" && FormatPattern("{0}", static_cast<const char *>(nullptr)).empty(),

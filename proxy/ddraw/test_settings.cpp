@@ -124,6 +124,38 @@ bool Refuse(int, const char *, bool initial)
     return initial; // "cannot change while the game runs"
 }
 
+// The game's name inside a sentence: the language's own where the sentence is translated, else the English one.
+const char *g_name = nullptr; // what the language has for product.name; nullptr: nothing that can be used
+void ProductName(const std::string &product, int registered)
+{
+    using core::lang::Str;
+    static const Str name{"product.name", core_game()->product}, sentence{"t.sentence", "{product} saved {0}"},
+        plain{"t.other", "{product} loaded"};
+    const auto lookup = core::lang::g_lookup.load();
+    core::lang::g_lookup.store([](const Str &s) -> const char * {
+        return std::strcmp(s.key, "setting.names.test.name") == 0   ? "De map van {product}"
+               : std::strcmp(s.key, "t.sentence") == 0              ? "Bewaard door {product}: {0}"
+               : std::strcmp(s.key, "product.name") == 0 && g_name ? g_name
+                                                                     : s.english;
+    });
+    g_name = "Naam";
+    Check(cs::GameNames(sentence) == "Bewaard door " + product + ": {0}", "name: the game gave none: the English one");
+    cs::SetProductName(name);
+    Check(cs::GameNames(sentence) == "Bewaard door Naam: {0}", "name: the language's, in a translated sentence");
+    Check(cs::GameNames(plain) == product + " loaded", "name: a sentence that stays English keeps the English one");
+    Check(cs::GameNames(core::lang::Tr(sentence)) == "Bewaard door " + product + ": {0}",
+          "name: the text alone (a folder's): the English one");
+    Check(cs::GameNames(core::lang::Tr(sentence), sentence.english) == "Bewaard door Naam: {0}" &&
+              cs::GameNames(plain.english, plain.english) == product + " loaded",
+          "name: the text and its English: the same as with both in one");
+    Check(cs::Label(registered) == "De map van " + product, "name: a registered text (a folder's): the English one");
+    char same[] = "{product} loaded"; // a translation that says the same as the English, at another address
+    Check(cs::GameNames(same, plain.english) == product + " loaded", "name: a translation in English: the English one");
+    g_name = nullptr;
+    Check(cs::GameNames(sentence) == "Bewaard door " + product + ": {0}", "name: the language has none: the English one");
+    core::lang::g_lookup.store(lookup);
+}
+
 // A setting's texts in a language: asked for by section, key and part, the game's names filled in after the translation
 // was chosen. What was registered keeps its English and its pointers (the panel and other threads hold on to them).
 std::string g_askedKey, g_askedEnglish;
@@ -156,6 +188,7 @@ void Translations()
     Check(g_askedKey == "setting.names.test.unit", "texts: the unit's key");
     Check(cs::Get(i).label == label && cs::Get(i).help == help && english == label,
           "texts: the pointers given out before the language stay, with the English");
+    ProductName(product, i);
     core::lang::g_lookup.store(nullptr);
     Check(cs::Label(i) == english && cs::Get(i).label == label, "texts: back to English");
     Check(cs::Label(-1).empty() && cs::Help(100000).empty(), "texts: no such setting: none");

@@ -73,6 +73,9 @@ bool KeyFilter(UINT message, WPARAM key, LPARAM l);
 bool InitialModeHooked();
 void SetAfterInitialMode(void (*after)());
 
+// The map area of the China map at a size of the game: left of the sidebar, below the top bar.
+SIZE MapArea(int screenW, int screenH);
+
 // For the offline tests (src/games/emperor/test_restore.cpp): the detours by site; the state Attach would set (without
 // hooks or patches); China_Interface.sg3 from another place than DATA next to the exe; whether a site is one that
 // must match for our resolutions to be installed.

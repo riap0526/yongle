@@ -4,6 +4,7 @@
 
 #include "core/diag/perf.h"
 #include "core/display/framed_screens.h"
+#include "core/display/resolution_switch.h"
 #include "core/display/scaled_rect.h"
 #include "core/lang/strings.h"
 #include "core/log.h"
@@ -35,6 +36,7 @@ enum Mode { kScaled, kNative, kOriginal };
 int g_mode = kNative;   // the picture's own size by default
 int g_scalePercent = 0; // for scaled, 0 = fit (as large as the map area allows)
 int g_fitPercent = 0;   // the fit of the map last shown, in percent (0: none shown yet)
+int g_fitW = 0, g_fitH = 0; // ... and the game's size then
 
 // What is around the map: the same map blurred and darkened, or the city as it was when the map opened, as it is (the
 // map like a window over it). That city is what the game leaves in its draw buffer: the map screen does not redraw
@@ -194,18 +196,29 @@ void Backdrop(const Layout &l, int areaW, int areaH)
     Log("backdrop for map %d (%dx%d) over the %dx%d map area", key[0], l.mapW, l.mapH, areaW, areaH);
 }
 
+// How large the framed map can be shown in the area (1: its own size); less than 1 when it does not fit.
+double Fit(int areaW, int areaH, int canvasW, int canvasH)
+{
+    return std::fmin(static_cast<double>(areaW) / canvasW, static_cast<double>(areaH) / canvasH);
+}
+
+int Percent(double scale)
+{
+    return static_cast<int>(std::floor(scale * 100 + 1e-9));
+}
+
 // Never smaller than the map's own size: a map taller than the area keeps its size, its middle shown and its upper and
 // lower edge cut, as the games themselves do on a screen smaller than the map. No city is lost: the games' editors keep
 // a city's picture within the middle 598 x 570 of the map, what a screen of 800 x 600 shows.
 double Scale(int areaW, int areaH)
 {
+    double s = Fit(areaW, areaH, g_canvasW, g_canvasH);
+    g_fitPercent = Percent(s);
+    g_fitW = *Game().ddWidth;
+    g_fitH = *Game().ddHeight;
     if (g_mode == kNative) {
-        g_fitPercent = static_cast<int>(std::floor(
-            std::fmin(static_cast<double>(areaW) / g_canvasW, static_cast<double>(areaH) / g_canvasH) * 100 + 1e-9));
         return 1.0;
     }
-    double s = std::fmin(static_cast<double>(areaW) / g_canvasW, static_cast<double>(areaH) / g_canvasH);
-    g_fitPercent = static_cast<int>(std::floor(s * 100 + 1e-9));
     if (g_scalePercent > 0) { // a chosen scale, never larger than fits
         s = std::fmin(g_scalePercent / 100.0, s);
     }
@@ -618,7 +631,19 @@ bool ApplyBackground(int, const char *v, bool initial)
 
 int FitPercent()
 {
-    return g_fitPercent > 0 ? g_fitPercent : 400;
+    if (!g_game) {
+        return 400; // the game's own way: the scale has no effect
+    }
+    const SIZE city = core::display::resolution::CitySize();
+    if (g_fitPercent > 0 && g_fitW == city.cx && g_fitH == city.cy) {
+        return g_fitPercent;
+    }
+    // No map shown at this size yet: every map of the game has the same size, and the area is the city's.
+    const MapGame &g = Game();
+    const SIZE area = g.mapArea(city.cx, city.cy);
+    const bool known = g_canvasW > 0 && g_canvasH > 0; // the frame as it was drawn (none without the game's border)
+    return Percent(Fit(area.cx, area.cy, known ? g_canvasW : g.mapSize.cx + 2 * kBorder,
+                       known ? g_canvasH : g.mapSize.cy + 2 * kBorder));
 }
 
 const char *ModeName()

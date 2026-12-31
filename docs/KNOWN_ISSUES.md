@@ -12,7 +12,7 @@ Back to the [README](../README.md). If you run into something not listed here, p
 
 - **Stutters or a picture that looks wrong:** try Direct3D 9: set **Renderer** to *Direct3D 9* in Options > Video > Display, and restart the game (the change takes effect at the next start). If you cannot change it in the game, set `renderer = direct3d` (not `direct3d9`) in the `[video]` section of `emperor_engine.ini` instead (see [Where are Yongle's files?](FAQ.md#where-are-yongles-files)). Please also report it, with the log.
 - **Crashes or sound problems since 0.1.3:** since 0.1.3, Yongle's own work (showing the picture, saving screenshots) and the graphics driver run on the other processor cores, while the game itself stays on the single core the GOG release gives it. To check whether this is the cause, set `cpu_affinity = original` in the `[compat]` section of `emperor_engine.ini` and restart the game. Please also report it, with the log.
-- **The empire map shows another city as yours:** the original game could mix up the cities when it loaded a save. The goals, trade and Replay map then used the wrong city too. Yongle no longer mixes them up, but a save that was made after this happened has the wrong city in it, and we can't repair it. Load an older save, from before it happened.
+- **The empire map shows another city as yours:** the original game could mix up the cities when it loaded a save. The goals, trade and Replay map then also used the wrong city. Yongle no longer mixes them up, but a save that was made after this happened has the wrong city in it, and we can't repair it. Load an older save, from before it happened.
 
 ## Multiplayer
 
@@ -28,7 +28,7 @@ Back to the [README](../README.md). If you run into something not listed here, p
 
 - **Antivirus or SmartScreen warnings:** `ddraw.dll` has no digital signature, so Windows or an antivirus program may warn about it. You can check the zip against the SHA256 given on the release page.
 - **Windows Security's Controlled folder access:** when it protects Documents and has not allowed `Emperor.exe`, Yongle cannot write to `Documents\My Games\Yongle` (Windows may show a "blocked" notification). Yongle then keeps its files in `%LOCALAPPDATA%\Yongle` instead; the log's `files:` lines say so. To use Documents, allow `Emperor.exe` in Controlled folder access (*Allow an app through Controlled folder access*). See also [Where are Yongle's files?](FAQ.md#where-are-yongles-files)
-- **Documents synced with OneDrive:** `Documents\My Games\Yongle` is synced too, log and screenshots included. Nothing is done about this yet; tell us if it is a problem.
+- **Documents synced with OneDrive:** `Documents\My Games\Yongle` is also synced, log and screenshots included. Nothing is done about this yet; tell us if it is a problem.
 
 ## Tested so far
 
@@ -37,4 +37,4 @@ Back to the [README](../README.md). If you run into something not listed here, p
 
 ## The original game
 
-- In heavily modified saves with many monuments, opening the Monuments panel can crash the game (this happens without Yongle too).
+- In heavily modified saves with many monuments, opening the Monuments panel can crash the game (this also happens without Yongle).

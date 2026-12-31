@@ -104,7 +104,7 @@ The message gives the likely reason. Nothing in the save file is changed.
 - **"Another program may be using it":** a backup or sync program, for example, may have the file open. Wait a moment, or close that program, and try again.
 - **"The disk may be full":** free some space on the disk that the game is on, and try again.
 - **"This city is too large":** the city is larger than the original game allows, and Yongle's larger limits aren't working. Restart the game and try again. If that doesn't help, please [report it](../README.md#reporting-problems), with the log.
-- **"Please restart the game":** something went wrong in Yongle. Restart the game and load the save again. Please report this too.
+- **"Please restart the game":** something went wrong in Yongle. Restart the game and load the save again. Please also report this.
 
 ### The original game looks zoomed in without Yongle. What can I do?
 
@@ -150,7 +150,7 @@ This is easier in *Caesar III* and *Pharaoh*. The pictures of their main menus h
 
 We don't include upscaled versions of the original pictures. They are still the publisher's pictures, and we don't share the game's files. We also don't use images that were made or upscaled by AI.
 
-You can choose what is shown around the menus. By default, it's a blurred picture of the last city you played. You can [use a picture of your own](MENU_BACKGROUND.md) instead. It is also shown around the menus and not behind the buttons, and it is blurred and darkened too, but you can change how much. For three other looks, see *Menu screens* in Options > Video.
+You can choose what is shown around the menus. By default, it's a blurred picture of the last city you played. You can [use a picture of your own](MENU_BACKGROUND.md) instead. It is also shown around the menus and not behind the buttons, and it is blurred and darkened, but you can change how much. For three other looks, see *Menu screens* in Options > Video.
 
 If you would like to draw new pictures for Yongle that fit the style of the original game, without using AI, please contact us on GitHub.
 
@@ -197,9 +197,9 @@ The files:
 
 Yongle also makes some files in the places where the game keeps its own:
 
-- In the folder with your saved games: your saves (`.svx`), and files whose names begin with `start_` and end in `.svc`. Some missions go on in a city that you built in an earlier one. For each of these, Yongle keeps a save from its start in a `start_` file, so that Replay map can start it again. If you delete these files, you may not be able to replay those missions. When you delete a player in the game, that player's saves and the `start_` files are deleted too. They don't go to the Recycle Bin.
+- In the folder with your saved games: your saves (`.svx`), and files whose names begin with `start_` and end in `.svc`. Some missions go on in a city that you built in an earlier one. For each of these, Yongle keeps a save from its start in a `start_` file, so that Replay map can start it again. If you delete these files, you may not be able to replay those missions. When you delete a player in the game, that player's saves and the `start_` files are deleted. They don't go to the Recycle Bin.
 - Also in that folder: the autosaves. `autosave_history_1.svx` (or `autosave_1.svx` outside a campaign) is the newest, `_2` the one before it, and so on. `autosave_replay.svx` is the save from the start of the mission that you began last, and its older copies end in `-old1`, `-old2` and so on.
-- Also in that folder: cities from earlier missions of a campaign. These files end in `.svc` too, but their names don't begin with `start_`. Some later missions start with one of these cities, so please don't delete them before you have finished the campaign. Files that end in `.svc.bak` or `.svc.bad` are older copies that Yongle doesn't use.
+- Also in that folder: cities from earlier missions of a campaign. These files also end in `.svc`, but their names don't begin with `start_`. Some later missions start with one of these cities, so please don't delete them before you have finished the campaign. Files that end in `.svc.bak` or `.svc.bad` are older copies that Yongle doesn't use.
 - The `languages` folder in the game folder has your language packs. Without it, you can only play in English.
 
 Before you uninstall, export the saves you want to play in the original game (see [Are my saved games safe?](#are-my-saved-games-safe-can-i-go-back-to-the-original-game)). If you are in the middle of a campaign, finish it first. Then delete `ddraw.dll`. You can also delete `ddraw.syms` (it only helps the log describe errors), the `languages` folder (if there is one) and Yongle's own files (the first list above), or the whole `Documents\My Games\Yongle` or `%LOCALAPPDATA%\Yongle` folder if they are there. Your saves stay in the game's own save folder. Yongle does not change the game's installed files.

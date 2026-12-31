@@ -116,9 +116,13 @@ bool ApplyShrink(int, const char *v, bool)
     return true;
 }
 
+// The largest zoom that has an effect now, for the settings' sliders: the map's, or before any map the game's cap.
 int LimitNow()
 {
-    return g_now.limit > 0 ? g_now.limit : core::display::kZoomMax;
+    if (g_now.limit > 0) {
+        return g_now.limit;
+    }
+    return g_game ? g_game->cap : core::display::kZoomMax;
 }
 
 void MoveTowards(int target, int x, int y, const char *by)

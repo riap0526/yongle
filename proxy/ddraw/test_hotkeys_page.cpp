@@ -8,6 +8,7 @@
 #include "core/display/virtual_display.h"
 #include "core/game.h"
 #include "core/input/keys.h"
+#include "core/lang/strings.h"
 #include "core/options/hotkeys_page.h"
 #include "core/options/setting_rows.h"
 #include "core/settings/settings.h"
@@ -150,6 +151,46 @@ void Page()
           "OverlayWord: only a leading \"See \" goes");
 }
 
+// The game's name as a language writes it: in a translated tooltip, but not where it names a folder, in a tooltip that
+// stays English or in the debug panel's note.
+void NameInALanguage()
+{
+    static const core::lang::Str name{"product.name", "Tester"};
+    core::settings::SetProductName(name);
+    core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+        const char *const texts[][2] = {{"product.name", "Naam"},
+                                        {"setting.ui.panel_key.summary", "Paneel van {product}."},
+                                        {"setting.debug.screenshot_key.summary", "In de map van {product}."},
+                                        {"panel.key_note_window", "{product} gebruikt dit."}};
+        for (const auto &t : texts) {
+            if (std::strcmp(s.key, t[0]) == 0) {
+                return t[1];
+            }
+        }
+        return s.english;
+    });
+    const auto help = [](const char *id) {
+        co::setting_rows::Clear();
+        const co::Page p = hp::Build(kPageGame);
+        for (const co::Row &r : p.categories[0].rows) {
+            if (r.id == id) {
+                return r.help;
+            }
+        }
+        return std::string("no such row");
+    };
+    Check(help("panel_key") == "Paneel van Naam.", "a language's name: in a tooltip");
+    Check(help("screenshot_key") == "In de map van Tester.", "a language's name: not for the folder");
+    Check(std::string(hp::KeyNote(VK_F5, 0, nullptr)) == "Tester gebruikt dit.", "a language's name: not in the panel's note");
+    core::lang::g_lookup.store([](const core::lang::Str &s) -> const char * {
+        return std::strcmp(s.key, "product.name") == 0 ? "Naam" : s.english;
+    });
+    Check(help("panel_key").rfind("Opens and closes Tester's panel", 0) == 0,
+          "a language's name: a tooltip that stays English keeps the English one");
+    core::lang::g_lookup.store(nullptr);
+    co::setting_rows::Clear();
+}
+
 void Notes()
 {
     using core::ui::kModAlt;
@@ -180,6 +221,7 @@ int main()
     core_game_set(&kInfo);
     Page();
     Notes();
+    NameInALanguage();
     std::printf("RESULT: %s (%d failure(s))\n", g_failures ? "FAIL" : "PASS", g_failures);
     return g_failures ? 1 : 0;
 }

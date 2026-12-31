@@ -264,8 +264,14 @@ void Add(std::vector<Row> &rows, const char *section, const char *key)
     r.id = key;
     const option_text::Text *text = option_text::Find(section, key);
     // The shared texts name the game's product as {product} (the registry's own are filled in already).
-    r.label = text && text->label ? cs::GameNames(option_text::Label(*text)) : cs::Label(i);
-    r.help = text && text->summary ? cs::GameNames(option_text::Summary(*text)) : cs::Help(i);
+    r.label = text && text->label ? cs::GameNames(option_text::Label(*text), text->label) : cs::Label(i);
+    if (text && text->summary) {
+        const char *const summary = option_text::Summary(*text);
+        r.help = text->englishProduct ? cs::GameNames(summary) : cs::GameNames(summary, text->summary);
+    }
+    else {
+        r.help = cs::Help(i);
+    }
     r.restart = it.effect == cs::Effect::Restart && !(text && text->noRestartMark);
     r.relayout = it.effect == cs::Effect::Relayout;
     r.value = {&SettingGet, &SettingSet, &s};

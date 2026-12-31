@@ -71,6 +71,7 @@ const char *KeyNote(unsigned vk, unsigned mods, GameKeyNote gameNote)
         ours = &mt::kKeyNoteResolution;
     }
     if (ours) {
+        // Only the debug panel shows this, with a font that has no other letters: the English name.
         text = core::settings::GameNames(Tr(*ours));
         return text.c_str();
     }

@@ -1,6 +1,6 @@
 [English](../../README.md) | **繁體中文** | [简体中文](../zh-CN/README.md)
 
-> 這是英文版 README 的翻譯，內容以[英文版](../../README.md)為準。對應的英文版：Yongle 0.3.0。
+> 這是英文版 README 的翻譯，內容以[英文版](../../README.md)為準。對應的英文版：Yongle 0.4.0。
 >
 > Yongle 不支援任何中文版的 *Emperor: Rise of the Middle Kingdom*（中文名：《皇帝：龍之崛起》），需要搭配 GOG 英文版使用。我們正在規劃自己重新翻譯的中文化，目前還沒有確定的發布時間。如果你願意貢獻中文化，歡迎聯繫我們。
 
@@ -73,7 +73,7 @@ Yongle 用自己的 DirectDraw（透過 SDL3 使用 Direct3D 11 或 9）取代�
 
 ## 系統需求
 
-- **英文版**的 *Emperor: Rise of the Middle Kingdom*，版本 1.0.1.0。開發與測試用的是 **GOG 版**（`Emperor.exe` SHA256 `6373328bfc5c4886d9abc9544eb706e89e7d465b18176ea8205fe27aaee53c0e`）。GOG 只賣英文版。Yongle 不支援中文版。
+- **英文版**的 *Emperor: Rise of the Middle Kingdom*，版本 1.0.1.0。開發與測試用的是 **GOG 版**（`Emperor.exe` SHA256 `6373328bfc5c4886d9abc9544eb706e89e7d465b18176ea8205fe27aaee53c0e`）。GOG 只賣英文版。
 - 請使用沒有修改過的 `Emperor.exe`：被其他工具修改過的 exe（例如寬螢幕修正檔）可能無法使用，或造成問題。如果用的不是上面那個 `Emperor.exe`，Yongle 啟動時會在畫面上方顯示「Untested Emperor.exe」20 秒（見 [FAQ](FAQ.md#yongle-可以搭配哪些版本的-emperor)）。
 - Windows 10 或 11，以及支援 Direct3D 11 的顯示卡。
 

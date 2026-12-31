@@ -103,7 +103,7 @@ void Rows(std::vector<Row> &rows, const char *const *helpers)
     r.id = "credits";
     r.label = Tr(mt::kCreditsLabel);
     r.button = Tr(mt::kCreditsTitle);
-    r.help = core::settings::GameNames(Tr(mt::kCreditsTip));
+    r.help = core::settings::GameNames(mt::kCreditsTip);
     r.press = &Press;
     rows.push_back(std::move(r));
 }

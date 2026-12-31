@@ -38,6 +38,7 @@ char(__fastcall *o_MultiplayerStart)(void *, void *, int) = nullptr;
 // Inside the multiplayer start (a depth: it is not known to nest). A C++ exception of the game's unwinding through it
 // leaves this above 0, so the figures are only counted from then on: the original game's behavior.
 int g_multiplayerStart = 0;
+bool g_startHooked = false;
 bool g_installed = false;
 bool g_reclaim = false;
 const char *g_why = "not attached";
@@ -135,8 +136,9 @@ void Attach()
         return;
     }
     g_installed = true;
-    if (g_reclaim && (!Matches(kMultiplayerStart) ||
-                      !Install(kMultiplayerStart, &MultiplayerStart_detour, o_MultiplayerStart))) {
+    g_startHooked = g_reclaim && Matches(kMultiplayerStart) &&
+                    Install(kMultiplayerStart, &MultiplayerStart_detour, o_MultiplayerStart);
+    if (g_reclaim && !g_startHooked) {
         // Without it a multiplayer load could be freed on one computer only: the fix only counts everywhere.
         g_reclaim = false;
         g_why = "the multiplayer game's start could not be hooked";
@@ -152,6 +154,16 @@ bool Installed()
 bool Reclaims()
 {
     return g_reclaim && core::diag::Enabled(g_feature);
+}
+
+bool MayBeMultiplayer()
+{
+    return !g_startHooked || g_multiplayerStart > 0 || *kMultiplayer != 0;
+}
+
+void StartHookedForTest(bool hooked)
+{
+    g_startHooked = hooked;
 }
 
 const Detour *Detours(int *count)

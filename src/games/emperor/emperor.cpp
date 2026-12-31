@@ -76,6 +76,7 @@
 #include "games/emperor/autosave.h"
 #include "games/emperor/message_list.h"
 #include "games/emperor/mp_entry.h"
+#include "games/emperor/house_plots.h"
 #include "games/emperor/people_room.h"
 #include "games/emperor/notice.h"
 #include "games/emperor/options_entry.h"
@@ -685,6 +686,7 @@ extern "C" void emperor_attach(void)
     emperor::intro::Attach(); // 0.2.0: [ui] intro_movie (Emperor.ini is not changed)
     emperor::message_list::Attach(); // [gameplay] message_list_full: the oldest message removed when the list is full
     emperor::people_room::Attach();  // the held figure records freed when a city is loaded (after larger_tables)
+    emperor::house_plots::Attach();  // empty housing plots still plots after a load (asks people_room)
     emperor::preview_colors::Attach(); // [video] colorblind_mode
     // After every module that checks the first bytes of text_get_width or text_char_width (game_menu, notice,
     // options_window, message_box).

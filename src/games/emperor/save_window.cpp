@@ -81,14 +81,15 @@ constexpr DWORD kFileName = 0x10ddcd0;  // file_dialog_name (65 bytes)
 constexpr DWORD kLastName = 0x10ddc8c;  // current_save_name (68 bytes, up to file_dialog_name)
 const Var<char> kMode{0x10c6f88};      // file_dialog_mode: 0 save, 1 load, 2 delete
 const Var<int> kButton{0x10c6f60};     // button_param
-// The player's city: the one city of empire_cities whose byte +6 is 0, the city the game itself treats as the player's
-// after a load (the game marks it again after each load; a save read after another can be marked as another city, and
-// the game's own maps then show that city too). player_city_index 0x1312498 (0x130f960 + 0x2b38, read by
+// The player's city: the one city of empire_cities in use (+4 not 0) whose byte +6 is 0, the city the game itself treats
+// as the player's after a load (the game marks it again after each load; a save read after another can be marked as
+// another city, and the game's own maps then show that city too). A slot not in use can be all zeros, its +6 as well: an
+// empire of 21 cities has one. player_city_index 0x1312498 (0x130f960 + 0x2b38, read by
 // player_city_index_get 0x592360) is logged beside it, to compare. Not exactly one marked city: no city's name.
 const Var<int> kPlayerCity{0x1312498};
 constexpr DWORD kCities = 0xc07b80;
-constexpr int kCitySize = 0x3c00, kCityCount = 22, kCityPlayerAt = 6, kCityNameNumber = 7, kCityOwnName = 8,
-              kOwnNameSize = 32;
+constexpr int kCitySize = 0x3c00, kCityCount = 22, kCityUsedAt = 4, kCityPlayerAt = 6, kCityNameNumber = 7,
+              kCityOwnName = 8, kOwnNameSize = 32;
 constexpr size_t kNameBuffer = 65;
 
 // The letters the game's text box takes beyond ASCII (text_input_char 0x527d60), in the western code page.
@@ -121,12 +122,13 @@ std::string CityName()
 {
     int marked = -1, count = 0;
     for (int i = 0; i < kCityCount; ++i) {
-        if (At<unsigned char>(kCities + static_cast<DWORD>(i) * kCitySize)[kCityPlayerAt] == 0) {
+        const unsigned char *city = At<unsigned char>(kCities + static_cast<DWORD>(i) * kCitySize);
+        if (city[kCityUsedAt] != 0 && city[kCityPlayerAt] == 0) {
             marked = i;
             ++count;
         }
     }
-    core_log("save window: the player's city: marked (+6 = 0) %d (%d marked); player_city_index %d",
+    core_log("save window: the player's city: marked (in use, +6 = 0) %d (%d marked); player_city_index %d",
              count == 1 ? marked : -1, count, static_cast<int>(*kPlayerCity));
     if (count != 1) {
         return "";

@@ -17,7 +17,7 @@ constexpr size_t kLongestName = 24; // bytes: about the value's box
 
 std::string With(const core::lang::Str &text, const std::string &value)
 {
-    return core::lang::FormatPattern(core::settings::GameNames(core::lang::Tr(text)), value);
+    return core::lang::FormatPattern(core::settings::GameNames(text), value);
 }
 
 } // namespace

@@ -17,6 +17,10 @@
 #include <cstddef>
 #include <string>
 
+namespace core::lang {
+struct Str;
+}
+
 namespace core::settings {
 
 enum class Type {
@@ -70,6 +74,8 @@ int Register(const Item &item);
 int Find(const char *section, const char *key); // -1 when unknown
 int Count();
 const Item &Get(int index);
+// Item::maxNow of an item registered without it: its limit comes from a part that starts later (start-up).
+void SetMaxNow(int index, int (*maxNow)());
 
 // A setting that no longer exists (start-up, before Load). Load removes its lines from the file, each with the
 // description directly above it (core/settings/ini_text.h RemoveIniKeys), after keeping the file as it was in
@@ -167,6 +173,15 @@ void LastSaveResult(char *out, size_t size);
 // {native} (the game's own size, e.g. 1024x768), {smallest} (the smallest city screen), {a_mission} ("a mission", "an episode"); the registrations' labels and help get it already. For other texts for
 // players that both games share (core/options/option_text, core/options/menu_text).
 std::string GameNames(const char *text);
+
+// The same for one of those texts in the language now. {product} is the name as the language writes it (SetProductName)
+// where the text itself is translated; in one that is still English it stays the English name.
+std::string GameNames(const core::lang::Str &text);
+std::string GameNames(const char *shown, const char *english); // shown: what core::lang::Tr gave for english
+
+// The game's product as a text that can be translated, its English the product of core_game() (once at attach; it must
+// outlive the program's use of it). Without it {product} is always the English name.
+void SetProductName(const core::lang::Str &name);
 
 // A setting's name, help text and unit in the language now, for the windows drawn with the game's fonts (their keys:
 // setting.<section>.<key>.name, .help, .unit); "" when it has none. The debug panel shows the English (Get).

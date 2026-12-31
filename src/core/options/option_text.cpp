@@ -186,7 +186,7 @@ const Text kShared[] = {
                         "Options.",
      nullptr, 0, false, "Debug panel"},
     {"debug", "screenshot_key", "Saves the game's picture as a PNG file in the shots folder in {product}'s folder.",
-     nullptr, 0, false, "Save screenshot"},
+     nullptr, 0, false, "Save screenshot", true},
     {"debug", "report_key", "When something odd is on the screen: marks the log and saves the picture shown, for a "
                             "problem report.",
      nullptr, 0, false, "Save report screenshot"},

@@ -437,6 +437,7 @@ int Window::SliderMax(const Row &r) const
     int hi = r.max;
     if (r.maxNow) {
         hi = std::clamp(r.maxNow(), r.min, r.max);
+        hi = r.min + (hi - r.min) / std::max(1, r.step) * std::max(1, r.step); // whole steps: others are not stored
     }
     return hi;
 }

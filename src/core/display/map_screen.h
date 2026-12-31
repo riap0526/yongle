@@ -48,6 +48,7 @@ struct MapGame {
     using TopBar_fn = void (*)(int arg);                 // the game's own top bar piece (the unhooked function)
     using Box_fn = RECT (*)(int ddW, int ddH, int sidebarX, int mapW, int mapH);
     using Row_fn = int (*)();
+    using Area_fn = SIZE (*)(int screenW, int screenH);
     using Empty_fn = void (*)(int mapW, int mapH, int sidebarX, int *gx, int *gy);
 
     MapGame(const char *logPrefix, core::diag::Feature *feature, const char *phaseName,
@@ -58,14 +59,15 @@ struct MapGame {
             core::site::Var<int> mapW, core::site::Var<int> mapH, core::site::Var<int> mapNumber, int topBarH,
             Row_fn areaTop, int scrollSlack, Allowed_fn takeOver, Allowed_fn cityBackground, DrawMap_fn drawMap,
             TopBar_fn topBar, Box_fn gameBox,
-            Empty_fn emptyPoint)
+            Empty_fn emptyPoint, SIZE mapSize, Area_fn mapArea)
         : logPrefix(logPrefix), feature(feature), phaseName(phaseName), drawBuffer(drawBuffer), pitch(pitch),
           ddWidth(ddWidth), ddHeight(ddHeight), clipBottom(clipBottom), redraw(redraw), sidebarX(sidebarX),
           mouseX(mouseX), mouseY(mouseY),
           originX(originX), originY(originY), scrollX(scrollX), scrollY(scrollY), mapW(mapW), mapH(mapH),
           mapNumber(mapNumber), topBarH(topBarH), areaTop(areaTop), scrollSlack(scrollSlack),
           takeOver(takeOver), cityBackground(cityBackground),
-          drawMap(drawMap), topBar(topBar), gameBox(gameBox), emptyPoint(emptyPoint)
+          drawMap(drawMap), topBar(topBar), gameBox(gameBox), emptyPoint(emptyPoint), mapSize(mapSize),
+          mapArea(mapArea)
     {
     }
 
@@ -95,6 +97,8 @@ struct MapGame {
     TopBar_fn topBar;          // the game's top bar piece, called later on the screen
     Box_fn gameBox;            // where the game draws its map on the screen (shown as drawn when the state is odd)
     Empty_fn emptyPoint;       // a point of the game's map coordinates where nothing is (the mouse beside the map)
+    SIZE mapSize;              // every map picture of the game has this size (for FitPercent before one is loaded)
+    Area_fn mapArea;           // the map area at a size of the game (left of the sidebar, below the top bar)
 };
 
 // At attach, before any other call (the strings and functions must live as long as the DLL).
@@ -125,7 +129,8 @@ bool Shown();
 int ShownTop();
 
 // Settings: the choices and labels (the game layer registers the items with its own texts) and their apply
-// functions (core::settings::OnChange); FitPercent ends the scale slider at what fits now.
+// functions (core::settings::OnChange); FitPercent ends the scale slider at what fits at the city's size now: as the
+// map was last shown at it, or worked out from the maps' size before that.
 extern const char *const kModes[3];
 extern const char *const kModeLabels[2];
 constexpr int kModeChoices = 2; // "original" is valid only for the offline tests

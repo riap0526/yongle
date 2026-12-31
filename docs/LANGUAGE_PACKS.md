@@ -169,8 +169,8 @@ large = fonts/large.otf
 - The game draws the letters A to Z, numbers and common signs with its own fonts. All other characters use the fonts in the pack.
 - If one of the fonts is missing or can't be used, the game doesn't use the pack at all. To see which font it is and why, open `ddraw_proxy.log` (in the game's folder, or in `Documents\My Games\Yongle` if the game is in a folder that programs can't write to) in Notepad, press Ctrl+F and search for `language font:`. The newest lines are at the end of the file.
 - If a character is missing from a font, the game draws an empty box instead.
-- In a pack with fonts, save every text file as UTF-8. If your pack has translated copies of the game's own files, such as `EmperorText.eng`, the text in them has to be UTF-8 too. (In packs without fonts, such copies are saved as Windows-1252. `common.txt` and `game.txt` are always UTF-8.)
-- Please only use fonts whose license allows you to share them, for example fonts under the SIL Open Font License, and put the license in the `fonts` folder too. If you make a font file smaller by taking characters out, check what the license says about changed fonts. Some licenses ask you to give the font another name.
+- In a pack with fonts, save every text file as UTF-8. If your pack has translated copies of the game's own files, such as `EmperorText.eng`, the text in them also has to be UTF-8. (In packs without fonts, such copies are saved as Windows-1252. `common.txt` and `game.txt` are always UTF-8.)
+- Please only use fonts whose license allows you to share them, for example fonts under the SIL Open Font License, and put the license in the `fonts` folder. If you make a font file smaller by taking characters out, check what the license says about changed fonts. Some licenses ask you to give the font another name.
 
 Players can use a Windows input method, for example a Chinese one, when they name a save or look for one, but not yet when they type a new player's name (see the [FAQ](FAQ.md#can-i-type-chinese-in-the-game)). They only see the characters if a language pack has a font with them; otherwise, they see empty boxes. The game's own list of player names is separate: your pack can translate it.
 
@@ -215,7 +215,7 @@ Some characters in these files have a special meaning. Leave them in your transl
 
 - **`&amp;`** is the sign `&`, and **`&lt;`** is the sign `<`.
 - **`@P` and `@L`** in a message start a new paragraph and a new line. Also keep other codes with `@` and a capital letter, such as `@H` or `@G108`.
-- **`@` with a number** makes a link to another message, for example `@101tower~`. Translate the word, and keep the `@101` before it, and the `~` after it if there is one. Some links have `&amp;` in place of a space, for example `@8market&amp;square`. If your words for such a link have a space, write `&amp;` there too.
+- **`@` with a number** makes a link to another message, for example `@101tower~`. Translate the word, and keep the `@101` before it, and the `~` after it if there is one. Some links have `&amp;` in place of a space, for example `@8market&amp;square`. If your words for such a link have a space, also write `&amp;` there.
 
 ## Before you share it
 

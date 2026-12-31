@@ -26,6 +26,7 @@ struct Text {
     int choiceCount;
     bool noRestartMark = false;  // a restart item that needs no mark (it only ever acts at start-up)
     const char *label = nullptr; // the row's name (nullptr: the registry's); section "game": the game's own options
+    bool englishProduct = false; // {product} in the summary names a folder: English in every language
 };
 
 // The game layer's own table (searched before the shared one); nullptr / 0: none.

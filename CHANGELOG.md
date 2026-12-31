@@ -2,7 +2,7 @@
 
 All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on the [Releases](https://github.com/riap0526/yongle/releases) page. To upgrade, replace `ddraw.dll` and `ddraw.syms` in the game folder and keep your `emperor_engine.ini`: new settings take their defaults when they are missing (from 0.2.0 on, the file's descriptions are also brought up to date at the first start, with your values kept).
 
-## Unreleased
+## 0.4.0 (2027-01-01)
 
 ### Added
 
@@ -15,10 +15,10 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - **Autosave settings: how often and how many.** Options > General has two new autosave settings: save the city every 1, 2, 3, 6 or 12 months, and keep 2 to 10 autosaves. They are numbered, and _1 is always the newest. The save at the start of a mission keeps older copies too, as -old1 and -old2.
 - **Replay map tells you when a mission can't be replayed.** Saved games from other players often need a campaign or city map you don't have. The game now says what is missing and leaves your city open, instead of starting an empty city.
 - **You can now set a larger display scale.** The most is 150 % on a 1920×1080 screen (was 140 %), 200 % on 2560×1440 (was 185 %) and 300 % on 3840×2160 (was 250 %). The game can also run at 1280×720. From 720 to 767 pixels high, the sidebar's box with the minimap and the messages is a little shorter.
-- **Language packs: play in another language and switch without restarting the game.** Put a pack in the `languages` folder next to the game and choose the language in Options > General > General. When you close the window, all text changes, including Yongle's own. Text that a pack doesn't translate stays in English. No language pack is included yet.
+- **Language packs: play in another language and switch without restarting the game.** Put a pack in the `languages` folder next to the game and choose the language in Options > General > General. When you close the window, all text changes, including Yongle's own. Text that a pack doesn't translate stays in English. No language pack is included yet. (part of [Pericles #2](https://github.com/riap0526/pericles/issues/2) by [Travahar](https://github.com/Travahar))
 - **You can make your own language pack: there is a guide, and Yongle checks the pack for you.** Its report lists the lines that are missing, wrong, out of date or too long. It also gives you files with every line of Yongle's own text in English, for you to fill in. See [Making a language pack](docs/LANGUAGE_PACKS.md).
 - **A Credits button shows who translated your language packs, reported bugs or suggested improvements.** It is in Options > General.
-- **You can close the empire map with a right-click.** Right-click the background around the map to go back to your city, even if a city is selected. On the map itself, a right-click first deselects the selected city, as before; if no city is selected, it closes the map.
+- **You can close the empire map with a right-click.** Right-click the background around the map to go back to your city, even if a city is selected. On the map itself, a right-click first deselects the selected city, as before; if no city is selected, it closes the map. ([Pericles #1](https://github.com/riap0526/pericles/issues/1) by [Travahar](https://github.com/Travahar))
 
 ### Changed
 
@@ -33,6 +33,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - With the city zoomed out, a selection frame that reached the right or bottom part of the view selected no soldiers; those selected before walked there instead. Now it works.
 - In windowed mode, the game could open where you couldn't see it, for example after you unplugged a monitor. The window now opens in the center of the screen instead.
 - In windowed mode, the window's position wasn't remembered on a monitor to the left of or above your main one. Now it is.
+- The sliders for display scale, starting city zoom and empire map scale went up to values that did nothing. Each now stops at the highest value that makes a difference.
 - If you last played the original game in its own window mode, the game ran at 640×480 the first time you used Yongle. It now uses your resolution setting.
 - If the environment variable SDL_VIDEODRIVER was set in Windows, the game could start without a picture. Yongle now ignores that variable.
 - Your settings could be lost if another program had the settings file open when the game started. Yongle now leaves the file alone, uses the default settings and tells you.
@@ -42,6 +43,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 ### Original game bug fixes
 
 - Loading a save could make the game use another city as yours. This is fixed, but saves made after it happened stay wrong.
+- Empty housing plots looked like small houses after you loaded a save. They now look empty, but plots saved again with that picture keep it until someone moves in.
 - Replaying a mission set in an earlier mission's city could bring back the city from the end of the mission, not the start.
 - When your city for a later mission was missing or couldn't be saved, no message appeared. A message now explains what to do.
 - If another program had your city's file open, the next mission in that city didn't start. The game now retries for about a second.
@@ -53,7 +55,7 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - Loading a `.sav` while another program was using it could empty your city. If it can't be opened, your city stays as it was.
 - Loading a damaged `.sav` could crash the game. A message now says it's damaged, and the city you were playing stays open.
 - Over time, fewer people could be out in your city at once. Loading a city now brings the lost room back.
-- Some animations could freeze if you started the game after Windows had run for about 25 days without a restart. They now play normally.
+- Some animations could freeze if you started the game after Windows had run for about 25 days without a restart. They now play normally. ([Pericles #8](https://github.com/riap0526/pericles/issues/8) by [Remilia-D](https://github.com/Remilia-D))
 - Closing the window while a message box was open left the game running in the background. The game now closes the box and exits.
 - Saves whose names had letters Windows wasn't set up for, such as Chinese, couldn't be opened. You can now load, export and delete them.
 
@@ -63,10 +65,8 @@ All notable changes to Yongle. Downloads, with the SHA256 of each zip, are on th
 - Your `.sav` files still open. When you save under the name of one, the old file goes to the Recycle Bin.
 - If your display scale was set higher than your screen allowed, the game used the largest scale that fit. The largest scale that fits is now higher, so everything may look a little larger. For example, on a 2560×1440 screen, a setting of 200 % gave you 185 % before and now gives you 200 %. To keep the old size, set it to 185 %. Auto does not change. If you set a fixed resolution less than 768 pixels high, the game raised the height to 768 before. Now it only raises heights below 720, to 720. For example, 1280×720 ran at 1280×768 before and now runs at 1280×720.
 - A shortcut that starts the game with one of your saves (`Emperor.exe /sg=Save\...\name.sav`) still works. When you save under that name, the old `.sav` goes to the Recycle Bin, and the shortcut then opens the new `.svx` instead. If the shortcut names the `.sav` and both files are there, Yongle opens the newer one. A shortcut can also name the `.svx` file itself.
-- New setting: `save_window_sort` in `[ui]`. It takes its default when it is missing; no setting was renamed.
-- New setting: `language` in `[ui]`. It takes its default when it is missing; no setting was renamed.
-- New settings: `autosave_interval` and `autosave_count` in `[gameplay]`. They take their defaults when they are missing; no setting was renamed.
 - The regular autosaves now have numbered names (`autosave_history_1.svx`, `_2` and so on, the newest first) instead of one file for each half of the year. Without Yongle, the game writes its own names again. If one of your own saves has a name like these, such as `autosave_history_5` (or `autosave_5`, the name outside a campaign), rename it before you play with this version. Yongle can't tell it from an autosave and will delete it, sometimes at the first autosave, without using the Recycle Bin.
+- New settings: `language` and `save_window_sort` in `[ui]`; `autosave_interval` and `autosave_count` in `[gameplay]`. They take their defaults when they are missing; no setting was renamed.
 
 ## 0.3.0 (2026-12-04)
 

@@ -5,7 +5,7 @@
 # The public name and version: shown in the log, the panel and the DLL's properties (version.rc.in). Test builds
 # carry a suffix (e.g. "-dev") so their logs are not taken for a release; empty for a release.
 set(GAME_PROJECT emperor_engine)
-set(GAME_VERSION 0.3.0)
+set(GAME_VERSION 0.4.0)
 set(GAME_VERSION_SUFFIX "")
 set(GAME_PRODUCT "Yongle")
 set(GAME_DESCRIPTION "Yongle: modern display and quality-of-life layer for Emperor: Rise of the Middle Kingdom")
@@ -36,6 +36,7 @@ set(GAME_SOURCES
     src/games/emperor/options_original.cpp
     src/games/emperor/message_list.cpp
     src/games/emperor/people_room.cpp
+    src/games/emperor/house_plots.cpp
     src/games/emperor/autosave.cpp
     src/games/emperor/save_at.cpp
     src/games/emperor/uptime.cpp
@@ -172,7 +173,7 @@ macro(game_add_tests)
         src/core/sound/ambient_rate.cpp src/core/sound/layer1.cpp
         src/games/emperor/intro.cpp src/core/settings/intro_movie.cpp src/games/emperor/smoke.cpp
         src/games/emperor/message_list.cpp src/core/sim/message_list.cpp
-        src/games/emperor/people_room.cpp src/core/sim/people_room.cpp
+        src/games/emperor/people_room.cpp src/games/emperor/house_plots.cpp src/core/sim/people_room.cpp
         src/games/emperor/autosave.cpp src/games/emperor/save_at.cpp src/games/emperor/deterministic.cpp
         src/games/emperor/deterministic_trace.cpp src/games/emperor/uptime.cpp src/games/emperor/box_close.cpp src/core/ui/box_close.cpp
         src/games/emperor/larger_tables.cpp src/games/emperor/save_svx.cpp src/core/save/svx.cpp src/core/save/svx_files.cpp

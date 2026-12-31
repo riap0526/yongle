@@ -10,6 +10,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -439,7 +440,7 @@ const char *MovedValue(const char *section, const char *key, const char *value)
 // {native} (the game's own size, e.g. 1024x768), {smallest} (the smallest city screen, e.g. 1024x720) and {a_mission} (as
 // the game calls it: "a mission", "an episode"). The registrations keep plain literals with these words, so the shared
 // texts read right for every game and the text check still reads them.
-std::string GameText(const char *text)
+std::string GameText(const char *text, const char *product = core_game()->product)
 {
     std::string s = text ? text : "";
     const core_game_info *game = core_game();
@@ -448,7 +449,7 @@ std::string GameText(const char *text)
     std::snprintf(smallest, sizeof(smallest), "%dx%d", game->native_width, core_game_min_height());
     const struct {
         const char *word, *value;
-    } words[] = {{"{product}", game->product}, {"{ini}", game->ini_file_utf8}, {"{native}", native},
+    } words[] = {{"{product}", product}, {"{ini}", game->ini_file_utf8}, {"{native}", native},
                  {"{smallest}", smallest}, {"{a_mission}", game->a_mission ? game->a_mission : "a mission"}};
     for (const auto &w : words) {
         for (size_t at = s.find(w.word); at != std::string::npos; at = s.find(w.word, at + std::strlen(w.value))) {
@@ -458,7 +459,8 @@ std::string GameText(const char *text)
     return s;
 }
 
-// The names are filled in after the translation was chosen: its fingerprint is of the text as registered.
+// The names are filled in after the translation was chosen: its fingerprint is of the text as registered. The product
+// keeps its English name here: a registered text that has it speaks of the folder, whose name is the same everywhere.
 std::string Shown(int index, const char *part, const char *english)
 {
     if (!english) {
@@ -469,11 +471,29 @@ std::string Shown(int index, const char *part, const char *english)
     return GameText(core::lang::Tr(core::lang::Str(key.c_str(), english)));
 }
 
+std::atomic<const core::lang::Str *> g_productName{nullptr};
+
 } // namespace
 
 std::string GameNames(const char *text)
 {
     return GameText(text);
+}
+
+std::string GameNames(const char *shown, const char *english)
+{
+    const core::lang::Str *name = g_productName.load(std::memory_order_acquire);
+    return name && std::strcmp(shown, english) != 0 ? GameText(shown, core::lang::Tr(*name)) : GameText(shown);
+}
+
+std::string GameNames(const core::lang::Str &text)
+{
+    return GameNames(core::lang::Tr(text), text.english);
+}
+
+void SetProductName(const core::lang::Str &name)
+{
+    g_productName.store(&name, std::memory_order_release);
 }
 
 std::string Label(int index)
@@ -534,6 +554,13 @@ int Count()
 const Item &Get(int index)
 {
     return g_items[index].item;
+}
+
+void SetMaxNow(int index, int (*maxNow)())
+{
+    if (index >= 0 && index < g_count) {
+        g_items[index].item.maxNow = maxNow;
+    }
 }
 
 void OnChange(int index, Apply apply)

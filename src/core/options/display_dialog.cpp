@@ -16,6 +16,7 @@
 
 namespace core::options::display_dialog {
 
+using core::display::MaxScale;
 using core::lang::Format;
 using core::lang::Str;
 using core::lang::Tr;
@@ -323,17 +324,6 @@ void OnLoop()
     }
     g_session.open = false;
     PutBack("closed without OK");
-}
-
-int MaxScale(int nativeW, int nativeH, int minW, int minH)
-{
-    for (int s = 300; s > 100; s -= 5) {
-        if (!core::display::ChooseLogicalSize(nativeW, nativeH, CORE_RESOLUTION_SCALED, 0, 0, s, minW, minH)
-                 .limited) {
-            return s;
-        }
-    }
-    return 100;
 }
 
 int StepScale(int current, int dir, int nativeW, int nativeH, int minW, int minH)

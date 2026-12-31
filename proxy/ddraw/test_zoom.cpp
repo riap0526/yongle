@@ -46,9 +46,13 @@ void Zoom(int percent)
 } // namespace core::ui::notice
 namespace core::settings {
 Apply g_apply[4] = {};
+int (*g_maxNow[4])() = {}; // what the settings' sliders ask
 int g_items = 0;
-int Register(const Item &)
+int Register(const Item &item)
 {
+    if (g_items < 4) {
+        g_maxNow[g_items] = item.maxNow;
+    }
     return g_items++;
 }
 void OnChange(int index, Apply apply)
@@ -277,7 +281,9 @@ void WheelAndButton()
 {
     Rest();
     zoom::Install(kZoom);
+    Check(core::settings::g_maxNow[0]() == 150, "before any map: the slider ends at the cap (150)");
     Layout();
+    Check(core::settings::g_maxNow[0]() == 150, "a large map: at the cap");
     Check(Wheel(60) && zoom::Percent() == 100 && !zoom::CameraMoving(), "half a notch (a fine wheel): taken, nothing yet");
     Check(Wheel(-60), "half a notch the other way: taken ...");
     zoom::CameraStep();
@@ -327,6 +333,7 @@ void MapLimit()
     Check(g_relayouts == relayouts + 1 && g_clamps == clamps + 1 && zoom::Percent() == Expected(150) &&
               zoom::Percent() < 150 && cd::ViewFitsMap(M(kCols), M(kRows), 60, 100, 93),
           "another map: laid out again (and clamped) at once, capped by the map, the view inside it");
+    Check(core::settings::g_maxNow[0]() == Expected(150), "... and the slider ends at the map's limit");
     zoom::OnViewClamp();
     Check(g_relayouts == relayouts + 1, "the same map again: not laid out again");
     core::settings::g_apply[0](0, "100", false);
@@ -383,6 +390,15 @@ void OwnLayout()
     }
     Check(zoom::Percent() == 100 && g_relayouts == relayouts + 1,
           "the game's own layout with 150% asked: laid out once for the new map, not again on every frame");
+    g_ownLayout = false;
+    g_mapCols = 60; // a small map, then the city left: its limit does not stay
+    g_mapRows = 100;
+    g_clampRows = 93;
+    Layout();
+    Check(core::settings::g_maxNow[0]() == Expected(150) && Expected(150) < 150, "a small map: the slider at its limit");
+    g_ownLayout = true;
+    Layout();
+    Check(core::settings::g_maxNow[0]() == 150, "the city left (the game's own layout): the cap (150) again");
     g_ownLayout = false;
 }
 

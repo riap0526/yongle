@@ -65,6 +65,16 @@ LogicalSize ChooseLogicalSize(int native_w, int native_h, core_resolution_kind k
     return r;
 }
 
+int MaxScale(int native_w, int native_h, int min_w, int min_h)
+{
+    for (int s = kMaxScale; s > kMinScale; s -= kStep) {
+        if (!ChooseLogicalSize(native_w, native_h, CORE_RESOLUTION_SCALED, 0, 0, s, min_w, min_h).limited) {
+            return s;
+        }
+    }
+    return kMinScale;
+}
+
 void DescribeSetting(core_resolution_kind kind, int fixed_w, int fixed_h, int scale_percent, char *out, int size)
 {
     if (kind == CORE_RESOLUTION_FIXED) {

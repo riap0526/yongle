@@ -1305,6 +1305,11 @@ bool ReadInterfaceEntry(int entry, int w, int h, std::vector<unsigned short> *px
     return ReadEntry(entry, w, h, px);
 }
 
+SIZE MapArea(int screenW, int screenH)
+{
+    return SIZE{screenW - kSidebarWidth, screenH - kTopBar};
+}
+
 void DrawSidebarFiller(bool city)
 {
     const int w = *kScreenWidth, h = *kScreenHeight;

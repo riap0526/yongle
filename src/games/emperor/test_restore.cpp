@@ -46,6 +46,7 @@
 #include "games/emperor/options_original.h"
 #include "games/emperor/options_text.h"
 #include "games/emperor/options_window.h"
+#include "games/emperor/house_plots.h"
 #include "games/emperor/people_room.h"
 #include "games/emperor/player_city.h"
 #include "games/emperor/resolution.h"
@@ -77,11 +78,13 @@
 #include <mmsystem.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -2463,6 +2466,54 @@ void ChinaMap()
     Check(g_map.mouseX == 100, "fault: the real mouse from then on");
 }
 
+// Where the Empire map's scale slider ends (core/display/map_screen FitPercent): worked out from the city's size
+// before a map was shown, the same as the map then shown at it, and followed when the resolution changes.
+void MapScaleLimit()
+{
+    namespace ms = core::display::map_screen;
+    namespace sw = core::display::resolution;
+    core_config c = Config1920();
+    c.resolution = CORE_RESOLUTION_SCALED;
+    c.scale_percent = 100;
+    At<int>(aScreenW) = 1024; // the main menu: the game's own frame
+    At<int>(aScreenH) = 768;
+    emperor::resolution::InstalledForTest(&c);
+    emperor::china_map::SetModeForTest(0, 0);
+    // The framed map is 880 x 778; the area 2334 x 1400 at 2560x1440, 1694 x 1040 at 1920x1080.
+    Check(ms::FitPercent() == 179, "the main menu, no map yet, 2560x1440: up to what fits there (179%)");
+    c.scale_percent = 200;
+    sw::SettingsChanged(&c);
+    Check(ms::FitPercent() < 100, "display scale 200% (1280x768 here): nothing larger than its own size fits");
+    c.resolution = CORE_RESOLUTION_FIXED; // 1920x1080
+    sw::SettingsChanged(&c);
+    Check(ms::FitPercent() == 133, "1920x1080: 133%");
+    c.resolution_w = 1280;
+    c.resolution_h = 1024;
+    sw::SettingsChanged(&c);
+    Check(ms::FitPercent() == 119, "1280x1024, where the width decides: 119%");
+    c.resolution_w = 1920; // chosen below
+    c.resolution_h = 1080;
+    c.resolution = CORE_RESOLUTION_SCALED;
+    c.scale_percent = 100;
+    sw::SettingsChanged(&c);
+
+    Thunk(0x5b9c40, reinterpret_cast<void *>(&FakeMapDraw));
+    Thunk(0x5b6480, reinterpret_cast<void *>(&FakeTopBar));
+    g_topBarHook = MapDetour<MapTop_fn>("top_bar_piece_and_popup");
+    auto draw = MapDetour<MapVoid_fn>("china_map_draw");
+    MapScreen(2560, 1440, 2334);
+    draw();
+    Check(ms::Shown() && ms::FitPercent() == 179, "the map shown at 2560x1440: the same 179%");
+    c.resolution = CORE_RESOLUTION_FIXED;
+    sw::SettingsChanged(&c);
+    Check(ms::FitPercent() == 133, "then 1920x1080 chosen: 133%, not the last map's 179%");
+    MapScreen(1920, 1080, 1694);
+    draw();
+    Check(ms::FitPercent() == 133, "the map shown at 1920x1080: the same 133%");
+    sw::ToGameSize("the test");
+    Check(ms::FitPercent() == 90, "back at the game's own 1024x768: the map does not fit larger");
+}
+
 // The China map's right click back to the city (core/ui/map_right_click): the real detour of input_update_mouse and the
 // real layout of the map (proxy/ddraw/map_right_click_cases.h).
 const map_click::Host kMapClickHost{
@@ -4489,6 +4540,205 @@ void PeopleRoomFault()
     Check(g_figuresR[5][0x16] == 2, "after the fault: nothing freed, the game's own rebuild");
 }
 
+// --- Housing plots after a load (games/emperor/house_plots): the building list's vector (begin and end at 0x8c7634 + 4,
+// + 8) points at buildings of our own. The game's redraw 0x4bc220 is a fake that does what the game's does to a common
+// house without residents (0x519060): kind 3, level 0, drawn with the first house's group 0x471.
+constexpr DWORD aBuildingListP = 0x8c7634, fRedrawP = 0x4bc220, fDrawP = 0x4b72b0;
+constexpr int kBuildingBytesP = 0x140;
+std::vector<BYTE *> g_buildingsP;
+std::vector<DWORD> g_listP;
+BYTE *g_buildingPageP = nullptr; // a page a building, so one of them can be made read-only
+std::map<int, std::array<int, 7>> g_drawnP; // a building's number: what it was last drawn with
+int g_redrawsP = 0;
+// The redraw removes plot 3 and people are in plot 4 after it (the game does neither; the fix must not count on it).
+bool g_removesP = false;
+int g_plagueP = 0; // the building with the plague's mark
+
+short &WordP(int n, int at)
+{
+    return *reinterpret_cast<short *>(g_buildingsP[n] + at);
+}
+
+void __cdecl FakeDrawP(int n, int x, int y, int w, int h, int image, int terrain, int one)
+{
+    g_drawnP[n] = {x, y, w, h, image, terrain, one};
+}
+
+void __cdecl FakeRedrawP()
+{
+    ++g_redrawsP;
+    for (int n = 1; n < static_cast<int>(g_buildingsP.size()); ++n) {
+        const BYTE state = g_buildingsP[n][4];
+        const short kind = WordP(n, 0x14);
+        if ((state != 1 && state != 3) || kind < 2 || kind > 10) {
+            continue;
+        }
+        if (n == g_plagueP) { // the game's other way: the kind stays, the first house's picture
+            FakeDrawP(n, WordP(n, 0xa), WordP(n, 0xc), 2, 2, 0x471, 8, 1);
+        }
+        else if (WordP(n, 0x20) == 0) {
+            WordP(n, 0x14) = 3;
+            WordP(n, 0x16) = 0;
+            FakeDrawP(n, WordP(n, 0xa), WordP(n, 0xc), 2, 2, 0x471, 8, 1);
+        }
+        else {
+            FakeDrawP(n, WordP(n, 0xa), WordP(n, 0xc), 2, 2, 0x471 + kind, 8, 1);
+        }
+    }
+    if (g_removesP) {
+        g_buildingsP[3][4] = 2;
+        WordP(4, 0x20) = 5;
+    }
+}
+
+// 1 a house of kind 5 with 9 people; 2 one its people left (kind 3); 3, 4 and 7 plots; 5 a plot being removed (state
+// 2); 6 a road (kind 40); 8 a plot people have just moved into; 9 an estate's plot (kind 11); 10 a plot whose own
+// number is not its place in the list.
+void SetupPlotsP()
+{
+    if (!g_buildingPageP) {
+        g_buildingPageP = static_cast<BYTE *>(VirtualAlloc(nullptr, 11 * 0x1000, MEM_COMMIT | MEM_RESERVE,
+                                                           PAGE_READWRITE));
+    }
+    std::memset(g_buildingPageP, 0, 11 * 0x1000);
+    g_buildingsP.assign(11, nullptr);
+    g_listP.assign(11, 0);
+    const short kinds[11] = {0, 5, 3, 2, 2, 2, 40, 2, 2, 11, 2}, people[11] = {0, 9, 0, 0, 0, 0, 0, 0, 4, 0, 0};
+    for (int n = 0; n < 11; ++n) {
+        BYTE *b = g_buildingPageP + n * 0x1000;
+        g_buildingsP[n] = b;
+        g_listP[n] = reinterpret_cast<DWORD>(b);
+        b[4] = n == 5 ? 2 : n == 7 ? 3 : 1;
+        b[7] = 2;
+        WordP(n, 0xa) = static_cast<short>(10 + n);
+        WordP(n, 0xc) = static_cast<short>(50 + n);
+        WordP(n, 0x14) = kinds[n];
+        WordP(n, 0x20) = people[n];
+        *reinterpret_cast<int *>(b + 0xb4) = n == 10 ? 77 : n;
+    }
+    At<DWORD>(aBuildingListP + 4) = reinterpret_cast<DWORD>(g_listP.data());
+    At<DWORD>(aBuildingListP + 8) = reinterpret_cast<DWORD>(g_listP.data() + g_listP.size());
+    At<int>(aMultiplayer) = 0;
+    g_drawnP.clear();
+    g_redrawsP = 0;
+    g_removesP = false;
+    g_plagueP = 0;
+    Thunk(fRedrawP, reinterpret_cast<const void *>(&FakeRedrawP));
+    Thunk(fDrawP, reinterpret_cast<const void *>(&FakeDrawP));
+    Thunk(0x408170, reinterpret_cast<const void *>(&FakeImageGetId)); // image id = group
+}
+
+void RedrawP()
+{
+    int n;
+    reinterpret_cast<void(__cdecl *)()>(emperor::house_plots::Detours(&n)[0].detour)();
+}
+
+char __fastcall FakeMultiplayerStartP(void *, void *, int)
+{
+    RedrawP();
+    return 1;
+}
+
+bool HutP(int n)
+{
+    return WordP(n, 0x14) == 3 && g_drawnP[n][4] == 0x471;
+}
+
+void HousePlots()
+{
+    emperor::people_room::StartHookedForTest(true);
+    SetupPlotsP();
+    const std::vector<BYTE> before(g_buildingPageP, g_buildingPageP + 11 * 0x1000);
+    RedrawP();
+    Check(g_redrawsP == 1, "house plots: the game's redraw ran once");
+    Check(WordP(3, 0x14) == 2 && WordP(4, 0x14) == 2 && WordP(7, 0x14) == 2, "house plots: the plots are plots");
+    Check(g_drawnP[3] == std::array<int, 7>{13, 53, 2, 2, 0x47a, 8, 1} &&
+              g_drawnP[7] == std::array<int, 7>{17, 57, 2, 2, 0x47a, 8, 1},
+          "house plots: drawn as the game draws a plot when it is placed");
+    Check(std::memcmp(before.data() + 3 * 0x1000, g_buildingsP[3], 0x1000) == 0,
+          "house plots: nothing else of a plot changed");
+    Check(HutP(2), "house plots: a house its people left stays the empty house the game makes of it");
+    Check(WordP(1, 0x14) == 5 && g_drawnP[1][4] == 0x476 && WordP(8, 0x14) == 2 && g_drawnP[8][4] == 0x473,
+          "house plots: houses with people as the game drew them");
+    Check(WordP(5, 0x14) == 2 && WordP(9, 0x14) == 11 && !g_drawnP.count(5) && !g_drawnP.count(6) &&
+              !g_drawnP.count(9),
+          "house plots: a plot being removed, a road and an estate's plot not touched");
+    Check(HutP(10), "house plots: a building whose number is not its place in the list: as the game drew it");
+    RedrawP();
+    Check(WordP(3, 0x14) == 2 && g_drawnP[3][4] == 0x47a, "house plots: a second load the same");
+
+    SetupPlotsP();
+    g_removesP = true;
+    RedrawP();
+    Check(HutP(3) && HutP(4) && WordP(7, 0x14) == 2,
+          "house plots: one the redraw removed and one with people after it are left alone");
+
+    SetupPlotsP();
+    At<int>(aMultiplayer) = 3;
+    RedrawP();
+    Check(HutP(3) && HutP(4), "house plots: a multiplayer game: the original's");
+    // inside the multiplayer game's start, which has cleared the flags
+    SetupPlotsP();
+    Thunk(fMultiplayerStartR, reinterpret_cast<const void *>(&FakeMultiplayerStartP));
+    int n;
+    const Start_fnR start = reinterpret_cast<Start_fnR>(emperor::people_room::Detours(&n)[1].detour);
+    start(reinterpret_cast<void *>(0x10bc348 + g_imageShift), nullptr, 7);
+    Check(g_redrawsP == 1 && HutP(3) && HutP(4), "house plots: a load inside the multiplayer start: the original's");
+    SetupPlotsP();
+    RedrawP();
+    Check(WordP(3, 0x14) == 2, "house plots: after the multiplayer start: plots again");
+    SetupPlotsP();
+    g_plagueP = 3;
+    RedrawP();
+    Check(WordP(3, 0x14) == 2 && g_drawnP[3][4] == 0x471 && WordP(4, 0x14) == 2 && g_drawnP[4][4] == 0x47a,
+          "house plots: one with the plague's mark as the game drew it");
+    At<int>(aMultiplayer) = 0;
+    emperor::people_room::StartHookedForTest(false);
+    SetupPlotsP();
+    RedrawP();
+    Check(HutP(3) && HutP(4), "house plots: cannot tell whether it is a multiplayer game: the original's");
+    emperor::people_room::StartHookedForTest(true);
+
+    At<DWORD>(aBuildingListP + 4) = 0;
+    At<DWORD>(aBuildingListP + 8) = 0;
+    g_buildingsP.resize(1);
+    RedrawP();
+    Check(g_redrawsP == 2, "house plots: no list yet: only the game's redraw");
+    SetupPlotsP();
+    RedrawP();
+    Check(WordP(3, 0x14) == 2, "house plots: still on");
+}
+
+void __cdecl FaultingDrawP(int n, int x, int y, int w, int h, int image, int terrain, int one)
+{
+    if (n == 4 && image == 0x47a) {
+        *reinterpret_cast<volatile int *>(4) = 1;
+    }
+    FakeDrawP(n, x, y, w, h, image, terrain, one);
+}
+
+void HousePlotsFault()
+{
+    emperor::people_room::StartHookedForTest(true);
+    SetupPlotsP();
+    Thunk(fDrawP, reinterpret_cast<const void *>(&FaultingDrawP));
+    RedrawP();
+    Check(WordP(3, 0x14) == 2 && HutP(4) && HutP(7), "a fault at the second plot: it and the rest as the game drew them");
+    SetupPlotsP();
+    RedrawP();
+    Check(g_redrawsP == 1 && HutP(3) && HutP(4) && HutP(7), "after the fault: the game's own redraw");
+}
+
+void HousePlotsNoteFault()
+{
+    emperor::people_room::StartHookedForTest(true);
+    SetupPlotsP();
+    g_listP[6] = 8; // not a building: reading it faults
+    RedrawP();
+    Check(g_redrawsP == 1 && HutP(3) && HutP(4), "a fault before the redraw: the game's own redraw, complete");
+}
+
 // A screen of 720 to 767 rows (games/emperor/low_sidebar): the eleven values that lay the sidebar's lower half out, and
 // the lower panel's picture drawn without the rows it is short of. Every value is written out for its height.
 struct LowValue {
@@ -6014,10 +6264,13 @@ void LanguageRow()
     language_change::End();
 }
 
-void SetPlayersCity(int number, const char *own) // the third of the empire's, the only one marked as the player's
+// The third of the empire's, the only one in use marked as the player's; the last slot is not in use and all zeros, as in
+// an empire of 21 cities.
+void SetPlayersCity(int number, const char *own)
 {
     for (DWORD i = 0; i < 22; ++i) {
-        At<unsigned char>(0xc07b80 + i * 0x3c00 + 6) = i == 3 ? 0 : 1;
+        At<unsigned char>(0xc07b80 + i * 0x3c00 + 4) = i == 21 ? 0 : 1;
+        At<unsigned char>(0xc07b80 + i * 0x3c00 + 6) = i == 3 || i == 21 ? 0 : 2;
     }
     unsigned char *city = reinterpret_cast<unsigned char *>(0xc07b80 + 3 * 0x3c00 + emperor::g_imageShift);
     city[7] = own ? 0xfe : static_cast<unsigned char>(number);
@@ -6028,6 +6281,34 @@ void SetPlayersCity(int number, const char *own) // the third of the empire's, t
 const char *__fastcall CityNameOf(const unsigned char *city, void *)
 {
     return city[7] == 0xfe ? reinterpret_cast<const char *>(city + 8) : language_change::GameText(21, city[7]);
+}
+
+// The save window's name of the player's city: slots not in use do not count, wherever they are; no name when none or
+// more than one city in use is marked.
+void SaveWindowCityName()
+{
+    const auto name = emperor::save_window::GameForTest().cityName;
+    auto used = [](DWORD i) -> volatile unsigned char & { return At<unsigned char>(0xc07b80 + i * 0x3c00 + 4); };
+    auto kind = [](DWORD i) -> volatile unsigned char & { return At<unsigned char>(0xc07b80 + i * 0x3c00 + 6); };
+    SetPlayersCity(0, "Feng");
+    Check(name() == "Feng", "city name: a slot not in use, all zeros, is not a second city of the player's");
+    for (DWORD i = 0; i < 22; ++i) {
+        if (i != 3) {
+            used(i) = 0;
+            kind(i) = 0;
+        }
+    }
+    Check(name() == "Feng", "city name: every other slot not in use");
+    SetPlayersCity(0, "Feng");
+    kind(12) = 0;
+    Check(name().empty(), "city name: two cities in use marked: no name");
+    kind(12) = 2;
+    kind(3) = 2;
+    Check(name().empty(), "city name: only the slot not in use marked: no name");
+    SetPlayersCity(0, "Feng");
+    At<int>(aPlayerIndex) = 12;
+    Check(name() == "Feng", "city name: the marked city's, whatever the player's city index says");
+    At<int>(aPlayerIndex) = 0;
 }
 
 void LanguageChange()
@@ -6278,7 +6559,7 @@ const Scenario kScenarios[] = {
     {"language_row", &LanguageRow},
     {"accented_letters", &AccentedLetters},
     {"letters_edition", &LettersEdition},
-    {"save_window_confirm", &SaveWindowConfirm}, {"save_window_ask", &SaveWindowAsk},
+    {"save_window_city_name", &SaveWindowCityName}, {"save_window_confirm", &SaveWindowConfirm}, {"save_window_ask", &SaveWindowAsk},
     {"save_window_sav_only", &SaveWindowSavOnly}, {"save_window_ours", &SaveWindowOurs},
     {"save_window_export", &SaveWindowExport}, {"save_refused", &SaveRefused},
     {"save_refused_start_box_fault", &SaveRefusedStartBoxFault},
@@ -6301,7 +6582,7 @@ const Scenario kScenarios[] = {
     {"fixed_original", &FixedOriginal}, {"sidebar_edges", &SidebarEdges},
     {"unknown_class", &UnknownClass}, {"ui_fixes", &UiFixes},
     {"multiplayer_entry", &MultiplayerEntry}, {"multiplayer_entry_mismatch", &MultiplayerEntryMismatch},
-    {"china_map", &ChinaMap}, {"map_right_click", &MapRightClick},
+    {"china_map", &ChinaMap}, {"map_right_click", &MapRightClick}, {"map_scale_limit", &MapScaleLimit},
     {"low_sidebar", &LowSidebar},       {"low_sidebar_fault", &LowSidebarFault},
     {"low_sidebar_sites", &LowSidebarSites},
     {"low_sidebar_back", &LowSidebarBack},
@@ -6323,6 +6604,8 @@ const Scenario kScenarios[] = {
     {"player_city_fault", &PlayerCityFault},
     {"people_room_free", &PeopleRoomFree}, {"people_room_original", &PeopleRoomOriginal},
     {"people_room_fault", &PeopleRoomFault}, {"people_room_multiplayer", &PeopleRoomMultiplayer},
+    {"house_plots", &HousePlots}, {"house_plots_fault", &HousePlotsFault},
+    {"house_plots_note_fault", &HousePlotsNoteFault},
 };
 
 } // namespace
