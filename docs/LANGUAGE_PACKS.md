@@ -222,7 +222,7 @@ Some characters in these files have a special meaning. Leave them in your transl
 - Take the line `check = on` out of `pack.ini`, and leave the `check` folder out.
 - **Only share your own translation.** Please don't copy text from a translated edition of the game or from somebody else's translation, and don't put the original game's English text in the pack. (The lines that start with `# English:` in `common.txt` and `game.txt` can stay.)
 - **Only share your copies of the game's files when all of the text in them is translated**, except the texts that the game needs in English. What you haven't translated yet is still the game's own English, which belongs to its publisher. Until then, leave those copies out of the pack that you share. You can always share `common.txt` and `game.txt`, even if they are not finished.
-- You can let a translation program or an AI make a first version. But a person has to read every line, and compare it with the English, before you share the pack. Please add a text file called `CREDITS.txt` to the folder, and say in it which parts were made that way and who read them.
+- Using a translation program or an AI for a first version is fine, as long as a person has read the translation and compared it with the English before you share the pack. Please add a text file called `CREDITS.txt` to the folder, and say in it which parts were made that way and who read them.
 - The names after `translators` in `pack.ini` are shown in the game when you click the Credits button in Options > General. Write the name you want to be known by. If you want to thank somebody for reading the translation, add `reviewed_by = Their name` below `translators`. Ask people before you write down their names.
 
 ### License
